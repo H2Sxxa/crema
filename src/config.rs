@@ -1,0 +1,333 @@
+//! Modular runtime configuration for Crema.
+//!
+//! Every acceleration subsystem can be independently toggled at startup (via
+//! `config/crema.toml` or `CREMA_CONFIG`) or dynamically at runtime via the
+//! zero-JNI off-heap [`CremaConfig`] shared state.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mocha_jvm::{mocha_native, mocha_shared};
+
+/// Zero-JNI off-heap module toggles shared between Rust and JVM bytecode.
+///
+/// Reading any flag from JVM bytecode compiles to a single direct memory load
+/// (0 JNI overhead, 0 GC allocations), so hot-path guards cost ~1 ns.
+#[mocha_shared(class = "dev/crema/core/CremaConfig")]
+pub struct CremaConfig {
+    pub master_enabled: bool,
+    pub noise_enabled: bool,
+    pub lighting_enabled: bool,
+    pub collision_enabled: bool,
+    pub compression_enabled: bool,
+    pub bitstorage_enabled: bool,
+    pub meshing_enabled: bool,
+    pub dynamic_mixin_enabled: bool,
+    pub hud_overlay_enabled: bool,
+    pub worker_threads: i32,
+}
+
+/// Strongly-typed module identifier for config queries and dynamic Mixin gating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CremaModule {
+    Noise,
+    Lighting,
+    Collision,
+    Compression,
+    BitStorage,
+    Meshing,
+    DynamicMixin,
+    HudOverlay,
+}
+
+impl CremaModule {
+    pub fn is_enabled(self) -> bool {
+        if !CremaConfig::master_enabled() {
+            return false;
+        }
+        match self {
+            Self::Noise => CremaConfig::noise_enabled(),
+            Self::Lighting => CremaConfig::lighting_enabled(),
+            Self::Collision => CremaConfig::collision_enabled(),
+            Self::Compression => CremaConfig::compression_enabled(),
+            Self::BitStorage => CremaConfig::bitstorage_enabled(),
+            Self::Meshing => CremaConfig::meshing_enabled(),
+            Self::DynamicMixin => CremaConfig::dynamic_mixin_enabled(),
+            Self::HudOverlay => CremaConfig::hud_overlay_enabled(),
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "noise" => Some(Self::Noise),
+            "lighting" => Some(Self::Lighting),
+            "collision" => Some(Self::Collision),
+            "compression" => Some(Self::Compression),
+            "bitstorage" => Some(Self::BitStorage),
+            "meshing" => Some(Self::Meshing),
+            "dynamic_mixin" | "mixin" => Some(Self::DynamicMixin),
+            "hud_overlay" | "overlay" | "hud" => Some(Self::HudOverlay),
+            _ => None,
+        }
+    }
+}
+
+const DEFAULT_CONFIG_TOML: &str = r#"# Crema modular acceleration configuration
+# Every module can be toggled independently without removing the JAR.
+
+master_enabled = true
+noise_enabled = true
+lighting_enabled = true
+collision_enabled = true
+compression_enabled = true
+bitstorage_enabled = true
+meshing_enabled = true
+dynamic_mixin_enabled = true
+hud_overlay_enabled = true
+
+# 0 = automatic (use all logical CPU cores for Rayon thread pool)
+worker_threads = 0
+"#;
+
+pub fn default_config_path() -> PathBuf {
+    if let Ok(custom) = std::env::var("CREMA_CONFIG") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    PathBuf::from("config").join("crema.toml")
+}
+
+/// Applies built-in defaults to off-heap [`CremaConfig`].
+pub fn apply_defaults() {
+    CremaConfig::set_master_enabled(true);
+    CremaConfig::set_noise_enabled(true);
+    CremaConfig::set_lighting_enabled(true);
+    CremaConfig::set_collision_enabled(true);
+    CremaConfig::set_compression_enabled(true);
+    CremaConfig::set_bitstorage_enabled(true);
+    CremaConfig::set_meshing_enabled(true);
+    CremaConfig::set_dynamic_mixin_enabled(true);
+    CremaConfig::set_hud_overlay_enabled(true);
+    CremaConfig::set_worker_threads(0);
+}
+
+/// Loads `config/crema.toml` if present, or creates it with defaults if the
+/// parent directory is writable.
+pub fn load_or_create_config(path: &Path) {
+    apply_defaults();
+
+    match fs::read_to_string(path) {
+        Ok(contents) => parse_and_apply(&contents),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(path, DEFAULT_CONFIG_TOML);
+        }
+        Err(err) => {
+            eprintln!(
+                "[crema] failed to read config path={}: {err}; using defaults",
+                path.display()
+            );
+        }
+    }
+}
+
+fn parse_and_apply(contents: &str) {
+    for raw_line in contents.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "master_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_master_enabled(b);
+                }
+            }
+            "noise_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_noise_enabled(b);
+                }
+            }
+            "lighting_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_lighting_enabled(b);
+                }
+            }
+            "collision_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_collision_enabled(b);
+                }
+            }
+            "compression_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_compression_enabled(b);
+                }
+            }
+            "bitstorage_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_bitstorage_enabled(b);
+                }
+            }
+            "meshing_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_meshing_enabled(b);
+                }
+            }
+            "dynamic_mixin_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_dynamic_mixin_enabled(b);
+                }
+            }
+            "hud_overlay_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_hud_overlay_enabled(b);
+                }
+            }
+            "worker_threads" => {
+                if let Ok(n) = val.parse::<i32>() {
+                    CremaConfig::set_worker_threads(n.max(0));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn parse_bool(val: &str) -> Option<bool> {
+    match val {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Formats the current off-heap [`CremaConfig`] into `crema.toml` text.
+pub fn serialize_current_config() -> String {
+    format!(
+        "# Crema modular acceleration configuration\n\
+# Every module can be toggled independently at runtime or via in-game Mod Config.\n\n\
+master_enabled = {}\n\
+noise_enabled = {}\n\
+lighting_enabled = {}\n\
+collision_enabled = {}\n\
+compression_enabled = {}\n\
+bitstorage_enabled = {}\n\
+meshing_enabled = {}\n\
+dynamic_mixin_enabled = {}\n\
+hud_overlay_enabled = {}\n\n\
+# 0 = automatic (use all logical CPU cores for Rayon thread pool)\n\
+worker_threads = {}\n",
+        CremaConfig::master_enabled(),
+        CremaConfig::noise_enabled(),
+        CremaConfig::lighting_enabled(),
+        CremaConfig::collision_enabled(),
+        CremaConfig::compression_enabled(),
+        CremaConfig::bitstorage_enabled(),
+        CremaConfig::meshing_enabled(),
+        CremaConfig::dynamic_mixin_enabled(),
+        CremaConfig::hud_overlay_enabled(),
+        CremaConfig::worker_threads(),
+    )
+}
+
+/// Persists the current off-heap [`CremaConfig`] to `path`.
+pub fn save_config_to_path(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create config dir {}: {e}", parent.display()))?;
+    }
+    fs::write(path, serialize_current_config())
+        .map_err(|e| format!("failed to write config {}: {e}", path.display()))
+}
+
+/// Reloads configuration from disk at runtime (invocable from JVM commands/GUI).
+#[mocha_native(class = "dev/crema/core/CremaNative")]
+pub fn reload_config() -> bool {
+    let path = default_config_path();
+    load_or_create_config(&path);
+    CremaConfig::master_enabled()
+}
+
+/// Saves current off-heap configuration to `config/crema.toml`.
+#[mocha_native(class = "dev/crema/core/CremaNative")]
+pub fn save_config() -> bool {
+    let path = default_config_path();
+    match save_config_to_path(&path) {
+        Ok(()) => true,
+        Err(err) => {
+            eprintln!("[crema] {err}");
+            false
+        }
+    }
+}
+
+/// Resets all module toggles to defaults and saves to `config/crema.toml`.
+#[mocha_native(class = "dev/crema/core/CremaNative")]
+pub fn reset_config() -> bool {
+    apply_defaults();
+    save_config()
+}
+
+/// Queries whether a single module is currently enabled (ignoring master toggle).
+#[mocha_native(class = "dev/crema/core/CremaNative")]
+pub fn get_module_enabled(module_name: String) -> bool {
+    match module_name.trim().to_ascii_lowercase().as_str() {
+        "master" => CremaConfig::master_enabled(),
+        _ => match CremaModule::from_name(&module_name) {
+            Some(CremaModule::Noise) => CremaConfig::noise_enabled(),
+            Some(CremaModule::Lighting) => CremaConfig::lighting_enabled(),
+            Some(CremaModule::Collision) => CremaConfig::collision_enabled(),
+            Some(CremaModule::Compression) => CremaConfig::compression_enabled(),
+            Some(CremaModule::BitStorage) => CremaConfig::bitstorage_enabled(),
+            Some(CremaModule::Meshing) => CremaConfig::meshing_enabled(),
+            Some(CremaModule::DynamicMixin) => CremaConfig::dynamic_mixin_enabled(),
+            Some(CremaModule::HudOverlay) => CremaConfig::hud_overlay_enabled(),
+            None => false,
+        },
+    }
+}
+
+/// Toggles a single module by name at runtime and persists to disk.
+#[mocha_native(class = "dev/crema/core/CremaNative")]
+pub fn set_module_enabled(module_name: String, enabled: bool) -> bool {
+    match module_name.trim().to_ascii_lowercase().as_str() {
+        "master" => CremaConfig::set_master_enabled(enabled),
+        _ => {
+            let Some(module) = CremaModule::from_name(&module_name) else {
+                return false;
+            };
+            match module {
+                CremaModule::Noise => CremaConfig::set_noise_enabled(enabled),
+                CremaModule::Lighting => CremaConfig::set_lighting_enabled(enabled),
+                CremaModule::Collision => CremaConfig::set_collision_enabled(enabled),
+                CremaModule::Compression => CremaConfig::set_compression_enabled(enabled),
+                CremaModule::BitStorage => CremaConfig::set_bitstorage_enabled(enabled),
+                CremaModule::Meshing => CremaConfig::set_meshing_enabled(enabled),
+                CremaModule::DynamicMixin => CremaConfig::set_dynamic_mixin_enabled(enabled),
+                CremaModule::HudOverlay => CremaConfig::set_hud_overlay_enabled(enabled),
+            }
+        }
+    }
+    let _ = save_config_to_path(&default_config_path());
+    true
+}
+
+/// Updates `worker_threads` (0 = auto) and persists to `config/crema.toml`.
+#[mocha_native(class = "dev/crema/core/CremaNative")]
+pub fn set_worker_threads(threads: i32) {
+    CremaConfig::set_worker_threads(threads.max(0));
+    let _ = save_config_to_path(&default_config_path());
+}

@@ -1,0 +1,10 @@
+//! Modular native Rust performance acceleration subsystems for Minecraft.
+//!
+//! Each module can be independently enabled or disabled via [`crate::config::CremaConfig`].
+
+pub mod bitstorage;
+pub mod collision;
+pub mod compression;
+pub mod lighting;
+pub mod meshing;
+pub mod noise;

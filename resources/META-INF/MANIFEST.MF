@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+Specification-Title: crema
+Specification-Vendor: Crema
+Specification-Version: 1
+Implementation-Title: crema
+Implementation-Version: 0.1.0
+Implementation-Vendor: Crema

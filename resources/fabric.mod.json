@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "crema",
+  "version": "0.1.0",
+  "name": "Crema",
+  "description": "Universal cross-loader, cross-version Minecraft mod built in Rust with Mocha.",
+  "authors": ["Crema"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.crema.fabric.CremaFabricMod"
+    ],
+    "modmenu": [
+      "dev.crema.fabric.CremaModMenu"
+    ]
+  },
+  "mixins": [
+    "crema.mixins.json"
+  ]
+}

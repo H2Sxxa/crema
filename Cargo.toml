@@ -1,0 +1,31 @@
+[package]
+name = "crema"
+version = "0.1.0"
+edition = "2024"
+description = "Universal cross-loader, cross-version Minecraft mod built in Rust with Mocha."
+
+[lib]
+name = "crema"
+crate-type = ["cdylib"]
+
+[package.metadata.mocha]
+output = "target/crema-universal.jar"
+resources = "resources"
+bundle_native = true
+
+[dependencies]
+# Local workspace sibling for fast offline development; swap to git when publishing standalone:
+# mocha-jvm = { git = "https://github.com/H2Sxxa/mocha.git", branch = "main" }
+# mocha-bytecode = { git = "https://github.com/H2Sxxa/mocha.git", branch = "main" }
+mocha-jvm = { path = "../mocha/crates/mocha-jvm" }
+mocha-bytecode = { path = "../mocha/crates/mocha-bytecode" }
+rayon = "1.10"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[patch.crates-io]
+ristretto_classfile = { git = "https://github.com/H2Sxxa/ristretto", branch = "feat/compute-stack-map" }

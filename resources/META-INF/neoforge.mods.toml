@@ -1,0 +1,14 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="crema"
+version="0.1.0"
+displayName="Crema"
+description='''
+Universal cross-loader, cross-version Minecraft mod built in Rust with Mocha.
+'''
+
+[[mixins]]
+config="crema.neoforge.mixins.json"

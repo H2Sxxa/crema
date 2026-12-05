@@ -1,0 +1,16 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.crema.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "mixins": [
+    "CremaMojmapBitStorageMixin",
+    "CremaMojmapCompressionMixin",
+    "CremaRegionDecompressMixin",
+    "CremaMc26NoiseMixin",
+    "CremaMc26HudOverlayMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
