@@ -9,12 +9,18 @@
     "intermediary.CompressionMixin",
     "intermediary.HudOverlayMixin",
     "mc26.BitStorageMixin",
+    "mc26.PalettedContainerCountMixin",
+    "mc26.PalettedReencodeMixin",
     "mc26.CompressionMixin",
     "mc26.RegionDecompressMixin",
     "mc26.RegionCompressMixin",
     "mc26.NoiseStackMixin",
     "mc26.SmearedPerlinNoiseMixin",
     "mc26.NoiseMixin",
+    "mc26.InterpolatedSamplerMixin",
+    "mc26.LightSourceScanMixin",
+    "mc26.EntitySectionCollisionMixin",
+    "mc26.VisGraphMixin",
     "mc26.HudOverlayMixin"
   ],
   "injectors": {

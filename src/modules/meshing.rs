@@ -11,10 +11,18 @@
 //! directly into an off-heap `DirectByteBuffer` suitable for direct `vkCmdCopyBuffer`
 //! (Vulkan) or `glBufferSubData` (OpenGL) upload with zero GC overhead.
 
+use std::sync::OnceLock;
+
+use mocha_jvm::jni::objects::{
+    GlobalRef, JClass, JFieldID, JLongArray, JMethodID, JObject, JStaticMethodID, JValue,
+};
+use mocha_jvm::jni::signature::{Primitive, ReturnType};
+use mocha_jvm::jni::sys::{jfieldID, jmethodID};
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
 
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
+use crate::stats;
 
 /// Padded section dimension: 16 interior + 2 border voxels per axis.
 pub const PADDED_DIM: usize = 18;
@@ -141,6 +149,7 @@ pub fn mesh_section_direct(
             let (pre, quads, _) = unsafe { out_bytes[..max_quads * 8].align_to_mut::<u64>() };
             if pre.is_empty() && quads.len() == max_quads {
                 let emitted = mesh_chunk_section(in_bytes, quads);
+                stats::record_meshing();
                 Ok(emitted as i32)
             } else {
                 let mut tmp = vec![0u64; max_quads];
@@ -149,8 +158,380 @@ pub fn mesh_section_direct(
                 for (i, &q) in tmp[..to_copy].iter().enumerate() {
                     out_bytes[i * 8..(i + 1) * 8].copy_from_slice(&q.to_ne_bytes());
                 }
+                stats::record_meshing();
                 Ok(emitted as i32)
             }
         })
     })
+}
+
+/// 36-bit mask for all 6×6 face-to-face visibility pairs (`VisibilitySet.data`).
+const ALL_VIS_BITS: u64 = (1u64 << 36) - 1;
+
+/// Pure-Rust 64-bit bitwise flood-fill solver for Minecraft `VisGraph#resolve()`.
+///
+/// Takes the 64-word (`4,096`-bit) opaque block mask in Minecraft's exact
+/// `index = x | (z << 4) | (y << 8)` layout and returns the 36-bit
+/// `VisibilitySet` bitmask (`bit = from.ordinal() + to.ordinal() * 6`).
+///
+/// Zero heap allocations (stack `[u16; 4096]` queue + `[u64; 64]` visited mask),
+/// with early exit as soon as all 36 face pairs are connected.
+pub fn solve_vis_graph_bits(opaque_words: &[u64; 64], empty_count: i32) -> u64 {
+    if 4096 - empty_count < 256 {
+        return ALL_VIS_BITS;
+    }
+    if empty_count <= 0 {
+        return 0;
+    }
+
+    let mut visited = *opaque_words;
+    let mut queue = [0u16; 4096];
+    let mut vis_bits: u64 = 0;
+
+    #[inline(always)]
+    fn is_set(bits: &[u64; 64], idx: usize) -> bool {
+        ((bits[idx >> 6] >> (idx & 63)) & 1) != 0
+    }
+    #[inline(always)]
+    fn set_bit(bits: &mut [u64; 64], idx: usize) {
+        bits[idx >> 6] |= 1u64 << (idx & 63);
+    }
+
+    // Iterate over all 1,352 boundary voxels of the 16×16×16 chunk section.
+    for y in 0..16usize {
+        let y_edge = y == 0 || y == 15;
+        let y_base = y << 8;
+        for z in 0..16usize {
+            let yz_edge = y_edge || z == 0 || z == 15;
+            let yz_base = y_base | (z << 4);
+            let x_step = if yz_edge { 1 } else { 15 };
+            let mut x = 0usize;
+            while x < 16 {
+                let start_idx = yz_base | x;
+                x += x_step;
+
+                if is_set(&visited, start_idx) {
+                    continue;
+                }
+
+                // Flood-fill this connected transparent component.
+                set_bit(&mut visited, start_idx);
+                queue[0] = start_idx as u16;
+                let mut head = 0usize;
+                let mut tail = 1usize;
+                let mut faces_mask: u8 = 0;
+
+                while head < tail {
+                    let cur = queue[head] as usize;
+                    head += 1;
+
+                    let cx = cur & 15;
+                    let cz = (cur >> 4) & 15;
+                    let cy = cur >> 8;
+
+                    // Direction ordinals: DOWN=0, UP=1, NORTH=2, SOUTH=3, WEST=4, EAST=5.
+                    if cy == 0 {
+                        faces_mask |= 1 << 0;
+                    } else {
+                        let n = cur - 256;
+                        if !is_set(&visited, n) {
+                            set_bit(&mut visited, n);
+                            queue[tail] = n as u16;
+                            tail += 1;
+                        }
+                    }
+                    if cy == 15 {
+                        faces_mask |= 1 << 1;
+                    } else {
+                        let n = cur + 256;
+                        if !is_set(&visited, n) {
+                            set_bit(&mut visited, n);
+                            queue[tail] = n as u16;
+                            tail += 1;
+                        }
+                    }
+                    if cz == 0 {
+                        faces_mask |= 1 << 2;
+                    } else {
+                        let n = cur - 16;
+                        if !is_set(&visited, n) {
+                            set_bit(&mut visited, n);
+                            queue[tail] = n as u16;
+                            tail += 1;
+                        }
+                    }
+                    if cz == 15 {
+                        faces_mask |= 1 << 3;
+                    } else {
+                        let n = cur + 16;
+                        if !is_set(&visited, n) {
+                            set_bit(&mut visited, n);
+                            queue[tail] = n as u16;
+                            tail += 1;
+                        }
+                    }
+                    if cx == 0 {
+                        faces_mask |= 1 << 4;
+                    } else {
+                        let n = cur - 1;
+                        if !is_set(&visited, n) {
+                            set_bit(&mut visited, n);
+                            queue[tail] = n as u16;
+                            tail += 1;
+                        }
+                    }
+                    if cx == 15 {
+                        faces_mask |= 1 << 5;
+                    } else {
+                        let n = cur + 1;
+                        if !is_set(&visited, n) {
+                            set_bit(&mut visited, n);
+                            queue[tail] = n as u16;
+                            tail += 1;
+                        }
+                    }
+                }
+
+                // Mark all pairs (d1, d2) in `faces_mask` mutually visible.
+                if faces_mask != 0 {
+                    let mut m1 = faces_mask;
+                    while m1 != 0 {
+                        let d1 = m1.trailing_zeros() as usize;
+                        m1 &= m1 - 1;
+                        let mut m2 = faces_mask;
+                        while m2 != 0 {
+                            let d2 = m2.trailing_zeros() as usize;
+                            m2 &= m2 - 1;
+                            vis_bits |= 1u64 << (d1 + d2 * 6);
+                        }
+                    }
+                    if vis_bits == ALL_VIS_BITS {
+                        return ALL_VIS_BITS;
+                    }
+                }
+            }
+        }
+    }
+
+    vis_bits
+}
+
+struct VisGraphIds {
+    vis_bit_set: jfieldID,
+    vis_empty: jfieldID,
+    vis_set_cls: GlobalRef,
+    vis_set_ctor: jmethodID,
+    vis_set_all: jmethodID,
+    vis_set_data: jfieldID,
+    bitset_cls: GlobalRef,
+    bitset_to_long_array: jmethodID,
+    bitset_value_of: jmethodID,
+    bitset_or: jmethodID,
+}
+
+unsafe impl Send for VisGraphIds {}
+unsafe impl Sync for VisGraphIds {}
+
+static VIS_GRAPH_IDS: OnceLock<Option<VisGraphIds>> = OnceLock::new();
+
+fn resolve_vis_graph_ids(
+    env: &mut mocha_jvm::jni::JNIEnv<'_>,
+    vis_graph: &JObject<'_>,
+) -> Option<&'static VisGraphIds> {
+    VIS_GRAPH_IDS
+        .get_or_init(|| {
+            let vg_cls = env.get_object_class(vis_graph).ok()?;
+            let vis_bit_set = env
+                .get_field_id(&vg_cls, "bitSet", "Ljava/util/BitSet;")
+                .ok()?
+                .into_raw();
+            let vis_empty = env.get_field_id(&vg_cls, "empty", "I").ok()?.into_raw();
+
+            let vs_local = env
+                .find_class("net/minecraft/client/renderer/chunk/VisibilitySet")
+                .ok()?;
+            let vis_set_ctor = env.get_method_id(&vs_local, "<init>", "()V").ok()?.into_raw();
+            let vis_set_all = env
+                .get_method_id(&vs_local, "setAll", "(Z)V")
+                .ok()?
+                .into_raw();
+            let vis_set_data = env
+                .get_field_id(&vs_local, "data", "Ljava/util/BitSet;")
+                .ok()?
+                .into_raw();
+            let vis_set_cls = env.new_global_ref(&vs_local).ok()?;
+
+            let bs_local = env.find_class("java/util/BitSet").ok()?;
+            let bitset_to_long_array = env
+                .get_method_id(&bs_local, "toLongArray", "()[J")
+                .ok()?
+                .into_raw();
+            let bitset_value_of = env
+                .get_static_method_id(&bs_local, "valueOf", "([J)Ljava/util/BitSet;")
+                .ok()?
+                .into_raw();
+            let bitset_or = env
+                .get_method_id(&bs_local, "or", "(Ljava/util/BitSet;)V")
+                .ok()?
+                .into_raw();
+            let bitset_cls = env.new_global_ref(&bs_local).ok()?;
+
+            Some(VisGraphIds {
+                vis_bit_set,
+                vis_empty,
+                vis_set_cls,
+                vis_set_ctor,
+                vis_set_all,
+                vis_set_data,
+                bitset_cls,
+                bitset_to_long_array,
+                bitset_value_of,
+                bitset_or,
+            })
+        })
+        .as_ref()
+}
+
+/// Real MC 26.3 / Mojmap Mixin entrypoint for `VisGraph#resolve()`.
+///
+/// Replaces Java's `IntArrayFIFOQueue` + `EnumSet<Direction>` + 4,096 `BitSet`
+/// calls per chunk section mesh rebuild with a stack-allocated 64-bit bitwise
+/// flood-fill BFS in native Rust (100% Java-25 module-safe via public `BitSet` APIs).
+#[mocha_native(class = crate::package::ENGINE_MESHING)]
+pub fn resolve_vis_graph_object(
+    ctx: &mut NativeContext,
+    vis_graph_obj: JvmObject,
+) -> Result<JvmObject, NativeError> {
+    if !CremaModule::Meshing.is_enabled() {
+        return Ok(JvmObject::null());
+    }
+    let mut env = ctx.env()?;
+    let result = vis_graph_obj.with_jobject(|vg| {
+        if vg.is_null() {
+            return Ok::<_, NativeError>(JObject::null());
+        }
+        let Some(ids) = resolve_vis_graph_ids(&mut env, vg) else {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            return Ok(JObject::null());
+        };
+
+        let empty = unsafe {
+            env.get_field_unchecked(
+                vg,
+                JFieldID::from_raw(ids.vis_empty),
+                ReturnType::Primitive(Primitive::Int),
+            )?
+            .i()?
+        };
+
+        let vs_cls: &JClass<'_> = ids.vis_set_cls.as_obj().into();
+        let vis_set = unsafe {
+            env.new_object_unchecked(vs_cls, JMethodID::from_raw(ids.vis_set_ctor), &[])?
+        };
+
+        // Fast paths matching vanilla `VisGraph#resolve()`
+        if 4096 - empty < 256 {
+            unsafe {
+                env.call_method_unchecked(
+                    &vis_set,
+                    JMethodID::from_raw(ids.vis_set_all),
+                    ReturnType::Primitive(Primitive::Void),
+                    &[JValue::Bool(1).as_jni()],
+                )?;
+            }
+            stats::record_meshing();
+            return Ok(vis_set);
+        }
+        if empty <= 0 {
+            stats::record_meshing();
+            return Ok(vis_set);
+        }
+
+        let bs_obj = unsafe {
+            env.get_field_unchecked(vg, JFieldID::from_raw(ids.vis_bit_set), ReturnType::Object)?
+                .l()?
+        };
+        if bs_obj.is_null() {
+            return Ok(JObject::null());
+        }
+
+        let words_obj = unsafe {
+            env.call_method_unchecked(
+                &bs_obj,
+                JMethodID::from_raw(ids.bitset_to_long_array),
+                ReturnType::Array,
+                &[],
+            )?
+            .l()?
+        };
+        let mut opaque_words = [0u64; 64];
+        if !words_obj.is_null() {
+            let j_words = JLongArray::from(words_obj);
+            let len = (env.get_array_length(&j_words)? as usize).min(64);
+            if len > 0 {
+                let mut tmp = [0i64; 64];
+                env.get_long_array_region(&j_words, 0, &mut tmp[..len])?;
+                for i in 0..len {
+                    opaque_words[i] = tmp[i] as u64;
+                }
+            }
+        }
+
+        let vis_bits = solve_vis_graph_bits(&opaque_words, empty);
+        if vis_bits == ALL_VIS_BITS {
+            unsafe {
+                env.call_method_unchecked(
+                    &vis_set,
+                    JMethodID::from_raw(ids.vis_set_all),
+                    ReturnType::Primitive(Primitive::Void),
+                    &[JValue::Bool(1).as_jni()],
+                )?;
+            }
+        } else if vis_bits != 0 {
+            let out_bs = unsafe {
+                env.get_field_unchecked(
+                    &vis_set,
+                    JFieldID::from_raw(ids.vis_set_data),
+                    ReturnType::Object,
+                )?
+                .l()?
+            };
+            let arr = env.new_long_array(1)?;
+            env.set_long_array_region(&arr, 0, &[vis_bits as i64])?;
+            let bs_cls: &JClass<'_> = ids.bitset_cls.as_obj().into();
+            let tmp_bs = unsafe {
+                env.call_static_method_unchecked(
+                    bs_cls,
+                    JStaticMethodID::from_raw(ids.bitset_value_of),
+                    ReturnType::Object,
+                    &[JValue::Object(&arr).as_jni()],
+                )?
+                .l()?
+            };
+            unsafe {
+                env.call_method_unchecked(
+                    &out_bs,
+                    JMethodID::from_raw(ids.bitset_or),
+                    ReturnType::Primitive(Primitive::Void),
+                    &[JValue::Object(&tmp_bs).as_jni()],
+                )?;
+            }
+        }
+
+        stats::record_meshing();
+        Ok(vis_set)
+    });
+
+    match result {
+        Ok(obj) if !obj.is_null() => Ok(unsafe { JvmObject::from_raw(obj.into_raw()) }),
+        Ok(_) => Ok(JvmObject::null()),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(JvmObject::null())
+        }
+    }
 }

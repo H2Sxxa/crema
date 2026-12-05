@@ -83,7 +83,7 @@ compression_enabled = true
 bitstorage_enabled = true
 meshing_enabled = true
 dynamic_mixin_enabled = true
-hud_overlay_enabled = true
+hud_overlay_enabled = false
 
 # 0 = automatic (use all logical CPU cores for Rayon thread pool)
 worker_threads = 0
@@ -109,7 +109,7 @@ pub fn apply_defaults() {
     CremaConfig::set_bitstorage_enabled(true);
     CremaConfig::set_meshing_enabled(true);
     CremaConfig::set_dynamic_mixin_enabled(true);
-    CremaConfig::set_hud_overlay_enabled(true);
+    CremaConfig::set_hud_overlay_enabled(false);
     CremaConfig::set_worker_threads(0);
 }
 

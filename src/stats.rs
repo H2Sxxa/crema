@@ -79,21 +79,48 @@ pub fn bitstorage_calls() -> i64 {
     BITSTORAGE_CALLS.load(Ordering::Relaxed)
 }
 
+pub fn bitstorage_entries() -> i64 {
+    BITSTORAGE_ENTRIES.load(Ordering::Relaxed)
+}
+
 pub fn noise_calls() -> i64 {
     NOISE_CALLS.load(Ordering::Relaxed)
+}
+
+pub fn lighting_calls() -> i64 {
+    LIGHTING_CALLS.load(Ordering::Relaxed)
+}
+
+pub fn collision_calls() -> i64 {
+    COLLISION_CALLS.load(Ordering::Relaxed)
 }
 
 pub fn compression_calls() -> i64 {
     COMPRESSION_CALLS.load(Ordering::Relaxed)
 }
 
-pub fn format_bitstorage_entries() -> String {
-    let entries = BITSTORAGE_ENTRIES.load(Ordering::Relaxed);
-    if entries >= 1_000_000 {
-        format!("{:.1}M", entries as f64 / 1_000_000.0)
-    } else if entries >= 1_000 {
-        format!("{:.1}K", entries as f64 / 1_000.0)
+pub fn meshing_calls() -> i64 {
+    MESHING_CALLS.load(Ordering::Relaxed)
+}
+
+/// Formats any counter compactly with `K` / `M` / `B` / `T` suffixes so UI
+/// labels and HUD rows stay fixed-width and never overflow.
+pub fn format_compact(n: i64) -> String {
+    let abs = n.unsigned_abs();
+    let sign = if n < 0 { "-" } else { "" };
+    if abs >= 1_000_000_000_000 {
+        format!("{sign}{:.1}T", abs as f64 / 1_000_000_000_000.0)
+    } else if abs >= 1_000_000_000 {
+        format!("{sign}{:.1}B", abs as f64 / 1_000_000_000.0)
+    } else if abs >= 1_000_000 {
+        format!("{sign}{:.1}M", abs as f64 / 1_000_000.0)
+    } else if abs >= 1_000 {
+        format!("{sign}{:.1}K", abs as f64 / 1_000.0)
     } else {
-        entries.to_string()
+        n.to_string()
     }
+}
+
+pub fn format_bitstorage_entries() -> String {
+    format_compact(bitstorage_entries())
 }

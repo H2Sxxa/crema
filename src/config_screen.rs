@@ -1,11 +1,12 @@
 //! Declarative native in-game Minecraft Config Screens (Fabric Intermediary &
-//! NeoForge / MC 26.x Mojmap).
+//! NeoForge / MC 26.x Mojmap) and compact vertical live HUD overlay.
 //!
-//! Zero hand-written `ClassBuilder` / `CodeBuilder` / `RegistryNode`: both
+//! Zero hand-written `ClassBuilder` / `CodeBuilder` / `RegistryNode`: all
 //! `Screen` subclasses are authored purely with `#[mocha_jvm_class]` and
 //! `#[super_args(1)]`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use mocha_jvm::jni::JNIEnv;
@@ -22,6 +23,19 @@ use crate::config::{CremaConfig, get_module_enabled, reset_config, set_module_en
 use crate::{stats, versions};
 
 const BUTTON_PROXY_HANDLER: &str = crate::package::CONFIG_BUTTON_HANDLER;
+
+// ---------------------------------------------------------------------------
+// Layout constants (single-column vanilla-style scrollable options list)
+// ---------------------------------------------------------------------------
+const LIST_WIDTH: i32 = 310;
+const HEADER_HEIGHT: i32 = 54;
+const FOOTER_HEIGHT: i32 = 34;
+const SECTION_HEIGHT: i32 = 16;
+const ROW_HEIGHT: i32 = 24;
+const ROW_STRIDE: i32 = 28;
+const TOGGLE_BTN_W: i32 = 68;
+const TOGGLE_BTN_H: i32 = 20;
+const SCROLL_STEP_PX: i32 = 20;
 
 // ---------------------------------------------------------------------------
 // Declarative `Screen` subclasses (`#[mocha_jvm_class]`)
@@ -51,6 +65,17 @@ pub mod fabric_config_screen {
     }
 
     #[allow(non_snake_case)]
+    pub fn method_25401(
+        &self,
+        _mouse_x: f64,
+        _mouse_y: f64,
+        _scroll_x: f64,
+        scroll_y: f64,
+    ) -> bool {
+        super::on_screen_scroll(scroll_y)
+    }
+
+    #[allow(non_snake_case)]
     pub fn method_25419(&self) {
         super::on_screen_close(self, 0);
     }
@@ -75,6 +100,17 @@ pub mod mojmap_config_screen {
         delta: f32,
     ) {
         super::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 1);
+    }
+
+    #[allow(non_snake_case)]
+    pub fn mouseScrolled(
+        &self,
+        _mouse_x: f64,
+        _mouse_y: f64,
+        _scroll_x: f64,
+        scroll_y: f64,
+    ) -> bool {
+        super::on_screen_scroll(scroll_y)
     }
 
     #[allow(non_snake_case)]
@@ -106,6 +142,17 @@ pub mod mc26_config_screen {
     }
 
     #[allow(non_snake_case)]
+    pub fn mouseScrolled(
+        &self,
+        _mouse_x: f64,
+        _mouse_y: f64,
+        _scroll_x: f64,
+        scroll_y: f64,
+    ) -> bool {
+        super::on_screen_scroll(scroll_y)
+    }
+
+    #[allow(non_snake_case)]
     pub fn onClose(&self) {
         super::on_screen_close(self, 2);
     }
@@ -127,29 +174,35 @@ pub mod button_press_handler {
 }
 
 // ---------------------------------------------------------------------------
-// Screen parent tracking & button click dispatch
+// Screen state, scroll tracking & button click dispatch
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
 enum ButtonAction {
     ToggleModule {
         key: &'static str,
-        lang_key: &'static str,
         gui_kind: i32,
     },
-    ResetDefaults { gui_kind: i32 },
-    Done { gui_kind: i32 },
+    ResetDefaults {
+        gui_kind: i32,
+    },
+    Done {
+        gui_kind: i32,
+    },
 }
 
 struct ToggleButtonRef {
     button: GlobalRef,
     key: &'static str,
     lang_key: &'static str,
+    content_y: i32,
 }
 
 static ACTIVE_PARENT: OnceLock<Mutex<Option<GlobalRef>>> = OnceLock::new();
 static BUTTON_ACTIONS: OnceLock<Mutex<HashMap<i32, ButtonAction>>> = OnceLock::new();
 static TOGGLE_BUTTONS: OnceLock<Mutex<Vec<ToggleButtonRef>>> = OnceLock::new();
+static SCROLL_OFFSET: AtomicI32 = AtomicI32::new(0);
+static MAX_SCROLL: AtomicI32 = AtomicI32::new(0);
 
 fn active_parent_slot() -> &'static Mutex<Option<GlobalRef>> {
     ACTIVE_PARENT.get_or_init(|| Mutex::new(None))
@@ -186,37 +239,60 @@ const MODULE_BUTTONS: &[(&str, &str, &str)] = &[
     ("meshing", "crema.config.module.meshing", "crema.config.tooltip.meshing"),
 ];
 
-fn toggle_text<'local>(
+/// Returns `(core_hdr_y, core_start_y, mod_hdr_y, mod_start_y, total_content_height)`.
+fn compute_list_layout() -> (i32, i32, i32, i32, i32) {
+    let core_hdr_y = 6;
+    let core_start_y = core_hdr_y + SECTION_HEIGHT;
+    let mod_hdr_y = core_start_y + (CORE_BUTTONS.len() as i32) * ROW_STRIDE + 6;
+    let mod_start_y = mod_hdr_y + SECTION_HEIGHT;
+    let total_h = mod_start_y + (MODULE_BUTTONS.len() as i32) * ROW_STRIDE + 8;
+    (core_hdr_y, core_start_y, mod_hdr_y, mod_start_y, total_h)
+}
+
+fn state_badge_text<'local>(
     env: &mut JNIEnv<'local>,
     gui: &GuiMapping,
-    lang_key: &str,
     key: &str,
 ) -> Result<JObject<'local>, NativeError> {
-    let name = gui.translatable(env, lang_key)?;
-    let state = gui.translatable(
+    gui.translatable(
         env,
         if get_module_enabled(key.to_string()) {
             "crema.config.on"
         } else {
             "crema.config.off"
         },
-    )?;
-    gui.translatable_args(env, "crema.config.option", &[&name, &state])
+    )
 }
 
 fn stats_text<'local>(
     env: &mut JNIEnv<'local>,
     gui: &GuiMapping,
 ) -> Result<JObject<'local>, NativeError> {
-    let total: JObject<'_> = env.new_string(stats::total_native_calls().to_string())?.into();
-    let noise_calls: JObject<'_> = env.new_string(stats::noise_calls().to_string())?.into();
-    let bs_calls: JObject<'_> = env.new_string(stats::bitstorage_calls().to_string())?.into();
-    let bs_entries: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
-    let comp_calls: JObject<'_> = env.new_string(stats::compression_calls().to_string())?.into();
+    let total: JObject<'_> = env
+        .new_string(stats::format_compact(stats::total_native_calls()))?
+        .into();
+    let noise: JObject<'_> = env
+        .new_string(stats::format_compact(stats::noise_calls()))?
+        .into();
+    let light: JObject<'_> = env
+        .new_string(stats::format_compact(stats::lighting_calls()))?
+        .into();
+    let coll: JObject<'_> = env
+        .new_string(stats::format_compact(stats::collision_calls()))?
+        .into();
+    let comp: JObject<'_> = env
+        .new_string(stats::format_compact(stats::compression_calls()))?
+        .into();
+    let bits: JObject<'_> = env
+        .new_string(stats::format_compact(stats::bitstorage_calls()))?
+        .into();
+    let mesh: JObject<'_> = env
+        .new_string(stats::format_compact(stats::meshing_calls()))?
+        .into();
     gui.translatable_args(
         env,
         "crema.config.stats",
-        &[&total, &noise_calls, &bs_calls, &bs_entries, &comp_calls],
+        &[&total, &noise, &light, &coll, &comp, &bits, &mesh],
     )
 }
 
@@ -247,6 +323,7 @@ fn register_button(
     w: i32,
     h: i32,
     action: ButtonAction,
+    tile_meta: Option<(&'static str, &'static str, i32)>,
 ) -> Result<(), NativeError> {
     let button =
         gui.build_and_add_button(env, screen, press_proxy, text, tooltip_key, x, y, w, h)?;
@@ -254,17 +331,30 @@ fn register_button(
     if let Ok(mut map) = action_map().lock() {
         map.insert(hash, action);
     }
-    if let ButtonAction::ToggleModule { key, lang_key, .. } = action {
+    if let Some((key, lang_key, content_y)) = tile_meta {
         let global = env.new_global_ref(&button)?;
         if let Ok(mut list) = toggle_buttons().lock() {
             list.push(ToggleButtonRef {
                 button: global,
                 key,
                 lang_key,
+                content_y,
             });
         }
     }
     Ok(())
+}
+
+fn sync_scrolled_buttons(env: &mut JNIEnv<'_>, gui: &GuiMapping, list_top: i32, list_bottom: i32) {
+    let scroll = SCROLL_OFFSET.load(Ordering::Relaxed);
+    if let Ok(list) = toggle_buttons().lock() {
+        for entry in list.iter() {
+            let row_y = list_top + entry.content_y - scroll;
+            let btn_y = row_y + (ROW_HEIGHT - TOGGLE_BTN_H) / 2;
+            let visible = row_y >= list_top && (row_y + ROW_HEIGHT) <= list_bottom;
+            let _ = gui.set_widget_y_and_visible(env, entry.button.as_obj(), btn_y, visible);
+        }
+    }
 }
 
 #[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
@@ -288,6 +378,28 @@ pub fn register_screen_parent(
 }
 
 #[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+pub fn on_screen_scroll(scroll_y: f64) -> bool {
+    let max_scroll = MAX_SCROLL.load(Ordering::Relaxed);
+    if max_scroll <= 0 {
+        return false;
+    }
+    let delta = if scroll_y > 0.0 {
+        -SCROLL_STEP_PX
+    } else if scroll_y < 0.0 {
+        SCROLL_STEP_PX
+    } else {
+        0
+    };
+    if delta == 0 {
+        return false;
+    }
+    let cur = SCROLL_OFFSET.load(Ordering::Relaxed);
+    let next = (cur + delta).clamp(0, max_scroll);
+    SCROLL_OFFSET.store(next, Ordering::Relaxed);
+    true
+}
+
+#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn on_screen_init(
     ctx: &mut NativeContext,
     screen_obj: JvmObject,
@@ -301,18 +413,28 @@ pub fn on_screen_init(
     if let Ok(mut list) = toggle_buttons().lock() {
         list.clear();
     }
+    SCROLL_OFFSET.store(0, Ordering::Relaxed);
 
     screen_obj.with_jobject(|screen| {
         gui.call_super_init(&mut env, screen)?;
 
         let (width, height) = gui.screen_dimensions(&mut env, screen)?;
         let cx = width / 2;
+        let x2 = cx + LIST_WIDTH / 2;
+        let btn_x = x2 - TOGGLE_BTN_W - 4;
+        let list_top = HEADER_HEIGHT + 4;
+        let list_bottom = (height - FOOTER_HEIGHT - 4).max(list_top + ROW_HEIGHT);
+        let (_, core_start_y, _, mod_start_y, total_h) = compute_list_layout();
+        let max_scroll = (total_h - (list_bottom - list_top)).max(0);
+        MAX_SCROLL.store(max_scroll, Ordering::Relaxed);
+
         let press_proxy =
             jdk::new_proxy_instance(&mut env, gui.button_press_iface, BUTTON_PROXY_HANDLER)?;
 
         for (i, &(key, lang_key, tip_key)) in CORE_BUTTONS.iter().enumerate() {
-            let x = (cx - 160) + (i as i32) * 108;
-            let text = toggle_text(&mut env, gui, lang_key, key)?;
+            let content_y = core_start_y + (i as i32) * ROW_STRIDE;
+            let row_y = list_top + content_y;
+            let text = state_badge_text(&mut env, gui, key)?;
             register_button(
                 &mut env,
                 gui,
@@ -320,19 +442,19 @@ pub fn on_screen_init(
                 &press_proxy,
                 &text,
                 Some(tip_key),
-                x,
-                84,
-                104,
-                20,
-                ButtonAction::ToggleModule { key, lang_key, gui_kind },
+                btn_x,
+                row_y + (ROW_HEIGHT - TOGGLE_BTN_H) / 2,
+                TOGGLE_BTN_W,
+                TOGGLE_BTN_H,
+                ButtonAction::ToggleModule { key, gui_kind },
+                Some((key, lang_key, content_y)),
             )?;
         }
 
-        let mod_start_y = 124;
         for (i, &(key, lang_key, tip_key)) in MODULE_BUTTONS.iter().enumerate() {
-            let x = if i % 2 == 0 { cx - 160 } else { cx + 4 };
-            let y = mod_start_y + (i as i32 / 2) * 24;
-            let text = toggle_text(&mut env, gui, lang_key, key)?;
+            let content_y = mod_start_y + (i as i32) * ROW_STRIDE;
+            let row_y = list_top + content_y;
+            let text = state_badge_text(&mut env, gui, key)?;
             register_button(
                 &mut env,
                 gui,
@@ -340,15 +462,21 @@ pub fn on_screen_init(
                 &press_proxy,
                 &text,
                 Some(tip_key),
-                x,
-                y,
-                156,
-                20,
-                ButtonAction::ToggleModule { key, lang_key, gui_kind },
+                btn_x,
+                row_y + (ROW_HEIGHT - TOGGLE_BTN_H) / 2,
+                TOGGLE_BTN_W,
+                TOGGLE_BTN_H,
+                ButtonAction::ToggleModule { key, gui_kind },
+                Some((key, lang_key, content_y)),
             )?;
         }
 
-        let bottom_y = (height - 32).max(mod_start_y + 3 * 24 + 14);
+        // Sync initial button visibility in case the window is short.
+        sync_scrolled_buttons(&mut env, gui, list_top, list_bottom);
+
+        // Fixed footer buttons (Reset Defaults + Done)
+        let footer_btn_y = height - FOOTER_HEIGHT + (FOOTER_HEIGHT - 20) / 2;
+        let half_w = (LIST_WIDTH - 8) / 2;
         let reset_text = gui.translatable(&mut env, "crema.config.reset")?;
         register_button(
             &mut env,
@@ -357,11 +485,12 @@ pub fn on_screen_init(
             &press_proxy,
             &reset_text,
             Some("crema.config.tooltip.reset"),
-            cx - 160,
-            bottom_y,
-            156,
+            cx - LIST_WIDTH / 2,
+            footer_btn_y,
+            half_w,
             20,
             ButtonAction::ResetDefaults { gui_kind },
+            None,
         )?;
         let done_text = gui.translatable(&mut env, "crema.config.done")?;
         register_button(
@@ -372,10 +501,11 @@ pub fn on_screen_init(
             &done_text,
             None,
             cx + 4,
-            bottom_y,
-            156,
+            footer_btn_y,
+            half_w,
             20,
             ButtonAction::Done { gui_kind },
+            None,
         )?;
 
         Ok::<_, NativeError>(())
@@ -397,40 +527,119 @@ pub fn on_screen_render(
 
     screen_obj.with_jobject(|screen| {
         graphics_obj.with_jobject(|graphics| {
+            let (width, height) = gui.screen_dimensions(&mut env, screen)?;
+            let list_top = HEADER_HEIGHT + 4;
+            let list_bottom = (height - FOOTER_HEIGHT - 4).max(list_top + ROW_HEIGHT);
+            let (core_hdr_y, core_start_y, mod_hdr_y, mod_start_y, total_h) = compute_list_layout();
+            let view_h = list_bottom - list_top;
+            let max_scroll = (total_h - view_h).max(0);
+            MAX_SCROLL.store(max_scroll, Ordering::Relaxed);
+            let scroll = SCROLL_OFFSET.load(Ordering::Relaxed).clamp(0, max_scroll);
+            SCROLL_OFFSET.store(scroll, Ordering::Relaxed);
+
+            // Sync button Y positions & visibility BEFORE super.render draws them.
+            sync_scrolled_buttons(&mut env, gui, list_top, list_bottom);
+
             gui.call_super_render(&mut env, screen, graphics, mouse_x, mouse_y, delta)?;
 
-            let (width, height) = gui.screen_dimensions(&mut env, screen)?;
             let font = gui.screen_font(&mut env, screen)?;
             if font.is_null() {
                 return Ok::<_, NativeError>(());
             }
 
             let cx = width / 2;
-            let (x1, x2, y1, y2) = (cx - 166, cx + 166, 10, 62);
+            let x1 = cx - LIST_WIDTH / 2;
+            let x2 = cx + LIST_WIDTH / 2;
+            let left_tile_x2 = x2 - TOGGLE_BTN_W - 8;
 
-            gui.fill_rect(&mut env, graphics, x1, y1, x2, y2, 0xD412_151C)?;
-            gui.fill_rect(&mut env, graphics, x1, y1, x2, y1 + 2, 0xFFF9_7316)?;
-            gui.fill_rect(&mut env, graphics, x1, y2 - 1, x2, y2, 0x8833_4155)?;
-            gui.fill_rect(&mut env, graphics, x1, y1 + 2, x1 + 1, y2, 0x6633_4155)?;
-            gui.fill_rect(&mut env, graphics, x2 - 1, y1 + 2, x2, y2, 0x6633_4155)?;
+            // --- Fixed Header Bar ---
+            gui.fill_rect(&mut env, graphics, 0, 0, width, HEADER_HEIGHT, 0xCC0D_1017)?;
+            gui.fill_rect(&mut env, graphics, 0, 0, width, 2, 0xFFF9_7316)?;
+            gui.fill_rect(&mut env, graphics, 0, HEADER_HEIGHT - 1, width, HEADER_HEIGHT, 0x8833_4155)?;
 
             let title = gui.translatable(&mut env, "crema.config.title")?;
-            gui.draw_centered_text(&mut env, graphics, &font, &title, cx, 18, 0xFFFF_FFFF)?;
+            gui.draw_centered_text(&mut env, graphics, &font, &title, cx, 9, 0xFFFF_FFFF)?;
 
             let env_line = env_text(&mut env, gui)?;
-            gui.draw_centered_text(&mut env, graphics, &font, &env_line, cx, 32, 0xFF94_A3B8)?;
+            gui.draw_centered_text(&mut env, graphics, &font, &env_line, cx, 23, 0xFF94_A3B8)?;
 
             let stats_line = stats_text(&mut env, gui)?;
-            gui.draw_centered_text(&mut env, graphics, &font, &stats_line, cx, 46, 0xFF4A_DE80)?;
+            gui.draw_centered_text(&mut env, graphics, &font, &stats_line, cx, 37, 0xFF4A_DE80)?;
 
-            let core_hdr = gui.translatable(&mut env, "crema.config.section.core")?;
-            gui.draw_centered_text(&mut env, graphics, &font, &core_hdr, cx, 71, 0xFFE2_E8F0)?;
+            // --- Scrollable Section Headers ---
+            let draw_section = |env: &mut JNIEnv<'_>, content_y: i32, key: &str| -> Result<(), NativeError> {
+                let y = list_top + content_y - scroll;
+                if y >= list_top && y + 10 <= list_bottom {
+                    let hdr = gui.translatable(env, key)?;
+                    gui.draw_left_text(env, graphics, &font, &hdr, x1 + 4, y + 3, 0xFFF5_9E0B)?;
+                    gui.fill_rect(env, graphics, x1 + 4, y + 13, x2 - 4, y + 14, 0x4447_5569)?;
+                }
+                Ok(())
+            };
+            draw_section(&mut env, core_hdr_y, "crema.config.section.core")?;
+            draw_section(&mut env, mod_hdr_y, "crema.config.section.modules")?;
 
-            let mod_hdr = gui.translatable(&mut env, "crema.config.section.modules")?;
-            gui.draw_centered_text(&mut env, graphics, &font, &mod_hdr, cx, 111, 0xFFE2_E8F0)?;
+            // --- Scrollable Single-Column Tiles (left card + label; right button drawn by super) ---
+            let mut draw_tile =
+                |env: &mut JNIEnv<'_>, content_y: i32, key: &str, lang_key: &str| -> Result<(), NativeError> {
+                    let row_y = list_top + content_y - scroll;
+                    if row_y < list_top || row_y + ROW_HEIGHT > list_bottom {
+                        return Ok(());
+                    }
+                    let enabled = get_module_enabled(key.to_string());
+                    let hovered = mouse_x >= x1
+                        && mouse_x <= x2
+                        && mouse_y >= row_y
+                        && mouse_y <= row_y + ROW_HEIGHT;
+                    let bg = if hovered { 0xB81E_2533 } else { 0x9913_1822 };
+                    let accent = if enabled { 0xFF22_C55E } else { 0xFF64_748B };
 
-            let div_y = (height - 40).max(200);
-            gui.fill_rect(&mut env, graphics, x1, div_y, x2, div_y + 1, 0x5547_5569)?;
+                    gui.fill_rect(env, graphics, x1, row_y, left_tile_x2, row_y + ROW_HEIGHT, bg)?;
+                    gui.fill_rect(env, graphics, x1, row_y, x1 + 2, row_y + ROW_HEIGHT, accent)?;
+                    gui.fill_rect(
+                        env,
+                        graphics,
+                        x1 + 2,
+                        row_y + ROW_HEIGHT - 1,
+                        left_tile_x2,
+                        row_y + ROW_HEIGHT,
+                        0x3333_4155,
+                    )?;
+
+                    let label = gui.translatable(env, lang_key)?;
+                    let label_color = if enabled { 0xFFF1_F5F9 } else { 0xFF94_A3B8 };
+                    gui.draw_left_text(env, graphics, &font, &label, x1 + 10, row_y + 8, label_color)?;
+                    Ok(())
+                };
+
+            for (i, &(key, lang_key, _)) in CORE_BUTTONS.iter().enumerate() {
+                draw_tile(&mut env, core_start_y + (i as i32) * ROW_STRIDE, key, lang_key)?;
+            }
+            for (i, &(key, lang_key, _)) in MODULE_BUTTONS.iter().enumerate() {
+                draw_tile(&mut env, mod_start_y + (i as i32) * ROW_STRIDE, key, lang_key)?;
+            }
+
+            // --- Slim Scrollbar (only when content overflows viewport) ---
+            if max_scroll > 0 && view_h > 16 {
+                let sb_x1 = x2 + 6;
+                let sb_x2 = sb_x1 + 3;
+                gui.fill_rect(&mut env, graphics, sb_x1, list_top, sb_x2, list_bottom, 0x551E_293B)?;
+                let thumb_h = ((view_h * view_h) / total_h.max(1)).clamp(20, view_h);
+                let thumb_y = list_top + ((view_h - thumb_h) * scroll) / max_scroll.max(1);
+                gui.fill_rect(
+                    &mut env,
+                    graphics,
+                    sb_x1,
+                    thumb_y,
+                    sb_x2,
+                    thumb_y + thumb_h,
+                    0xCCF9_7316,
+                )?;
+            }
+
+            // --- Fixed Footer Divider ---
+            let footer_top = height - FOOTER_HEIGHT;
+            gui.fill_rect(&mut env, graphics, 0, footer_top, width, footer_top + 1, 0x8833_4155)?;
             Ok(())
         })
     })
@@ -438,7 +647,10 @@ pub fn on_screen_render(
 
 static HUD_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Renders the compact live performance HUD overlay in the top-left corner while playing.
+/// Renders the compact vertical live performance HUD card in the top-left corner.
+///
+/// Disabled by default (`hud_overlay_enabled = false`); all numbers are formatted
+/// with `K`/`M`/`B`/`T` suffixes so the narrow card never overflows.
 #[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn on_hud_render(
     ctx: &mut NativeContext,
@@ -459,36 +671,47 @@ pub fn on_hud_render(
             return Ok(());
         }
 
-        if !HUD_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if !HUD_LOGGED.swap(true, Ordering::Relaxed) {
             eprintln!("[crema] HUD overlay rendering active (gui_kind={gui_kind})");
         }
 
-        let (x1, y1, x2, y2) = (6, 6, 222, 34);
-        let cx = (x1 + x2) / 2;
-
-        // Compact dark translucent pill with caramel-orange left accent bar
+        let (x1, y1, x2, y2) = (6, 6, 138, 88);
         gui.fill_rect(&mut env, graphics, x1, y1, x2, y2, 0xC410_131A)?;
         gui.fill_rect(&mut env, graphics, x1, y1, x1 + 2, y2, 0xFFF9_7316)?;
         gui.fill_rect(&mut env, graphics, x1 + 2, y1, x2, y1 + 1, 0x5533_4155)?;
         gui.fill_rect(&mut env, graphics, x1 + 2, y2 - 1, x2, y2, 0x5533_4155)?;
+        gui.fill_rect(&mut env, graphics, x1 + 5, y1 + 15, x2 - 4, y1 + 16, 0x4447_5569)?;
 
         let ver_str = versions::active_version()
             .map(|v| v.version.raw.as_str())
             .unwrap_or("MC");
         let ver_obj: JObject<'_> = env.new_string(ver_str)?.into();
-        let total_obj: JObject<'_> = env.new_string(stats::total_native_calls().to_string())?.into();
-        let line1 = gui.translatable_args(&mut env, "crema.hud.title", &[&ver_obj, &total_obj])?;
-        gui.draw_centered_text(&mut env, graphics, &font, &line1, cx, y1 + 4, 0xFFFF_FFFF)?;
+        let total_obj: JObject<'_> = env
+            .new_string(stats::format_compact(stats::total_native_calls()))?
+            .into();
+        let hdr = gui.translatable_args(&mut env, "crema.hud.title", &[&ver_obj, &total_obj])?;
+        gui.draw_left_text(&mut env, graphics, &font, &hdr, x1 + 6, y1 + 4, 0xFFFF_FFFF)?;
 
-        let noise_calls: JObject<'_> = env.new_string(stats::noise_calls().to_string())?.into();
-        let bs_calls: JObject<'_> = env.new_string(stats::bitstorage_calls().to_string())?.into();
-        let comp_calls: JObject<'_> = env.new_string(stats::compression_calls().to_string())?.into();
-        let line2 = gui.translatable_args(
-            &mut env,
-            "crema.hud.detail",
-            &[&noise_calls, &bs_calls, &comp_calls],
-        )?;
-        gui.draw_centered_text(&mut env, graphics, &font, &line2, cx, y1 + 16, 0xFFCB_D5E1)?;
+        let bs_ent: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
+        let bs_calls: JObject<'_> = env
+            .new_string(stats::format_compact(stats::bitstorage_calls()))?
+            .into();
+        let r0 = gui.translatable_args(&mut env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
+        gui.draw_left_text(&mut env, graphics, &font, &r0, x1 + 6, y1 + 19, 0xFFCB_D5E1)?;
+
+        let rows: [(&str, i64); 5] = [
+            ("crema.hud.row.noise", stats::noise_calls()),
+            ("crema.hud.row.lighting", stats::lighting_calls()),
+            ("crema.hud.row.collision", stats::collision_calls()),
+            ("crema.hud.row.compression", stats::compression_calls()),
+            ("crema.hud.row.meshing", stats::meshing_calls()),
+        ];
+        for (idx, (key, count)) in rows.iter().enumerate() {
+            let val: JObject<'_> = env.new_string(stats::format_compact(*count))?.into();
+            let line = gui.translatable_args(&mut env, key, &[&val])?;
+            let ry = y1 + 29 + (idx as i32) * 10;
+            gui.draw_left_text(&mut env, graphics, &font, &line, x1 + 6, ry, 0xFFCB_D5E1)?;
+        }
 
         Ok(())
     });
@@ -509,6 +732,7 @@ pub fn on_screen_close(
     if let Ok(mut list) = toggle_buttons().lock() {
         list.clear();
     }
+    SCROLL_OFFSET.store(0, Ordering::Relaxed);
     let parent = active_parent_slot().lock().ok().and_then(|mut s| s.take());
     gui.close_to_parent(&mut env, parent.as_ref())
 }
@@ -535,11 +759,11 @@ pub fn on_button_proxy_invoke(
     let action = action_map().lock().ok().and_then(|m| m.get(&hash).copied());
 
     match action {
-        Some(ButtonAction::ToggleModule { key, lang_key, gui_kind }) => {
+        Some(ButtonAction::ToggleModule { key, gui_kind }) => {
             let gui = GuiMapping::by_kind(gui_kind);
             let next = !get_module_enabled(key.to_string());
             set_module_enabled(key.to_string(), next);
-            let text = toggle_text(&mut env, gui, lang_key, key)?;
+            let text = state_badge_text(&mut env, gui, key)?;
             gui.set_button_message(&mut env, &button, &text)?;
         }
         Some(ButtonAction::ResetDefaults { gui_kind }) => {
@@ -547,7 +771,7 @@ pub fn on_button_proxy_invoke(
             reset_config();
             if let Ok(list) = toggle_buttons().lock() {
                 for entry in list.iter() {
-                    let text = toggle_text(&mut env, gui, entry.lang_key, entry.key)?;
+                    let text = state_badge_text(&mut env, gui, entry.key)?;
                     gui.set_button_message(&mut env, entry.button.as_obj(), &text)?;
                 }
             }
@@ -579,7 +803,6 @@ pub fn try_create_in_game_screen<'local>(
     env: &mut JNIEnv<'local>,
     parent: &JObject<'_>,
 ) -> Option<JObject<'local>> {
-    // 1. MC 26.x (`GuiGraphicsExtractor`) first, then Fabric 1.21.x, then Mojmap 1.21.x.
     MC26_GUI
         .try_instantiate_screen(env, parent)
         .or_else(|| FABRIC_GUI.try_instantiate_screen(env, parent))

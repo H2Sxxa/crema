@@ -125,6 +125,70 @@ pub mod mojmap121_bitstorage_mixin {
     }
 }
 
+#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_PALETTED_COUNT)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+pub mod mojmap121_paletted_count_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["count(Lnet/minecraft/world/level/chunk/PalettedContainer$CountConsumer;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_countPaletted(
+        &self,
+        consumer: crate::bindings::mixin::MojmapCountConsumer,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::bitstorage_enabled() {
+                if crate::modules::bitstorage::count_paletted_container_object(self, consumer) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_PALETTED_REENCODE)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+pub mod mojmap121_paletted_reencode_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["reencodeContents(Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;Lnet/minecraft/world/level/chunk/Palette;)[I"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_reencodeContents(
+        storage: crate::bindings::mixin::MojmapBitStorage,
+        old_palette: crate::bindings::mixin::MojmapPalette,
+        new_palette: crate::bindings::mixin::MojmapPalette,
+        cir: crate::bindings::mixin::CallbackInfoReturnable,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::bitstorage_enabled() {
+                let remapped: mocha_jvm::Object =
+                    crate::modules::bitstorage::reencode_paletted_contents_object(
+                        storage,
+                        old_palette,
+                        new_palette,
+                    );
+                if remapped != null {
+                    crate::bindings::mixin::CallbackInfoReturnable::set_return_value(
+                        cir,
+                        remapped,
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_COMPRESSION)]
 #[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
 pub mod mojmap121_compression_mixin {
@@ -180,6 +244,61 @@ pub mod mojmap121_region_decompress_mixin {
                         cir,
                         fast_stream,
                     );
+                }
+            }
+        }
+    }
+}
+
+#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_LIGHT_SCAN)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
+pub mod mojmap121_light_scan_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["findBlockLightSources(Ljava/util/function/BiConsumer;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_findLightSources(
+        &self,
+        consumer: crate::bindings::mixin::JavaBiConsumer,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::lighting_enabled() {
+                if crate::modules::lighting::find_chunk_block_light_sources_object(self, consumer) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_VIS_GRAPH)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
+pub mod mojmap121_vis_graph_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["resolve()Lnet/minecraft/client/renderer/chunk/VisibilitySet;"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_resolveVisGraph(
+        &self,
+        cir: crate::bindings::mixin::CallbackInfoReturnable,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::meshing_enabled() {
+                let result: mocha_jvm::Object =
+                    crate::modules::meshing::resolve_vis_graph_object(self);
+                if result != null {
+                    crate::bindings::mixin::CallbackInfoReturnable::set_return_value(cir, result);
                 }
             }
         }
@@ -429,6 +548,186 @@ pub mod mc26_noise_mixin {
                     self, buf, vol, xz_scale, y_scale, amplitude,
                 ) {
                     crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_jvm_class(crate::package::MIXIN_MC26_PALETTED_COUNT)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+pub mod mc26_paletted_count_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["count(Lnet/minecraft/world/level/chunk/PalettedContainer$CountConsumer;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_countPaletted(
+        &self,
+        consumer: crate::bindings::mixin::MojmapCountConsumer,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::bitstorage_enabled() {
+                if crate::modules::bitstorage::count_paletted_container_object(self, consumer) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_jvm_class(crate::package::MIXIN_MC26_INTERPOLATED_SAMPLER)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.densityfunction.op.InterpolatedFunction$Sampler"] })]
+pub mod mc26_interpolated_sampler_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["sampleWithBlockStep(Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_sampleWithBlockStep(
+        &self,
+        s_ctx: crate::bindings::mixin::Mc26SamplerContext,
+        buf: crate::bindings::mixin::Mc26DensityBuffer,
+        vol: crate::bindings::mixin::Mc26DensityVolume,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::noise_enabled() {
+                if crate::modules::noise::interpolate_block_step_object(self, s_ctx, buf, vol) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_jvm_class(crate::package::MIXIN_MC26_PALETTED_REENCODE)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+pub mod mc26_paletted_reencode_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["reencodeContents(Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;Lnet/minecraft/world/level/chunk/Palette;)[I"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_reencodeContents(
+        storage: crate::bindings::mixin::MojmapBitStorage,
+        old_palette: crate::bindings::mixin::MojmapPalette,
+        new_palette: crate::bindings::mixin::MojmapPalette,
+        cir: crate::bindings::mixin::CallbackInfoReturnable,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::bitstorage_enabled() {
+                let remapped: mocha_jvm::Object =
+                    crate::modules::bitstorage::reencode_paletted_contents_object(
+                        storage,
+                        old_palette,
+                        new_palette,
+                    );
+                if remapped != null {
+                    crate::bindings::mixin::CallbackInfoReturnable::set_return_value(
+                        cir,
+                        remapped,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[mocha_jvm_class(crate::package::MIXIN_MC26_LIGHT_SCAN)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
+pub mod mc26_light_scan_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["findBlockLightSources(Ljava/util/function/BiConsumer;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_findLightSources(
+        &self,
+        consumer: crate::bindings::mixin::JavaBiConsumer,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::lighting_enabled() {
+                if crate::modules::lighting::find_chunk_block_light_sources_object(self, consumer) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_jvm_class(crate::package::MIXIN_MC26_ENTITY_COLLISION)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.entity.EntitySection"] })]
+pub mod mc26_entity_collision_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["getEntities(Lnet/minecraft/world/phys/AABB;Lnet/minecraft/util/AbortableIterationConsumer;)Lnet/minecraft/util/Continuation;"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_filterEntitySection(
+        &self,
+        aabb: crate::bindings::mixin::MojmapAabb,
+        consumer: crate::bindings::mixin::MojmapAbortableConsumer,
+        cir: crate::bindings::mixin::CallbackInfoReturnable,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::collision_enabled() {
+                let result: mocha_jvm::Object =
+                    crate::modules::collision::filter_entity_section_aabb_object(
+                        self, aabb, consumer,
+                    );
+                if result != null {
+                    crate::bindings::mixin::CallbackInfoReturnable::set_return_value(cir, result);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_jvm_class(crate::package::MIXIN_MC26_VIS_GRAPH)]
+#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
+pub mod mc26_vis_graph_mixin {
+    pub fn new() {}
+
+    #[jvm(crate::bindings::mixin::Inject {
+        method: &["resolve()Lnet/minecraft/client/renderer/chunk/VisibilitySet;"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    #[allow(non_snake_case)]
+    pub fn crema_resolveVisGraph(
+        &self,
+        cir: crate::bindings::mixin::CallbackInfoReturnable,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::meshing_enabled() {
+                let result: mocha_jvm::Object =
+                    crate::modules::meshing::resolve_vis_graph_object(self);
+                if result != null {
+                    crate::bindings::mixin::CallbackInfoReturnable::set_return_value(cir, result);
                 }
             }
         }

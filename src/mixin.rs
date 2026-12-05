@@ -136,7 +136,7 @@ fn namespace_for_mixin_class(mixin_class: &str) -> Option<MixinNamespace> {
 
 fn module_for_mixin_class(mixin_class: &str) -> Option<CremaModule> {
     let lower = mixin_class.to_ascii_lowercase();
-    if lower.contains("noise") {
+    if lower.contains("noise") || lower.contains("interpolat") {
         Some(CremaModule::Noise)
     } else if lower.contains("light") {
         Some(CremaModule::Lighting)
@@ -146,7 +146,7 @@ fn module_for_mixin_class(mixin_class: &str) -> Option<CremaModule> {
         Some(CremaModule::Compression)
     } else if lower.contains("bitstorage") || lower.contains("palette") {
         Some(CremaModule::BitStorage)
-    } else if lower.contains("mesh") || lower.contains("vulkan") {
+    } else if lower.contains("mesh") || lower.contains("vulkan") || lower.contains("visgraph") {
         Some(CremaModule::Meshing)
     } else if lower.contains("hud") || lower.contains("overlay") {
         Some(CremaModule::HudOverlay)

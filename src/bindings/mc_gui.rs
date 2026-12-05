@@ -62,6 +62,8 @@ pub struct GuiMapping {
     pub graphics_fill: &'static str,
     pub graphics_draw_centered: &'static str,
     pub graphics_draw_centered_desc: &'static str,
+    pub graphics_draw_left: &'static str,
+    pub graphics_draw_left_desc: &'static str,
     pub font_field: &'static str,
     pub font_desc: &'static str,
     pub add_widget_method: &'static str,
@@ -89,6 +91,8 @@ pub struct GuiMapping {
     pub tooltip_of_desc: &'static str,
     pub widget_set_tooltip: &'static str,
     pub widget_set_tooltip_desc: &'static str,
+    pub widget_set_y_method: &'static str,
+    pub widget_visible_field: &'static str,
     pub kind: i32,
 }
 
@@ -109,6 +113,8 @@ pub const FABRIC_GUI: GuiMapping = GuiMapping {
     graphics_fill: "method_25294",
     graphics_draw_centered: "method_27534",
     graphics_draw_centered_desc: "(Lnet/minecraft/class_327;Lnet/minecraft/class_2561;III)V",
+    graphics_draw_left: "method_27535",
+    graphics_draw_left_desc: "(Lnet/minecraft/class_327;Lnet/minecraft/class_2561;III)I",
     font_field: "field_22793",
     font_desc: "Lnet/minecraft/class_327;",
     add_widget_method: "method_37063",
@@ -136,6 +142,8 @@ pub const FABRIC_GUI: GuiMapping = GuiMapping {
     tooltip_of_desc: "(Lnet/minecraft/class_2561;)Lnet/minecraft/class_7919;",
     widget_set_tooltip: "method_47400",
     widget_set_tooltip_desc: "(Lnet/minecraft/class_7919;)V",
+    widget_set_y_method: "method_46419",
+    widget_visible_field: "field_22764",
     kind: GUI_FABRIC_121,
 };
 
@@ -156,6 +164,8 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
     graphics_fill: "fill",
     graphics_draw_centered: "drawCenteredString",
     graphics_draw_centered_desc: "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V",
+    graphics_draw_left: "drawString",
+    graphics_draw_left_desc: "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)I",
     font_field: "font",
     font_desc: "Lnet/minecraft/client/gui/Font;",
     add_widget_method: "addRenderableWidget",
@@ -183,6 +193,8 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
     tooltip_of_desc: "(Lnet/minecraft/network/chat/Component;)Lnet/minecraft/client/gui/components/Tooltip;",
     widget_set_tooltip: "setTooltip",
     widget_set_tooltip_desc: "(Lnet/minecraft/client/gui/components/Tooltip;)V",
+    widget_set_y_method: "setY",
+    widget_visible_field: "visible",
     kind: GUI_MOJMAP_121,
 };
 
@@ -192,6 +204,8 @@ pub const MC26_GUI: GuiMapping = GuiMapping {
     render_method: "extractRenderState",
     render_desc: "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",
     graphics_draw_centered: "centeredText",
+    graphics_draw_left: "text",
+    graphics_draw_left_desc: "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V",
     client_set_screen: "setScreenAndShow",
     kind: GUI_MC26,
     ..MOJMAP_GUI
@@ -378,6 +392,49 @@ impl GuiMapping {
     ) -> Result<(), NativeError> {
         let desc = format!("({})V", self.text_desc);
         env.call_method(button, self.button_set_message, &desc, &[JValue::Object(text)])?;
+        Ok(())
+    }
+
+    pub fn draw_left_text(
+        &self,
+        env: &mut JNIEnv<'_>,
+        graphics: &JObject<'_>,
+        font: &JObject<'_>,
+        text: &JObject<'_>,
+        x: i32,
+        y: i32,
+        color: u32,
+    ) -> Result<(), NativeError> {
+        let _ = env.call_method(
+            graphics,
+            self.graphics_draw_left,
+            self.graphics_draw_left_desc,
+            &[
+                JValue::Object(font),
+                JValue::Object(text),
+                JValue::Int(x),
+                JValue::Int(y),
+                JValue::Int(color as i32),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_widget_y_and_visible(
+        &self,
+        env: &mut JNIEnv<'_>,
+        widget: &JObject<'_>,
+        y: i32,
+        visible: bool,
+    ) -> Result<(), NativeError> {
+        let _ = env.call_method(widget, self.widget_set_y_method, "(I)V", &[JValue::Int(y)]);
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        let _ = env.set_field(widget, self.widget_visible_field, "Z", JValue::Bool(visible as u8));
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
         Ok(())
     }
 

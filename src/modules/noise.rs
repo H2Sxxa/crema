@@ -8,8 +8,8 @@
 use std::sync::{Arc, OnceLock, RwLock};
 
 use mocha_jvm::jni::objects::{
-    GlobalRef, JByteArray, JClass, JFieldID, JFloatArray, JObject, JObjectArray, JStaticMethodID,
-    JValue, ReleaseMode,
+    GlobalRef, JByteArray, JClass, JFieldID, JFloatArray, JMethodID, JObject, JObjectArray,
+    JStaticMethodID, JValue, ReleaseMode,
 };
 use mocha_jvm::jni::signature::{Primitive, ReturnType};
 use mocha_jvm::jni::sys::{jfieldID, jmethodID};
@@ -373,7 +373,8 @@ struct PreparedLayer<'a> {
     zi: Vec<usize>,
     zf: Vec<f32>,
     w: Vec<f32>,
-    yi: Vec<usize>,
+    /// Precomputed contiguous `(yi, start, end)` runs for branchless AVX2 inner loops.
+    y_runs: Vec<(usize, usize, usize)>,
     yf_grad: Vec<f32>,
     v: Vec<f32>,
 }
@@ -453,6 +454,18 @@ impl<'a> PreparedLayer<'a> {
             }
         }
 
+        let mut y_runs: Vec<(usize, usize, usize)> = Vec::with_capacity(size_y.min(64));
+        let mut run_start = 0usize;
+        while run_start < size_y {
+            let cur_yi = yi[run_start];
+            let mut run_end = run_start + 1;
+            while run_end < size_y && yi[run_end] == cur_yi {
+                run_end += 1;
+            }
+            y_runs.push((cur_yi, run_start, run_end));
+            run_start = run_end;
+        }
+
         Self {
             perm: &layer.perm,
             amplitude: eff_amp,
@@ -462,7 +475,7 @@ impl<'a> PreparedLayer<'a> {
             zi,
             zf,
             w,
-            yi,
+            y_runs,
             yf_grad,
             v,
         }
@@ -497,59 +510,54 @@ fn eval_prepared_layer_column_scalar(
     let px1 = p[xi + 1] as usize;
     let amp = layer.amplitude;
 
-    let mut prev_yi = usize::MAX;
-    let mut bot_xz = 0.0f32;
-    let mut bot_y = 0.0f32;
-    let mut top_xz = 0.0f32;
-    let mut top_y = 0.0f32;
-
-    let yi_s = &layer.yi;
     let yf_s = &layer.yf_grad;
     let v_s = &layer.v;
 
-    for (iy, cell) in col.iter_mut().enumerate() {
-        let yi = yi_s[iy];
-        if yi != prev_yi {
-            prev_yi = yi;
-            let a = px0 + yi;
-            let b = px1 + yi;
-            let aa = p[a] as usize + zi;
-            let ab = p[a + 1] as usize + zi;
-            let ba = p[b] as usize + zi;
-            let bb = p[b + 1] as usize + zi;
+    for &(yi, start, end) in &layer.y_runs {
+        let a = px0 + yi;
+        let b = px1 + yi;
+        let aa = p[a] as usize + zi;
+        let ab = p[a + 1] as usize + zi;
+        let ba = p[b] as usize + zi;
+        let bb = p[b + 1] as usize + zi;
 
-            let h000 = p[aa];
-            let h100 = p[ba];
-            let h010 = p[ab];
-            let h110 = p[bb];
-            let h001 = p[aa + 1];
-            let h101 = p[ba + 1];
-            let h011 = p[ab + 1];
-            let h111 = p[bb + 1];
+        let h000 = p[aa];
+        let h100 = p[ba];
+        let h010 = p[ab];
+        let h110 = p[bb];
+        let h001 = p[aa + 1];
+        let h101 = p[ba + 1];
+        let h011 = p[ab + 1];
+        let h111 = p[bb + 1];
 
-            let b0_xz = lerp_f32(u, grad_dot_xz_f32(h000, xf, zf), grad_dot_xz_f32(h100, xf1, zf));
-            let b1_xz = lerp_f32(u, grad_dot_xz_f32(h001, xf, zf1), grad_dot_xz_f32(h101, xf1, zf1));
-            bot_xz = lerp_f32(w, b0_xz, b1_xz);
+        let b0_xz = lerp_f32(u, grad_dot_xz_f32(h000, xf, zf), grad_dot_xz_f32(h100, xf1, zf));
+        let b1_xz = lerp_f32(u, grad_dot_xz_f32(h001, xf, zf1), grad_dot_xz_f32(h101, xf1, zf1));
+        let bot_xz = lerp_f32(w, b0_xz, b1_xz);
 
-            let b0_y = lerp_f32(u, grad_y_f32(h000), grad_y_f32(h100));
-            let b1_y = lerp_f32(u, grad_y_f32(h001), grad_y_f32(h101));
-            bot_y = lerp_f32(w, b0_y, b1_y);
+        let b0_y = lerp_f32(u, grad_y_f32(h000), grad_y_f32(h100));
+        let b1_y = lerp_f32(u, grad_y_f32(h001), grad_y_f32(h101));
+        let bot_y = lerp_f32(w, b0_y, b1_y);
 
-            let t0_xz = lerp_f32(u, grad_dot_xz_f32(h010, xf, zf), grad_dot_xz_f32(h110, xf1, zf));
-            let t1_xz = lerp_f32(u, grad_dot_xz_f32(h011, xf, zf1), grad_dot_xz_f32(h111, xf1, zf1));
-            top_xz = lerp_f32(w, t0_xz, t1_xz);
+        let t0_xz = lerp_f32(u, grad_dot_xz_f32(h010, xf, zf), grad_dot_xz_f32(h110, xf1, zf));
+        let t1_xz = lerp_f32(u, grad_dot_xz_f32(h011, xf, zf1), grad_dot_xz_f32(h111, xf1, zf1));
+        let top_xz = lerp_f32(w, t0_xz, t1_xz);
 
-            let t0_y = lerp_f32(u, grad_y_f32(h010), grad_y_f32(h110));
-            let t1_y = lerp_f32(u, grad_y_f32(h011), grad_y_f32(h111));
-            top_y = lerp_f32(w, t0_y, t1_y);
+        let t0_y = lerp_f32(u, grad_y_f32(h010), grad_y_f32(h110));
+        let t1_y = lerp_f32(u, grad_y_f32(h011), grad_y_f32(h111));
+        let top_y = lerp_f32(w, t0_y, t1_y);
+
+        // Branchless contiguous run -> auto-vectorizes to 8-wide AVX2 FMA.
+        let dst_run = &mut col[start..end];
+        let yf_run = &yf_s[start..end];
+        let v_run = &v_s[start..end];
+        for i in 0..dst_run.len() {
+            let yf = yf_run[i];
+            let v = v_run[i];
+            let y_bot = bot_y.mul_add(yf, bot_xz);
+            let y_top = top_y.mul_add(yf - 1.0, top_xz);
+            let sample = v.mul_add(y_top - y_bot, y_bot);
+            dst_run[i] = sample.mul_add(amp, dst_run[i]);
         }
-
-        let yf = yf_s[iy];
-        let v = v_s[iy];
-        let y_bot = bot_y.mul_add(yf, bot_xz);
-        let y_top = top_y.mul_add(yf - 1.0, top_xz);
-        let sample = v.mul_add(y_top - y_bot, y_bot);
-        *cell = sample.mul_add(amp, *cell);
     }
 }
 
@@ -862,6 +870,7 @@ pub fn add_perlin_to_volume_object(
         })
     })
 }
+
 
 /// Process-lifetime cached JNI IDs for MC 26.3 `NoiseStack`, `NoiseStack$Layer`,
 /// `PerlinNoise`, `SmearedPerlinNoise`, `DensityVolume`, `DensityBuffer`, and
@@ -1256,6 +1265,7 @@ pub fn add_noise_stack_to_volume_object(
     })
 }
 
+
 struct SmearedFieldId(jfieldID);
 unsafe impl Send for SmearedFieldId {}
 unsafe impl Sync for SmearedFieldId {}
@@ -1378,6 +1388,483 @@ pub fn add_smeared_perlin_to_volume_object(
 
                 stats::record_noise();
                 Ok(true)
+            })
+        })
+    })
+}
+
+/// Pure-Rust trilinear interpolation kernel for MC 26.3 `InterpolatedFunction$Sampler`.
+///
+/// Expands a coarse `(c_sz, c_sx, c_sy)` grid into a block-stepped `(d_sz, d_sx, d_sy)`
+/// `DensityBuffer`, collapsing X and Z lerps per Y-cell so each output voxel costs
+/// a single FMA instruction, parallelized across `(iz, ix)` columns via Rayon.
+#[allow(clippy::too_many_arguments)]
+pub fn trilinear_interpolate_volume_f32(
+    coarse: &[f32],
+    c_sx: usize,
+    c_sy: usize,
+    c_sz: usize,
+    c_min_x: i32,
+    c_min_y: i32,
+    c_min_z: i32,
+    dst: &mut [f32],
+    d_sx: usize,
+    d_sy: usize,
+    d_sz: usize,
+    d_min_x: i32,
+    d_min_y: i32,
+    d_min_z: i32,
+    cell_xz: usize,
+    cell_y: usize,
+) {
+    let total = d_sx * d_sy * d_sz;
+    if total == 0
+        || c_sx == 0
+        || c_sy == 0
+        || c_sz == 0
+        || cell_xz == 0
+        || cell_y == 0
+        || dst.len() < total
+        || coarse.len() < c_sx * c_sy * c_sz
+    {
+        return;
+    }
+
+    let inv_xz = 1.0f32 / (cell_xz as f32);
+    let inv_y = 1.0f32 / (cell_y as f32);
+
+    // Precompute contiguous Y cell runs `(cy0, cy1, start, end)` for branchless AVX2 FMA.
+    let mut cy0_tab = Vec::with_capacity(d_sy);
+    let mut cy1_tab = Vec::with_capacity(d_sy);
+    let mut fy_tab = Vec::with_capacity(d_sy);
+    let max_cy = c_sy - 1;
+    for iy in 0..d_sy {
+        let rel_y = (d_min_y + iy as i32 - c_min_y).max(0) as usize;
+        let cy0 = (rel_y / cell_y).min(max_cy);
+        let cy1 = (cy0 + 1).min(max_cy);
+        let fy = (rel_y % cell_y) as f32 * inv_y;
+        cy0_tab.push(cy0);
+        cy1_tab.push(cy1);
+        fy_tab.push(fy);
+    }
+
+    let mut y_runs: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(c_sy + 1);
+    let mut run_start = 0usize;
+    while run_start < d_sy {
+        let cur_cy0 = cy0_tab[run_start];
+        let cur_cy1 = cy1_tab[run_start];
+        let mut run_end = run_start + 1;
+        while run_end < d_sy && cy0_tab[run_end] == cur_cy0 {
+            run_end += 1;
+        }
+        y_runs.push((cur_cy0, cur_cy1, run_start, run_end));
+        run_start = run_end;
+    }
+
+    #[inline(always)]
+    fn eval_interp_col_inner(
+        coarse: &[f32],
+        y_runs: &[(usize, usize, usize, usize)],
+        fy_tab: &[f32],
+        base00: usize,
+        base10: usize,
+        base01: usize,
+        base11: usize,
+        fx: f32,
+        fz: f32,
+        col: &mut [f32],
+    ) {
+        for &(cy0, cy1, start, end) in y_runs {
+            let b0 = lerp_f32(fx, coarse[base00 + cy0], coarse[base10 + cy0]);
+            let b1 = lerp_f32(fx, coarse[base01 + cy0], coarse[base11 + cy0]);
+            let v_bot = lerp_f32(fz, b0, b1);
+
+            let t0 = lerp_f32(fx, coarse[base00 + cy1], coarse[base10 + cy1]);
+            let t1 = lerp_f32(fx, coarse[base01 + cy1], coarse[base11 + cy1]);
+            let v_top = lerp_f32(fz, t0, t1);
+            let delta = v_top - v_bot;
+
+            let dst_run = &mut col[start..end];
+            let fy_run = &fy_tab[start..end];
+            for i in 0..dst_run.len() {
+                dst_run[i] = fy_run[i].mul_add(delta, v_bot);
+            }
+        }
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[target_feature(enable = "avx2", enable = "fma")]
+    unsafe fn eval_interp_col_avx2(
+        coarse: &[f32],
+        y_runs: &[(usize, usize, usize, usize)],
+        fy_tab: &[f32],
+        base00: usize,
+        base10: usize,
+        base01: usize,
+        base11: usize,
+        fx: f32,
+        fz: f32,
+        col: &mut [f32],
+    ) {
+        eval_interp_col_inner(
+            coarse, y_runs, fy_tab, base00, base10, base01, base11, fx, fz, col,
+        );
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let use_avx2 =
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let use_avx2 = false;
+
+    let max_cx = c_sx - 1;
+    let max_cz = c_sz - 1;
+
+    let eval_col = |col_idx: usize, col: &mut [f32]| {
+        let iz = col_idx / d_sx;
+        let ix = col_idx % d_sx;
+
+        let rel_x = (d_min_x + ix as i32 - c_min_x).max(0) as usize;
+        let cx0 = (rel_x / cell_xz).min(max_cx);
+        let cx1 = (cx0 + 1).min(max_cx);
+        let fx = (rel_x % cell_xz) as f32 * inv_xz;
+
+        let rel_z = (d_min_z + iz as i32 - c_min_z).max(0) as usize;
+        let cz0 = (rel_z / cell_xz).min(max_cz);
+        let cz1 = (cz0 + 1).min(max_cz);
+        let fz = (rel_z % cell_xz) as f32 * inv_xz;
+
+        let base00 = (cz0 * c_sx + cx0) * c_sy;
+        let base10 = (cz0 * c_sx + cx1) * c_sy;
+        let base01 = (cz1 * c_sx + cx0) * c_sy;
+        let base11 = (cz1 * c_sx + cx1) * c_sy;
+
+        if use_avx2 {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            // SAFETY: Runtime feature check confirmed AVX2 + FMA support.
+            unsafe {
+                eval_interp_col_avx2(
+                    coarse, &y_runs, &fy_tab, base00, base10, base01, base11, fx, fz, col,
+                );
+            }
+        } else {
+            eval_interp_col_inner(
+                coarse, &y_runs, &fy_tab, base00, base10, base01, base11, fx, fz, col,
+            );
+        }
+    };
+
+    if total >= 8192 && d_sx * d_sz >= 4 {
+        dst[..total]
+            .par_chunks_mut(d_sy)
+            .enumerate()
+            .for_each(|(col_idx, col)| eval_col(col_idx, col));
+    } else {
+        for (col_idx, col) in dst[..total].chunks_mut(d_sy).enumerate() {
+            eval_col(col_idx, col);
+        }
+    }
+}
+
+struct InterpIds {
+    input_field: jfieldID,
+    cell_xz_field: jfieldID,
+    cell_y_field: jfieldID,
+    vol_cls: GlobalRef,
+    vol_ctor: jmethodID,
+    size_x: jfieldID,
+    size_y: jfieldID,
+    size_z: jfieldID,
+    min_x: jfieldID,
+    min_y: jfieldID,
+    min_z: jfieldID,
+    buf_values: jfieldID,
+    acquire_buf: jmethodID,
+    scoped_close: jmethodID,
+    sampler_sample_vol: jmethodID,
+}
+
+unsafe impl Send for InterpIds {}
+unsafe impl Sync for InterpIds {}
+
+static INTERP_IDS: OnceLock<Option<InterpIds>> = OnceLock::new();
+
+fn resolve_interp_ids(
+    env: &mut mocha_jvm::jni::JNIEnv<'_>,
+    sampler: &JObject<'_>,
+    ctx_obj: &JObject<'_>,
+    buf: &JObject<'_>,
+    vol: &JObject<'_>,
+) -> Option<&'static InterpIds> {
+    INTERP_IDS
+        .get_or_init(|| {
+            let s_cls = env.get_object_class(sampler).ok()?;
+            let c_cls = env.get_object_class(ctx_obj).ok()?;
+            let b_cls = env.get_object_class(buf).ok()?;
+            let v_cls = env.get_object_class(vol).ok()?;
+            let ds_cls = env
+                .find_class("net/minecraft/world/level/levelgen/densityfunction/DensitySampler")
+                .ok()?;
+            let sb_cls = env
+                .find_class("net/minecraft/world/level/levelgen/densityfunction/ScopedDensityBuffer")
+                .ok()?;
+
+            Some(InterpIds {
+                input_field: env
+                    .get_field_id(
+                        &s_cls,
+                        "input",
+                        "Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler;",
+                    )
+                    .ok()?
+                    .into_raw(),
+                cell_xz_field: env.get_field_id(&s_cls, "cellSizeXz", "I").ok()?.into_raw(),
+                cell_y_field: env.get_field_id(&s_cls, "cellSizeY", "I").ok()?.into_raw(),
+                vol_ctor: env.get_method_id(&v_cls, "<init>", "(IIIIIIIII)V").ok()?.into_raw(),
+                size_x: env.get_field_id(&v_cls, "sizeX", "I").ok()?.into_raw(),
+                size_y: env.get_field_id(&v_cls, "sizeY", "I").ok()?.into_raw(),
+                size_z: env.get_field_id(&v_cls, "sizeZ", "I").ok()?.into_raw(),
+                min_x: env.get_field_id(&v_cls, "minBlockX", "I").ok()?.into_raw(),
+                min_y: env.get_field_id(&v_cls, "minBlockY", "I").ok()?.into_raw(),
+                min_z: env.get_field_id(&v_cls, "minBlockZ", "I").ok()?.into_raw(),
+                vol_cls: env.new_global_ref(&v_cls).ok()?,
+                buf_values: env.get_field_id(&b_cls, "values", "[F").ok()?.into_raw(),
+                acquire_buf: env
+                    .get_method_id(
+                        &c_cls,
+                        "acquireBuffer",
+                        "(Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)Lnet/minecraft/world/level/levelgen/densityfunction/ScopedDensityBuffer;",
+                    )
+                    .ok()?
+                    .into_raw(),
+                scoped_close: env.get_method_id(&sb_cls, "close", "()V").ok()?.into_raw(),
+                sampler_sample_vol: env
+                    .get_method_id(
+                        &ds_cls,
+                        "sampleVolume",
+                        "(Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)V",
+                    )
+                    .ok()?
+                    .into_raw(),
+            })
+        })
+        .as_ref()
+}
+
+/// Real MC 26.3 Mixin entrypoint for `InterpolatedFunction$Sampler#sampleWithBlockStep`.
+///
+/// Samples the coarse grid once via `input.sampleVolume(...)`, then expands the
+/// entire 3D density volume (e.g. 16×384×16 = 98,304 floats) using a collapsed-XZ
+/// Rayon trilinear interpolation kernel.
+#[mocha_native(class = crate::package::ENGINE_NOISE)]
+pub fn interpolate_block_step_object(
+    ctx: &mut NativeContext,
+    sampler_obj: JvmObject,
+    sampler_ctx_obj: JvmObject,
+    dst_buf_obj: JvmObject,
+    dst_vol_obj: JvmObject,
+) -> Result<bool, NativeError> {
+    if !CremaModule::Noise.is_enabled() {
+        return Ok(false);
+    }
+    let mut env = ctx.env()?;
+    sampler_obj.with_jobject(|sampler| {
+        sampler_ctx_obj.with_jobject(|s_ctx| {
+            dst_buf_obj.with_jobject(|dst_buf| {
+                dst_vol_obj.with_jobject(|dst_vol| {
+                    if sampler.is_null()
+                        || s_ctx.is_null()
+                        || dst_buf.is_null()
+                        || dst_vol.is_null()
+                    {
+                        return Ok::<_, NativeError>(false);
+                    }
+                    let Some(ids) = resolve_interp_ids(&mut env, sampler, s_ctx, dst_buf, dst_vol)
+                    else {
+                        if env.exception_check().unwrap_or(false) {
+                            let _ = env.exception_clear();
+                        }
+                        return Ok(false);
+                    };
+
+                    let int_ty = ReturnType::Primitive(Primitive::Int);
+                    let cell_xz = unsafe {
+                        env.get_field_unchecked(
+                            sampler,
+                            JFieldID::from_raw(ids.cell_xz_field),
+                            int_ty.clone(),
+                        )?
+                        .i()?
+                    };
+                    let cell_y = unsafe {
+                        env.get_field_unchecked(
+                            sampler,
+                            JFieldID::from_raw(ids.cell_y_field),
+                            int_ty.clone(),
+                        )?
+                        .i()?
+                    };
+                    if cell_xz <= 0 || cell_y <= 0 {
+                        return Ok(false);
+                    }
+
+                    let d_sx = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.size_x), int_ty.clone())?.i()? };
+                    let d_sy = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.size_y), int_ty.clone())?.i()? };
+                    let d_sz = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.size_z), int_ty.clone())?.i()? };
+                    let d_min_x = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.min_x), int_ty.clone())?.i()? };
+                    let d_min_y = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.min_y), int_ty.clone())?.i()? };
+                    let d_min_z = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.min_z), int_ty)?.i()? };
+
+                    if d_sx <= 0 || d_sy <= 0 || d_sz <= 0 {
+                        return Ok(false);
+                    }
+
+                    let max_x = d_min_x + d_sx - 1;
+                    let max_y = d_min_y + d_sy - 1;
+                    let max_z = d_min_z + d_sz - 1;
+
+                    let min_cx = d_min_x.div_euclid(cell_xz);
+                    let min_cy = d_min_y.div_euclid(cell_y);
+                    let min_cz = d_min_z.div_euclid(cell_xz);
+                    let max_cx = max_x.div_euclid(cell_xz);
+                    let max_cy = max_y.div_euclid(cell_y);
+                    let max_cz = max_z.div_euclid(cell_xz);
+
+                    let c_sx = (max_cx - min_cx + 1) + if max_x.rem_euclid(cell_xz) != 0 { 1 } else { 0 };
+                    let c_sy = (max_cy - min_cy + 1) + if max_y.rem_euclid(cell_y) != 0 { 1 } else { 0 };
+                    let c_sz = (max_cz - min_cz + 1) + if max_z.rem_euclid(cell_xz) != 0 { 1 } else { 0 };
+
+                    let c_min_x = min_cx * cell_xz;
+                    let c_min_y = min_cy * cell_y;
+                    let c_min_z = min_cz * cell_xz;
+
+                    let vol_cls: &JClass<'_> = ids.vol_cls.as_obj().into();
+                    let coarse_vol = unsafe {
+                        env.new_object_unchecked(
+                            vol_cls,
+                            JMethodID::from_raw(ids.vol_ctor),
+                            &[
+                                JValue::Int(c_sx).as_jni(),
+                                JValue::Int(c_sy).as_jni(),
+                                JValue::Int(c_sz).as_jni(),
+                                JValue::Int(c_min_x).as_jni(),
+                                JValue::Int(c_min_y).as_jni(),
+                                JValue::Int(c_min_z).as_jni(),
+                                JValue::Int(cell_xz).as_jni(),
+                                JValue::Int(cell_y).as_jni(),
+                                JValue::Int(cell_xz).as_jni(),
+                            ],
+                        )?
+                    };
+
+                    let coarse_buf = unsafe {
+                        env.call_method_unchecked(
+                            s_ctx,
+                            JMethodID::from_raw(ids.acquire_buf),
+                            ReturnType::Object,
+                            &[JValue::Object(&coarse_vol).as_jni()],
+                        )?
+                        .l()?
+                    };
+                    if coarse_buf.is_null() {
+                        return Ok(false);
+                    }
+
+                    let input_sampler = unsafe {
+                        env.get_field_unchecked(
+                            sampler,
+                            JFieldID::from_raw(ids.input_field),
+                            ReturnType::Object,
+                        )?
+                        .l()?
+                    };
+                    let sample_res = unsafe {
+                        env.call_method_unchecked(
+                            &input_sampler,
+                            JMethodID::from_raw(ids.sampler_sample_vol),
+                            ReturnType::Primitive(Primitive::Void),
+                            &[
+                                JValue::Object(s_ctx).as_jni(),
+                                JValue::Object(&coarse_buf).as_jni(),
+                                JValue::Object(&coarse_vol).as_jni(),
+                            ],
+                        )
+                    };
+
+                    let mut ok = false;
+                    if sample_res.is_ok() {
+                        let c_vals_obj = unsafe {
+                            env.get_field_unchecked(
+                                &coarse_buf,
+                                JFieldID::from_raw(ids.buf_values),
+                                ReturnType::Array,
+                            )?
+                            .l()?
+                        };
+                        let d_vals_obj = unsafe {
+                            env.get_field_unchecked(
+                                dst_buf,
+                                JFieldID::from_raw(ids.buf_values),
+                                ReturnType::Array,
+                            )?
+                            .l()?
+                        };
+                        if !c_vals_obj.is_null() && !d_vals_obj.is_null() {
+                            let c_arr = JFloatArray::from(c_vals_obj);
+                            let d_arr = JFloatArray::from(d_vals_obj);
+                            // Copy small coarse grid (~2.5 KiB) first, then pin dst_buf with Critical.
+                            let c_len = (c_sx * c_sy * c_sz) as usize;
+                            let mut c_vec = vec![0.0f32; c_len];
+                            env.get_float_array_region(&c_arr, 0, &mut c_vec)?;
+
+                            {
+                                let mut d_elems = unsafe {
+                                    env.get_array_elements_critical(&d_arr, ReleaseMode::CopyBack)?
+                                };
+                                let d_slice = unsafe {
+                                    std::slice::from_raw_parts_mut(
+                                        d_elems.as_mut_ptr(),
+                                        d_elems.len(),
+                                    )
+                                };
+                                trilinear_interpolate_volume_f32(
+                                    &c_vec,
+                                    c_sx as usize,
+                                    c_sy as usize,
+                                    c_sz as usize,
+                                    c_min_x,
+                                    c_min_y,
+                                    c_min_z,
+                                    d_slice,
+                                    d_sx as usize,
+                                    d_sy as usize,
+                                    d_sz as usize,
+                                    d_min_x,
+                                    d_min_y,
+                                    d_min_z,
+                                    cell_xz as usize,
+                                    cell_y as usize,
+                                );
+                            }
+                            ok = true;
+                        }
+                    }
+
+                    // Always return the ScopedDensityBuffer to the pool.
+                    let _ = unsafe {
+                        env.call_method_unchecked(
+                            &coarse_buf,
+                            JMethodID::from_raw(ids.scoped_close),
+                            ReturnType::Primitive(Primitive::Void),
+                            &[],
+                        )
+                    };
+
+                    if ok {
+                        stats::record_noise();
+                    }
+                    Ok(ok)
+                })
             })
         })
     })

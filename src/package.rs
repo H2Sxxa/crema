@@ -78,15 +78,25 @@ pub const MIXIN_INTERMEDIARY_COMPRESSION: &str = pkg!("mixin/intermediary/Compre
 pub const MIXIN_INTERMEDIARY_HUD_OVERLAY: &str = pkg!("mixin/intermediary/HudOverlayMixin");
 
 pub const MIXIN_MOJMAP121_BITSTORAGE: &str = pkg!("mixin/mojmap121/BitStorageMixin");
+pub const MIXIN_MOJMAP121_PALETTED_COUNT: &str = pkg!("mixin/mojmap121/PalettedContainerCountMixin");
+pub const MIXIN_MOJMAP121_PALETTED_REENCODE: &str = pkg!("mixin/mojmap121/PalettedReencodeMixin");
 pub const MIXIN_MOJMAP121_COMPRESSION: &str = pkg!("mixin/mojmap121/CompressionMixin");
 pub const MIXIN_MOJMAP121_REGION_DECOMPRESS: &str = pkg!("mixin/mojmap121/RegionDecompressMixin");
+pub const MIXIN_MOJMAP121_LIGHT_SCAN: &str = pkg!("mixin/mojmap121/LightSourceScanMixin");
+pub const MIXIN_MOJMAP121_VIS_GRAPH: &str = pkg!("mixin/mojmap121/VisGraphMixin");
 pub const MIXIN_MOJMAP121_HUD_OVERLAY: &str = pkg!("mixin/mojmap121/HudOverlayMixin");
 
 pub const MIXIN_MC26_BITSTORAGE: &str = pkg!("mixin/mc26/BitStorageMixin");
+pub const MIXIN_MC26_PALETTED_COUNT: &str = pkg!("mixin/mc26/PalettedContainerCountMixin");
+pub const MIXIN_MC26_PALETTED_REENCODE: &str = pkg!("mixin/mc26/PalettedReencodeMixin");
 pub const MIXIN_MC26_COMPRESSION: &str = pkg!("mixin/mc26/CompressionMixin");
 pub const MIXIN_MC26_REGION_DECOMPRESS: &str = pkg!("mixin/mc26/RegionDecompressMixin");
 pub const MIXIN_MC26_REGION_COMPRESS: &str = pkg!("mixin/mc26/RegionCompressMixin");
 pub const MIXIN_MC26_NOISE: &str = pkg!("mixin/mc26/NoiseMixin");
 pub const MIXIN_MC26_NOISE_STACK: &str = pkg!("mixin/mc26/NoiseStackMixin");
 pub const MIXIN_MC26_SMEARED_NOISE: &str = pkg!("mixin/mc26/SmearedPerlinNoiseMixin");
+pub const MIXIN_MC26_INTERPOLATED_SAMPLER: &str = pkg!("mixin/mc26/InterpolatedSamplerMixin");
+pub const MIXIN_MC26_LIGHT_SCAN: &str = pkg!("mixin/mc26/LightSourceScanMixin");
+pub const MIXIN_MC26_ENTITY_COLLISION: &str = pkg!("mixin/mc26/EntitySectionCollisionMixin");
+pub const MIXIN_MC26_VIS_GRAPH: &str = pkg!("mixin/mc26/VisGraphMixin");
 pub const MIXIN_MC26_HUD_OVERLAY: &str = pkg!("mixin/mc26/HudOverlayMixin");

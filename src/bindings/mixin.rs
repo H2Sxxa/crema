@@ -78,3 +78,31 @@ pub trait Mc26DensityBuffer {}
 /// MC 26.x `net.minecraft.world.level.levelgen.densityfunction.DensityVolume`.
 #[mocha_java("net/minecraft/world/level/levelgen/densityfunction/DensityVolume")]
 pub trait Mc26DensityVolume {}
+
+/// MC 26.x `net.minecraft.world.level.levelgen.densityfunction.SamplerContext`.
+#[mocha_java("net/minecraft/world/level/levelgen/densityfunction/SamplerContext")]
+pub trait Mc26SamplerContext {}
+
+/// Mojmap `net.minecraft.world.level.chunk.PalettedContainer$CountConsumer`.
+#[mocha_java(interface = "net/minecraft/world/level/chunk/PalettedContainer$CountConsumer")]
+pub trait MojmapCountConsumer {}
+
+/// Mojmap `net.minecraft.util.BitStorage`.
+#[mocha_java(interface = "net/minecraft/util/BitStorage")]
+pub trait MojmapBitStorage {}
+
+/// Mojmap `net.minecraft.world.level.chunk.Palette`.
+#[mocha_java(interface = "net/minecraft/world/level/chunk/Palette")]
+pub trait MojmapPalette {}
+
+/// `java.util.function.BiConsumer`.
+#[mocha_java(interface = "java/util/function/BiConsumer")]
+pub trait JavaBiConsumer {}
+
+/// Mojmap `net.minecraft.world.phys.AABB`.
+#[mocha_java("net/minecraft/world/phys/AABB")]
+pub trait MojmapAabb {}
+
+/// Mojmap `net.minecraft.util.AbortableIterationConsumer`.
+#[mocha_java(interface = "net/minecraft/util/AbortableIterationConsumer")]
+pub trait MojmapAbortableConsumer {}
