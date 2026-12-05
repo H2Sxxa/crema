@@ -116,7 +116,7 @@ pub fn mesh_chunk_section(padded_blocks: &[u8], out_quads: &mut [u64]) -> usize 
 /// writes compact 8-byte quads directly into a Vulkan/OpenGL-ready `DirectByteBuffer`.
 ///
 /// Returns emitted quad count, or `-1` if the meshing module is disabled.
-#[mocha_native(class = "dev/crema/engine/MeshingNative")]
+#[mocha_native(class = crate::package::ENGINE_MESHING)]
 pub fn mesh_section_direct(
     ctx: &mut NativeContext,
     padded_blocks_buf: JvmObject,

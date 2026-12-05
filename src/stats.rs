@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use mocha_jvm::mocha_shared;
 
 /// Zero-JNI off-heap counters readable from JVM bytecode or in-game HUD/Config UI.
-#[mocha_shared(class = "dev/crema/core/CremaStats")]
+#[mocha_shared(class = crate::package::CORE_STATS)]
 pub struct CremaStats {
     pub bitstorage_calls: i64,
     pub bitstorage_entries: i64,

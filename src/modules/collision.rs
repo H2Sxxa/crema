@@ -223,7 +223,7 @@ pub fn find_colliding_pairs(
 /// - `pairs_buf`: DirectByteBuffer receiving colliding `(i, j)` native-endian `i32` pairs.
 ///
 /// Returns total colliding pair count, or `-1` if the collision module is disabled.
-#[mocha_native(class = "dev/crema/engine/CollisionNative")]
+#[mocha_native(class = crate::package::ENGINE_COLLISION)]
 pub fn batch_aabb_collisions(
     ctx: &mut NativeContext,
     aabbs_buf: JvmObject,

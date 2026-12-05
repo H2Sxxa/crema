@@ -19,6 +19,7 @@ pub mod loaders;
 pub mod mixin;
 pub mod mixins;
 pub mod modules;
+pub mod package;
 pub mod stats;
 pub mod versions;
 
@@ -28,15 +29,13 @@ use mocha_jvm::{NativeContext, mocha_native, mocha_shared};
 
 use crate::config::{CremaConfig, CremaModule, default_config_path, load_or_create_config};
 
-pub const MOD_ID: &str = "crema";
-
 // Auto-exports `JNI_OnLoad` and `mocha_pack_jar_v1` for every item in this crate.
 mocha_jvm::export!();
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Zero-JNI off-heap shared state accessible from both Rust and JVM bytecode.
-#[mocha_shared(class = "dev/crema/core/CremaState")]
+#[mocha_shared(class = crate::package::CORE_STATE)]
 pub struct CremaState {
     pub initialized: bool,
     pub loader_kind: i32,
@@ -48,7 +47,7 @@ pub const LOADER_NEOFORGE: i32 = 2;
 pub const LOADER_FORGE: i32 = 3;
 
 /// Universal Rust entrypoint invoked by whichever mod loader boots Crema.
-#[mocha_native(class = "dev/crema/core/CremaNative")]
+#[mocha_native(class = crate::package::CORE_NATIVE)]
 pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     if INITIALIZED.swap(true, Ordering::SeqCst) {
         return;

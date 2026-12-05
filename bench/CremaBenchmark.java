@@ -78,6 +78,15 @@ public class CremaBenchmark {
             if (!CremaTransformer.is_target_class("net.minecraft.world.level.levelgen.synth.ImprovedNoise")) {
                 throw new AssertionError("Expected ImprovedNoise targeted in 26.x profile");
             }
+            if (!CremaTransformer.should_apply_mixin("net.minecraft.world.level.levelgen.synth.PerlinNoise", "dev.crema.mixin.mc26.NoiseMixin")) {
+                throw new AssertionError("Expected mc26.NoiseMixin allowed in 26.x");
+            }
+            if (CremaTransformer.should_apply_mixin("net.minecraft.client.gui.Gui", "dev.crema.mixin.mojmap121.HudOverlayMixin")) {
+                throw new AssertionError("Expected mojmap121.HudOverlayMixin blocked in 26.x");
+            }
+            if (CremaTransformer.should_apply_mixin("net.minecraft.class_3508", "dev.crema.mixin.intermediary.BitStorageMixin")) {
+                throw new AssertionError("Expected intermediary.BitStorageMixin blocked in 26.x");
+            }
             CremaConfig.set_noise_enabled(false);
             if (CremaTransformer.is_target_class("net.minecraft.world.level.levelgen.synth.ImprovedNoise")) {
                 throw new AssertionError("Expected ImprovedNoise untargeted when noise disabled");

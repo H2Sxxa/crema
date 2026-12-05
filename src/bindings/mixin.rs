@@ -35,9 +35,33 @@ pub trait CallbackInfoReturnable {
     fn set_return_value(&self, value: mocha_jvm::Object);
 }
 
+/// `org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin`.
+#[mocha_java(interface = "org/spongepowered/asm/mixin/extensibility/IMixinConfigPlugin")]
+pub trait IMixinConfigPlugin {}
+
+/// `org.spongepowered.asm.mixin.extensibility.IMixinInfo`.
+#[mocha_java(interface = "org/spongepowered/asm/mixin/extensibility/IMixinInfo")]
+pub trait IMixinInfo {}
+
+/// `org.objectweb.asm.tree.ClassNode`.
+#[mocha_java("org/objectweb/asm/tree/ClassNode")]
+pub trait AsmClassNode {}
+
+/// `java.util.Set`.
+#[mocha_java(interface = "java/util/Set")]
+pub trait JavaSet {}
+
+/// `java.util.List`.
+#[mocha_java(interface = "java/util/List")]
+pub trait JavaList {}
+
 /// `java.io.InputStream`.
 #[mocha_java("java/io/InputStream")]
 pub trait JavaInputStream {}
+
+/// `java.io.OutputStream`.
+#[mocha_java("java/io/OutputStream")]
+pub trait JavaOutputStream {}
 
 /// Netty `io.netty.channel.ChannelHandlerContext`.
 #[mocha_java(interface = "io/netty/channel/ChannelHandlerContext")]

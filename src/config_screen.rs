@@ -21,13 +21,13 @@ use crate::bindings::mc_gui::{
 use crate::config::{CremaConfig, get_module_enabled, reset_config, set_module_enabled};
 use crate::{stats, versions};
 
-const BUTTON_PROXY_HANDLER: &str = "dev/crema/config/CremaButtonPressHandler";
+const BUTTON_PROXY_HANDLER: &str = crate::package::CONFIG_BUTTON_HANDLER;
 
 // ---------------------------------------------------------------------------
 // Declarative `Screen` subclasses (`#[mocha_jvm_class]`)
 // ---------------------------------------------------------------------------
 
-#[mocha_jvm_class("dev/crema/fabric/CremaFabricConfigScreen", extends = FabricScreen)]
+#[mocha_jvm_class(crate::package::FABRIC_CONFIG_SCREEN, extends = FabricScreen)]
 pub mod fabric_config_screen {
     #[super_args(1)]
     pub fn new(_title: super::FabricText, parent: super::FabricScreen) {
@@ -56,7 +56,7 @@ pub mod fabric_config_screen {
     }
 }
 
-#[mocha_jvm_class("dev/crema/neoforge/CremaMojmapConfigScreen", extends = MojmapScreen)]
+#[mocha_jvm_class(crate::package::MOJMAP_CONFIG_SCREEN, extends = MojmapScreen)]
 pub mod mojmap_config_screen {
     #[super_args(1)]
     pub fn new(_title: super::MojmapComponent, parent: super::MojmapScreen) {
@@ -83,7 +83,7 @@ pub mod mojmap_config_screen {
     }
 }
 
-#[mocha_jvm_class("dev/crema/mc26/CremaMc26ConfigScreen", extends = MojmapScreen)]
+#[mocha_jvm_class(crate::package::MC26_CONFIG_SCREEN, extends = MojmapScreen)]
 pub mod mc26_config_screen {
     #[super_args(1)]
     pub fn new(_title: super::MojmapComponent, parent: super::MojmapScreen) {
@@ -111,7 +111,7 @@ pub mod mc26_config_screen {
     }
 }
 
-#[mocha_jvm_class("dev/crema/config/CremaButtonPressHandler", implements = [JInvocationHandler])]
+#[mocha_jvm_class(crate::package::CONFIG_BUTTON_HANDLER, implements = [JInvocationHandler])]
 pub mod button_press_handler {
     pub fn new() {}
 
@@ -267,7 +267,7 @@ fn register_button(
     Ok(())
 }
 
-#[mocha_native(class = "dev/crema/config/CremaConfigScreenBridge")]
+#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn register_screen_parent(
     ctx: &mut NativeContext,
     _screen_obj: JvmObject,
@@ -287,7 +287,7 @@ pub fn register_screen_parent(
     })
 }
 
-#[mocha_native(class = "dev/crema/config/CremaConfigScreenBridge")]
+#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn on_screen_init(
     ctx: &mut NativeContext,
     screen_obj: JvmObject,
@@ -382,7 +382,7 @@ pub fn on_screen_init(
     })
 }
 
-#[mocha_native(class = "dev/crema/config/CremaConfigScreenBridge")]
+#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn on_screen_render(
     ctx: &mut NativeContext,
     screen_obj: JvmObject,
@@ -439,7 +439,7 @@ pub fn on_screen_render(
 static HUD_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Renders the compact live performance HUD overlay in the top-left corner while playing.
-#[mocha_native(class = "dev/crema/config/CremaConfigScreenBridge")]
+#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn on_hud_render(
     ctx: &mut NativeContext,
     graphics_obj: JvmObject,
@@ -498,7 +498,7 @@ pub fn on_hud_render(
     Ok(())
 }
 
-#[mocha_native(class = "dev/crema/config/CremaConfigScreenBridge")]
+#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn on_screen_close(
     ctx: &mut NativeContext,
     _screen_obj: JvmObject,
@@ -513,7 +513,7 @@ pub fn on_screen_close(
     gui.close_to_parent(&mut env, parent.as_ref())
 }
 
-#[mocha_native(class = "dev/crema/config/CremaConfigScreenBridge")]
+#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn on_button_proxy_invoke(
     ctx: &mut NativeContext,
     method: JvmObject,

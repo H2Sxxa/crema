@@ -9,7 +9,9 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use mocha_jvm::jni::objects::{JIntArray, JLongArray, JObject, JObjectArray, ReleaseMode};
+use mocha_jvm::jni::objects::{JFieldID, JIntArray, JLongArray, JObject, JObjectArray, ReleaseMode};
+use mocha_jvm::jni::signature::{Primitive, ReturnType};
+use mocha_jvm::jni::sys::jfieldID;
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
 
 use crate::buffer::{read_i64_ne, with_direct_bytes, with_direct_bytes_mut, write_i32_ne};
@@ -82,7 +84,7 @@ fn unpack_fixed<const BITS: u32, const PER_WORD: usize>(
 /// into `i32` palette indices in `out_buf`.
 ///
 /// Returns number of unpacked entries, or `-1` if the bitstorage module is disabled.
-#[mocha_native(class = "dev/crema/engine/BitStorageNative")]
+#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
 pub fn unpack_direct(
     ctx: &mut NativeContext,
     in_buf: JvmObject,
@@ -147,13 +149,16 @@ pub fn unpack_direct(
     })
 }
 
-/// Cached reflection metadata for `PackedIntegerArray` (`SimpleBitStorage`) so
-/// we never depend on obfuscated field names across MC 1.20.x–1.21.x–26.x.
+/// Cached `jfieldID`s for `PackedIntegerArray` (`SimpleBitStorage`) — eliminates
+/// all per-call JNI string field lookups across MC 1.20.x–26.x.
 struct PackedArrayFields {
-    data_field_name: String,
-    bits_field_name: String,
-    size_field_name: String,
+    data_id: jfieldID,
+    bits_id: jfieldID,
+    size_id: jfieldID,
 }
+
+unsafe impl Send for PackedArrayFields {}
+unsafe impl Sync for PackedArrayFields {}
 
 static PACKED_FIELDS: OnceLock<Option<PackedArrayFields>> = OnceLock::new();
 
@@ -178,7 +183,6 @@ fn resolve_packed_array_fields(
             for i in 0..len {
                 let field = env.get_object_array_element(&fields, i).ok()?;
                 let mods = env.call_method(&field, "getModifiers", "()I", &[]).ok()?.i().ok()?;
-                // Skip static fields (Modifier.STATIC = 0x0008).
                 if (mods & 0x0008) != 0 {
                     continue;
                 }
@@ -215,9 +219,6 @@ fn resolve_packed_array_fields(
             }
 
             let data_field_name = data_field?;
-            // In Minecraft `PackedIntegerArray` (`SimpleBitStorage`), `elementBits`
-            // is in 1..=16 (usually 4..=15) and `size` is 64 or 4096.
-            // Field declaration order is always `(data, elementBits, maxValue, size, ...)`.
             let bits_field_name = int_fields
                 .iter()
                 .find(|(_, v)| (1..=16).contains(v))
@@ -228,13 +229,17 @@ fn resolve_packed_array_fields(
                 .or_else(|| int_fields.iter().find(|(n, _)| n != &bits_field_name))
                 .map(|(n, _)| n.clone())?;
 
+            let data_id = env.get_field_id(&cls, &data_field_name, "[J").ok()?.into_raw();
+            let bits_id = env.get_field_id(&cls, &bits_field_name, "I").ok()?.into_raw();
+            let size_id = env.get_field_id(&cls, &size_field_name, "I").ok()?.into_raw();
+
             eprintln!(
-                "[crema] bound PackedIntegerArray fields: data={data_field_name} bits={bits_field_name} size={size_field_name}"
+                "[crema] bound PackedIntegerArray jfieldIDs: data={data_field_name} bits={bits_field_name} size={size_field_name}"
             );
             Some(PackedArrayFields {
-                data_field_name,
-                bits_field_name,
-                size_field_name,
+                data_id,
+                bits_id,
+                size_id,
             })
         })
         .as_ref()
@@ -243,11 +248,9 @@ fn resolve_packed_array_fields(
 /// Real Minecraft Mixin entrypoint for `PackedIntegerArray.writePaletteIndices(int[] out)`
 /// (`SimpleBitStorage.unpack(int[])`).
 ///
-/// Uses zero-copy `GetPrimitiveArrayCritical` to unpack directly from Java's
-/// `long[]` into Java's `int[]` with SWAR specialization and updates [`CremaStats`].
-/// Returns `true` if handled natively (Mixin should cancel vanilla method), or
-/// `false` to fall back to vanilla Java.
-#[mocha_native(class = "dev/crema/engine/BitStorageNative")]
+/// Uses cached `jfieldID`s (zero JNI string lookups) and `GetPrimitiveArrayCritical`
+/// to unpack directly from Java's `long[]` into Java's `int[]` with SWAR specialization.
+#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
 pub fn unpack_packed_array_object(
     ctx: &mut NativeContext,
     packed_obj: JvmObject,
@@ -264,17 +267,37 @@ pub fn unpack_packed_array_object(
         let Some(fields) = resolve_packed_array_fields(&mut env, this_obj) else {
             return Ok(false);
         };
-        let bits = env.get_field(this_obj, &fields.bits_field_name, "I")?.i()?;
+        // SAFETY: `fields` were resolved from `this_obj`'s exact class.
+        let bits = unsafe {
+            env.get_field_unchecked(
+                this_obj,
+                JFieldID::from_raw(fields.bits_id),
+                ReturnType::Primitive(Primitive::Int),
+            )?
+            .i()?
+        };
         if !(1..=16).contains(&bits) {
             return Ok(false);
         }
-        let size = env.get_field(this_obj, &fields.size_field_name, "I")?.i()?;
+        let size = unsafe {
+            env.get_field_unchecked(
+                this_obj,
+                JFieldID::from_raw(fields.size_id),
+                ReturnType::Primitive(Primitive::Int),
+            )?
+            .i()?
+        };
         if size <= 0 {
             return Ok(false);
         }
-        let data_obj = env
-            .get_field(this_obj, &fields.data_field_name, "[J")?
-            .l()?;
+        let data_obj = unsafe {
+            env.get_field_unchecked(
+                this_obj,
+                JFieldID::from_raw(fields.data_id),
+                ReturnType::Array,
+            )?
+            .l()?
+        };
         if data_obj.is_null() {
             return Ok(false);
         }

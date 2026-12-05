@@ -10,6 +10,9 @@ pub trait JInvocationHandler {}
 #[mocha_java("java/lang/reflect/Method")]
 pub trait JMethod {}
 
+#[mocha_java("java/io/ByteArrayOutputStream")]
+pub trait JavaByteArrayOutputStream {}
+
 /// Creates a `java.lang.reflect.Proxy` implementing `interface_binary_name`
 /// (e.g. `"com.terraformersmc.modmenu.api.ConfigScreenFactory"`) backed by a
 /// zero-arg `InvocationHandler` class (`handler_internal_name`).

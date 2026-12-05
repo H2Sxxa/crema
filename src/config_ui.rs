@@ -11,9 +11,9 @@ use crate::bindings::loaders::{
     MODMENU_FACTORY_CLASS, ModMenuFactoryObj, NEOFORGE_CONFIG_FACTORY_CLASS,
 };
 
-const PROXY_HANDLER_CLASS: &str = "dev/crema/config/CremaConfigProxyHandler";
+const PROXY_HANDLER_CLASS: &str = crate::package::CONFIG_PROXY_HANDLER;
 
-#[mocha_jvm_class("dev/crema/config/CremaConfigProxyHandler", implements = [JInvocationHandler])]
+#[mocha_jvm_class(crate::package::CONFIG_PROXY_HANDLER, implements = [JInvocationHandler])]
 pub mod config_proxy_handler {
     pub fn new() {}
 
@@ -28,7 +28,7 @@ pub mod config_proxy_handler {
     }
 }
 
-#[mocha_native(class = "dev/crema/config/CremaConfigUi")]
+#[mocha_native(class = crate::package::CONFIG_UI)]
 pub fn handle_proxy_invoke(
     ctx: &mut NativeContext,
     method: JvmObject,
@@ -50,7 +50,7 @@ pub fn handle_proxy_invoke(
     Ok(unsafe { JvmObject::from_raw(parent_screen.into_raw()) })
 }
 
-#[mocha_native(class = "dev/crema/config/CremaConfigUi")]
+#[mocha_native(class = crate::package::CONFIG_UI)]
 pub fn create_modmenu_factory(ctx: &mut NativeContext) -> Result<ModMenuFactoryObj, NativeError> {
     let mut env = ctx.env()?;
     let proxy = jdk::new_proxy_instance(&mut env, MODMENU_FACTORY_CLASS, PROXY_HANDLER_CLASS)?;

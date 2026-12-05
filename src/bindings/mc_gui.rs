@@ -93,7 +93,7 @@ pub struct GuiMapping {
 }
 
 pub const FABRIC_GUI: GuiMapping = GuiMapping {
-    generated_screen: "dev/crema/fabric/CremaFabricConfigScreen",
+    generated_screen: crate::package::FABRIC_CONFIG_SCREEN,
     probe_class: "net/minecraft/class_4185$class_7840",
     screen_class: "net/minecraft/class_437",
     screen_desc: "Lnet/minecraft/class_437;",
@@ -140,7 +140,7 @@ pub const FABRIC_GUI: GuiMapping = GuiMapping {
 };
 
 pub const MOJMAP_GUI: GuiMapping = GuiMapping {
-    generated_screen: "dev/crema/neoforge/CremaMojmapConfigScreen",
+    generated_screen: crate::package::MOJMAP_CONFIG_SCREEN,
     probe_class: "net/minecraft/client/gui/components/Button$Builder",
     screen_class: "net/minecraft/client/gui/screens/Screen",
     screen_desc: "Lnet/minecraft/client/gui/screens/Screen;",
@@ -187,7 +187,7 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
 };
 
 pub const MC26_GUI: GuiMapping = GuiMapping {
-    generated_screen: "dev/crema/mc26/CremaMc26ConfigScreen",
+    generated_screen: crate::package::MC26_CONFIG_SCREEN,
     probe_class: "net/minecraft/client/gui/GuiGraphicsExtractor",
     render_method: "extractRenderState",
     render_desc: "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",

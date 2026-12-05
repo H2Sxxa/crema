@@ -153,7 +153,7 @@ pub fn propagate_block_light(opacity: &[u8], light: &mut [u8], height: usize) ->
 /// chunk using two `DirectByteBuffer`s (`opacity` and in-place `light`).
 ///
 /// Returns the number of light updates, or `-1` if the lighting module is disabled.
-#[mocha_native(class = "dev/crema/engine/LightingNative")]
+#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
 pub fn propagate_chunk_light(
     ctx: &mut NativeContext,
     opacity_buf: JvmObject,
