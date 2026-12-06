@@ -42,6 +42,17 @@ pub trait JavaBiConsumer {
     fn accept(&self, a: Object, b: Object);
 }
 
+#[mocha_bind(interface = "java/util/function/Predicate")]
+pub trait JavaPredicate {
+    fn test(&self, value: Object) -> bool;
+}
+
+#[mocha_bind(interface = "java/util/Collection")]
+pub trait JavaCollection {
+    #[rename("toArray")]
+    fn to_array(&self) -> Array<Object>;
+}
+
 #[mocha_bind("java/lang/System")]
 pub trait JavaSystem {
     #[rename("identityHashCode")]

@@ -57,7 +57,101 @@ fn apply_binary(op: BinaryOp, a: f32, b: f32) -> f32 {
         BinaryOp::Min => a.min(b),
         BinaryOp::Max => a.max(b),
         BinaryOp::Div => a / b,
+        BinaryOp::Pow => (a as f64).powf(b as f64) as f32,
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn binary_col_avx2(op: BinaryOp, dst: &mut [f32], lhs: &[f32], rhs: &[f32]) {
+    let n = dst.len();
+    match op {
+        BinaryOp::Add => {
+            for i in 0..n {
+                dst[i] = lhs[i] + rhs[i];
+            }
+        }
+        BinaryOp::Mul => {
+            for i in 0..n {
+                dst[i] = lhs[i] * rhs[i];
+            }
+        }
+        BinaryOp::Min => {
+            for i in 0..n {
+                dst[i] = lhs[i].min(rhs[i]);
+            }
+        }
+        BinaryOp::Max => {
+            for i in 0..n {
+                dst[i] = lhs[i].max(rhs[i]);
+            }
+        }
+        BinaryOp::Div => {
+            for i in 0..n {
+                dst[i] = lhs[i] / rhs[i];
+            }
+        }
+        BinaryOp::Pow => {
+            for i in 0..n {
+                dst[i] = (lhs[i] as f64).powf(rhs[i] as f64) as f32;
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn binary_const_col_avx2(op: BinaryOp, dst: &mut [f32], src: &[f32], c: f32) {
+    let n = dst.len();
+    match op {
+        BinaryOp::Add => {
+            for i in 0..n {
+                dst[i] = src[i] + c;
+            }
+        }
+        BinaryOp::Mul => {
+            for i in 0..n {
+                dst[i] = src[i] * c;
+            }
+        }
+        BinaryOp::Min => {
+            for i in 0..n {
+                dst[i] = src[i].min(c);
+            }
+        }
+        BinaryOp::Max => {
+            for i in 0..n {
+                dst[i] = src[i].max(c);
+            }
+        }
+        BinaryOp::Div => {
+            let inv = 1.0 / c;
+            for i in 0..n {
+                dst[i] = src[i] * inv;
+            }
+        }
+        BinaryOp::Pow => {
+            let exp = c as f64;
+            for i in 0..n {
+                dst[i] = (src[i] as f64).powf(exp) as f32;
+            }
+        }
+    }
+}
+
+#[inline]
+fn eval_interval_index(thresholds: &[f32], v: f32) -> usize {
+    let mut lo = 0usize;
+    let mut hi = thresholds.len();
+    while lo < hi {
+        let mid = (lo + hi) >> 1;
+        if v < thresholds[mid] {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
 }
 
 /// Evaluates an entire [`CompiledDag`] into `dst` (layout `(iz * size_x + ix) * size_y + iy`).
@@ -362,6 +456,20 @@ pub fn eval_compiled_dag(
                                     scalars[*if_above as usize]
                                 }
                             }
+                            DagOp::IntervalSelect {
+                                input,
+                                thresholds,
+                                samplers,
+                            } => {
+                                let idx = eval_interval_index(thresholds, scalars[*input as usize]);
+                                scalars[samplers[idx] as usize]
+                            }
+                            DagOp::PowConstBase { base, exp } => {
+                                base.powf(scalars[*exp as usize] as f64) as f32
+                            }
+                            DagOp::PowConstExp { base, exp } => {
+                                (scalars[*base as usize] as f64).powf(*exp) as f32
+                            }
                             DagOp::Spline(sp) => sp.eval(&|reg| scalars[reg as usize]),
                             DagOp::Slice {
                                 fixed_x,
@@ -523,6 +631,25 @@ pub fn eval_compiled_dag(
                             let r_s = scalars[*rhs as usize];
                             match (l_inv, r_inv) {
                                 (false, false) => {
+                                    #[cfg(target_arch = "x86_64")]
+                                    if std::is_x86_feature_detected!("avx2")
+                                        && std::is_x86_feature_detected!("fma")
+                                    {
+                                        let (head, tail) = regs.split_at_mut(dst_off);
+                                        let dst_s = &mut tail[..size_y];
+                                        let lhs_s = &head[l_off..l_off + size_y];
+                                        let rhs_s = &head[r_off..r_off + size_y];
+                                        unsafe { binary_col_avx2(*op, dst_s, lhs_s, rhs_s) };
+                                    } else {
+                                        for iy in 0..size_y {
+                                            regs[dst_off + iy] = apply_binary(
+                                                *op,
+                                                regs[l_off + iy],
+                                                regs[r_off + iy],
+                                            );
+                                        }
+                                    }
+                                    #[cfg(not(target_arch = "x86_64"))]
                                     for iy in 0..size_y {
                                         regs[dst_off + iy] =
                                             apply_binary(*op, regs[l_off + iy], regs[r_off + iy]);
@@ -535,6 +662,21 @@ pub fn eval_compiled_dag(
                                     }
                                 }
                                 (false, true) => {
+                                    #[cfg(target_arch = "x86_64")]
+                                    if std::is_x86_feature_detected!("avx2")
+                                        && std::is_x86_feature_detected!("fma")
+                                    {
+                                        let (head, tail) = regs.split_at_mut(dst_off);
+                                        let dst_s = &mut tail[..size_y];
+                                        let lhs_s = &head[l_off..l_off + size_y];
+                                        unsafe { binary_const_col_avx2(*op, dst_s, lhs_s, r_s) };
+                                    } else {
+                                        for iy in 0..size_y {
+                                            regs[dst_off + iy] =
+                                                apply_binary(*op, regs[l_off + iy], r_s);
+                                        }
+                                    }
+                                    #[cfg(not(target_arch = "x86_64"))]
                                     for iy in 0..size_y {
                                         regs[dst_off + iy] =
                                             apply_binary(*op, regs[l_off + iy], r_s);
@@ -545,6 +687,20 @@ pub fn eval_compiled_dag(
                         }
                         DagOp::BinaryConst { op, src, c } => {
                             let src_off = (*src as usize) * size_y;
+                            #[cfg(target_arch = "x86_64")]
+                            if std::is_x86_feature_detected!("avx2")
+                                && std::is_x86_feature_detected!("fma")
+                            {
+                                let (head, tail) = regs.split_at_mut(dst_off);
+                                let dst_s = &mut tail[..size_y];
+                                let src_s = &head[src_off..src_off + size_y];
+                                unsafe { binary_const_col_avx2(*op, dst_s, src_s, *c) };
+                            } else {
+                                for iy in 0..size_y {
+                                    regs[dst_off + iy] = apply_binary(*op, regs[src_off + iy], *c);
+                                }
+                            }
+                            #[cfg(not(target_arch = "x86_64"))]
                             for iy in 0..size_y {
                                 regs[dst_off + iy] = apply_binary(*op, regs[src_off + iy], *c);
                             }
@@ -678,6 +834,36 @@ pub fn eval_compiled_dag(
                                 } else {
                                     regs[b_off + iy]
                                 };
+                            }
+                        }
+                        DagOp::IntervalSelect {
+                            input,
+                            thresholds,
+                            samplers,
+                        } => {
+                            let i_inv = dag.insts[*input as usize].y_invariant;
+                            let i_off = (*input as usize) * size_y;
+                            let i_s = scalars[*input as usize];
+                            for iy in 0..size_y {
+                                let v = if i_inv { i_s } else { regs[i_off + iy] };
+                                let s_reg = samplers[eval_interval_index(thresholds, v)] as usize;
+                                regs[dst_off + iy] = if dag.insts[s_reg].y_invariant {
+                                    scalars[s_reg]
+                                } else {
+                                    regs[s_reg * size_y + iy]
+                                };
+                            }
+                        }
+                        DagOp::PowConstBase { base, exp } => {
+                            let e_off = (*exp as usize) * size_y;
+                            for iy in 0..size_y {
+                                regs[dst_off + iy] = base.powf(regs[e_off + iy] as f64) as f32;
+                            }
+                        }
+                        DagOp::PowConstExp { base, exp } => {
+                            let b_off = (*base as usize) * size_y;
+                            for iy in 0..size_y {
+                                regs[dst_off + iy] = (regs[b_off + iy] as f64).powf(*exp) as f32;
                             }
                         }
                         DagOp::Spline(sp) => {

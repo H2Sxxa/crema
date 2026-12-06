@@ -26,6 +26,7 @@ pub enum BinaryOp {
     Min,
     Max,
     Div,
+    Pow,
 }
 
 #[derive(Clone)]
@@ -196,6 +197,19 @@ pub enum DagOp {
         threshold: f32,
         if_below: u16,
         if_above: u16,
+    },
+    IntervalSelect {
+        input: u16,
+        thresholds: Vec<f32>,
+        samplers: Vec<u16>,
+    },
+    PowConstBase {
+        base: f64,
+        exp: u16,
+    },
+    PowConstExp {
+        base: u16,
+        exp: f64,
     },
     Spline(CompiledSpline),
     /// Pre-evaluated 3D volume op (`InterpolatedFunction$Sampler`) referenced by index

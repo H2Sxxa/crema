@@ -665,6 +665,34 @@ pub mod mc26_paletted_reencode_mixin {
     }
 }
 
+#[mocha_class(crate::package::MIXIN_MC26_HEIGHTMAP_PRIME)]
+#[annotate(crate::bindings::mixin::Mixin {
+    targets: &["net.minecraft.world.level.levelgen.Heightmap"],
+})]
+pub mod mc26_heightmap_prime_mixin {
+    pub fn new() {}
+
+    #[annotate(crate::bindings::mixin::Inject {
+        method: &["primeHeightmaps(Lnet/minecraft/world/level/chunk/ChunkAccess;Ljava/util/Set;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    fn crema_prime_heightmaps(
+        chunk: mocha_jvm::Object,
+        types: mocha_jvm::Object,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::bitstorage_enabled() {
+                if crate::modules::bitstorage::prime_heightmaps_object(chunk, types) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
 #[mocha_class(crate::package::MIXIN_MC26_LIGHT_SCAN)]
 #[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
 pub mod mc26_light_scan_mixin {
@@ -684,6 +712,34 @@ pub mod mc26_light_scan_mixin {
         if crate::config::CremaConfig::master_enabled() {
             if crate::config::CremaConfig::lighting_enabled() {
                 if crate::modules::lighting::find_chunk_block_light_sources_object(self, consumer) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_class(crate::package::MIXIN_MC26_SKY_LIGHT_SOURCES)]
+#[annotate(crate::bindings::mixin::Mixin {
+    targets: &["net.minecraft.world.level.lighting.ChunkSkyLightSources"],
+})]
+pub mod mc26_sky_light_sources_mixin {
+    pub fn new() {}
+
+    #[annotate(crate::bindings::mixin::Inject {
+        method: &["fillFrom(Lnet/minecraft/world/level/chunk/ChunkAccess;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_fill_sky_light_sources(
+        &self,
+        chunk: mocha_jvm::Object,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::lighting_enabled() {
+                if crate::modules::lighting::fill_sky_light_sources_object(self, chunk) {
                     crate::bindings::mixin::CallbackInfo::cancel(ci);
                 }
             }

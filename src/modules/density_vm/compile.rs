@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
-use mocha_jvm::jni::objects::{GlobalRef, JFloatArray, JObject, JString};
+use mocha_jvm::jni::objects::{GlobalRef, JFloatArray, JObject, JObjectArray, JString};
 
 use crate::bindings::jdk::{JavaSystem, JavaUtilList};
 use crate::modules::noise::extract_any_noise_layers;
@@ -497,6 +497,81 @@ fn compile_node<'local>(
                 y_inv,
             ))
         }
+        "net.minecraft.world.level.levelgen.densityfunction.op.IntervalSelectFunction$Sampler" => {
+            let in_obj = get_obj_field(env, node, "input", DS_DESC)?;
+            let Some(input) = compile_node(env, &in_obj, state, depth + 1)? else {
+                return Ok(None);
+            };
+            let th_obj = get_obj_field(env, node, "thresholds", "[F")?;
+            let th_arr = JFloatArray::from(th_obj);
+            let tlen = env.get_array_length(&th_arr)? as usize;
+            let mut thresholds = vec![0.0f32; tlen];
+            env.get_float_array_region(&th_arr, 0, &mut thresholds)?;
+
+            let s_obj = get_obj_field(
+                env,
+                node,
+                "samplers",
+                "[Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler;",
+            )?;
+            let s_arr = JObjectArray::from(s_obj);
+            let slen = env.get_array_length(&s_arr)? as usize;
+            let mut samplers = Vec::with_capacity(slen);
+            let mut y_inv = state.y_inv(input);
+            for i in 0..slen {
+                let child = env.get_object_array_element(&s_arr, i as i32)?;
+                let Some(reg) = compile_node(env, &child, state, depth + 1)? else {
+                    return Ok(None);
+                };
+                y_inv &= state.y_inv(reg);
+                samplers.push(reg);
+            }
+            Some(state.push(
+                DagOp::IntervalSelect {
+                    input,
+                    thresholds,
+                    samplers,
+                },
+                y_inv,
+            ))
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.op.PowFunction$Sampler" => {
+            let b_obj = get_obj_field(env, node, "base", DS_DESC)?;
+            let e_obj = get_obj_field(env, node, "exponent", DS_DESC)?;
+            let (Some(lhs), Some(rhs)) = (
+                compile_node(env, &b_obj, state, depth + 1)?,
+                compile_node(env, &e_obj, state, depth + 1)?,
+            ) else {
+                return Ok(None);
+            };
+            let y_inv = state.y_inv(lhs) && state.y_inv(rhs);
+            Some(state.push(
+                DagOp::Binary {
+                    op: BinaryOp::Pow,
+                    lhs,
+                    rhs,
+                },
+                y_inv,
+            ))
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.op.PowFunction$ConstBaseSampler" => {
+            let base = env.get_field(node, "base", "D")?.d()?;
+            let e_obj = get_obj_field(env, node, "exponent", DS_DESC)?;
+            let Some(exp) = compile_node(env, &e_obj, state, depth + 1)? else {
+                return Ok(None);
+            };
+            let y_inv = state.y_inv(exp);
+            Some(state.push(DagOp::PowConstBase { base, exp }, y_inv))
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.op.PowFunction$ConstExponentSampler" => {
+            let b_obj = get_obj_field(env, node, "base", DS_DESC)?;
+            let exp = env.get_field(node, "exponent", "D")?.d()?;
+            let Some(base) = compile_node(env, &b_obj, state, depth + 1)? else {
+                return Ok(None);
+            };
+            let y_inv = state.y_inv(base);
+            Some(state.push(DagOp::PowConstExp { base, exp }, y_inv))
+        }
         "net.minecraft.world.level.levelgen.densityfunction.op.SplineFunction$Sampler" => {
             let sp_obj = get_obj_field(env, node, "sampler", "Lnet/minecraft/util/BoundedFloatFunction;")?;
             let Some(compiled_sp) = compile_spline_node(env, &sp_obj, state, depth + 1)? else {
@@ -557,6 +632,40 @@ fn compile_node<'local>(
                     fixed_z: None,
                 },
                 true,
+            ))
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction$XSampler" => {
+            let in_obj = get_obj_field(env, node, "input", DS_DESC)?;
+            let x = env.get_field(node, "x", "I")?.i()?;
+            let Some(sub_dag) = compile_sub_dag(env, &in_obj, depth + 1)? else {
+                return Ok(None);
+            };
+            let y_inv = sub_dag.insts[sub_dag.root as usize].y_invariant;
+            Some(state.push(
+                DagOp::Slice {
+                    sub_dag,
+                    fixed_x: Some(x),
+                    fixed_y: None,
+                    fixed_z: None,
+                },
+                y_inv,
+            ))
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction$ZSampler" => {
+            let in_obj = get_obj_field(env, node, "input", DS_DESC)?;
+            let z = env.get_field(node, "z", "I")?.i()?;
+            let Some(sub_dag) = compile_sub_dag(env, &in_obj, depth + 1)? else {
+                return Ok(None);
+            };
+            let y_inv = sub_dag.insts[sub_dag.root as usize].y_invariant;
+            Some(state.push(
+                DagOp::Slice {
+                    sub_dag,
+                    fixed_x: None,
+                    fixed_y: None,
+                    fixed_z: Some(z),
+                },
+                y_inv,
             ))
         }
         _ => {

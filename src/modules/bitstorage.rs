@@ -14,12 +14,13 @@ use mocha_jvm::jni::signature::{Primitive, ReturnType};
 use mocha_jvm::jni::sys::jfieldID;
 use mocha_jvm::{
     JvmObject, NativeContext, NativeError, mocha_native, with_array_critical,
-    with_two_arrays_critical,
+    with_array_critical_mut, with_two_arrays_critical,
 };
 
+use crate::bindings::jdk::{JavaCollection, JavaPredicate};
 use crate::bindings::mc::{
-    McCountConsumer, McPalette, McPaletteResize, McPalettedContainer, McPalettedContainerData,
-    McSimpleBitStorage,
+    McChunkAccess, McCountConsumer, McHeightmap, McLevelChunkSection, McPalette, McPaletteResize,
+    McPalettedContainer, McPalettedContainerData, McSimpleBitStorage,
 };
 
 use crate::buffer::{read_i64_ne, with_direct_bytes, with_direct_bytes_mut, write_i32_ne};
@@ -612,6 +613,227 @@ pub fn reencode_paletted_contents_object(
                 let _ = env.exception_clear();
             }
             Ok(JvmObject::null())
+        }
+    }
+}
+
+/// Real MC 26.3 Mixin entrypoint for `Heightmap#primeHeightmaps(ChunkAccess, Set<Heightmap$Types>)`.
+///
+/// Resolves all requested heightmaps (up to 8 simultaneously) in a single top-down
+/// palette-first SWAR pass — evaluating `Predicate.test` only on the tiny palette
+/// (4–15 states per section instead of 4,096 blocks × N heightmaps) and stopping as
+/// soon as all columns are resolved.
+#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
+pub fn prime_heightmaps_object(
+    ctx: &mut NativeContext,
+    chunk_obj: JvmObject,
+    types_set_obj: JvmObject,
+) -> Result<bool, NativeError> {
+    if !CremaModule::BitStorage.is_enabled() {
+        return Ok(false);
+    }
+    let mut env = ctx.env()?;
+    let handled = chunk_obj.with_jobject(|chunk| {
+        types_set_obj.with_jobject(|types_set| {
+            if chunk.is_null() || types_set.is_null() {
+                return Ok::<_, NativeError>(false);
+            }
+
+            let types_arr_obj = JavaCollection::to_array(&mut env, types_set)?;
+            if types_arr_obj.is_null() {
+                return Ok(false);
+            }
+            let types_arr = JObjectArray::from(types_arr_obj);
+            let num_maps = env.get_array_length(&types_arr)? as usize;
+            if num_maps == 0 {
+                return Ok(true);
+            }
+            if num_maps > 8 {
+                return Ok(false);
+            }
+
+            let min_y = McChunkAccess::get_min_y(&mut env, chunk)?;
+            let min_sec_y = McChunkAccess::get_min_section_y(&mut env, chunk)?;
+            let sections_obj = McChunkAccess::sections(&mut env, chunk)?;
+            if sections_obj.is_null() {
+                return Ok(false);
+            }
+            let sections_arr = JObjectArray::from(sections_obj);
+            let sec_count = env.get_array_length(&sections_arr)? as usize;
+
+            let mut preds: Vec<JObject<'_>> = Vec::with_capacity(num_maps);
+            let mut hm_datas: Vec<(JObject<'_>, i32)> = Vec::with_capacity(num_maps);
+            for m in 0..num_maps {
+                let kind = env.get_object_array_element(&types_arr, m as i32)?;
+                let hm = McChunkAccess::get_or_create_heightmap_unprimed(&mut env, chunk, &kind)?;
+                if hm.is_null() {
+                    return Ok(false);
+                }
+                let pred = McHeightmap::is_opaque(&mut env, &hm)?;
+                let data_obj = McHeightmap::data(&mut env, &hm)?;
+                if pred.is_null()
+                    || data_obj.is_null()
+                    || !McSimpleBitStorage::is_instance(&mut env, &data_obj)?
+                {
+                    return Ok(false);
+                }
+                let bits = McSimpleBitStorage::bits(&mut env, &data_obj)?;
+                let size = McSimpleBitStorage::size(&mut env, &data_obj)?;
+                let raw = McSimpleBitStorage::data(&mut env, &data_obj)?;
+                if !(1..=16).contains(&bits) || size != 256 || raw.is_null() {
+                    return Ok(false);
+                }
+                preds.push(pred);
+                hm_datas.push((raw, bits));
+            }
+
+            let mut heights = vec![[min_y; 256]; num_maps];
+            let mut resolved = vec![[false; 256]; num_maps];
+            let mut remaining = vec![256usize; num_maps];
+            let mut total_remaining = num_maps * 256;
+
+            for sec_idx in (0..sec_count).rev() {
+                if total_remaining == 0 {
+                    break;
+                }
+                let sec_obj = env.get_object_array_element(&sections_arr, sec_idx as i32)?;
+                if sec_obj.is_null() {
+                    continue;
+                }
+                let states_obj = McLevelChunkSection::states(&mut env, &sec_obj)?;
+                if states_obj.is_null() {
+                    continue;
+                }
+                let data_obj = McPalettedContainer::data(&mut env, &states_obj)?;
+                if data_obj.is_null() {
+                    continue;
+                }
+                let pal_obj = McPalettedContainerData::palette(&mut env, &data_obj)?;
+                let storage_obj = McPalettedContainerData::storage(&mut env, &data_obj)?;
+                if pal_obj.is_null() || storage_obj.is_null() {
+                    continue;
+                }
+
+                let pal_size = McPalette::get_size(&mut env, &pal_obj)?;
+                if pal_size <= 0 || pal_size > 256 {
+                    return Ok(false);
+                }
+
+                // Bitmask per palette ID: bit `m` is set iff predicate `m` matches state `pid`.
+                let mut pal_mask = [0u8; 256];
+                let mut any_match_mask = 0u8;
+                for pid in 0..(pal_size as usize) {
+                    let st = McPalette::value_for(&mut env, &pal_obj, pid as i32)?;
+                    if st.is_null() {
+                        continue;
+                    }
+                    let mut mask_bits = 0u8;
+                    for m in 0..num_maps {
+                        if remaining[m] > 0 && JavaPredicate::test(&mut env, &preds[m], &st)? {
+                            mask_bits |= 1u8 << m;
+                        }
+                    }
+                    pal_mask[pid] = mask_bits;
+                    any_match_mask |= mask_bits;
+                }
+                if any_match_mask == 0 {
+                    continue;
+                }
+
+                let base_y = (min_sec_y + sec_idx as i32) << 4;
+
+                if !McSimpleBitStorage::is_instance(&mut env, &storage_obj)? {
+                    if pal_size == 1 {
+                        let bits0 = pal_mask[0];
+                        let top_y = base_y + 16;
+                        for m in 0..num_maps {
+                            if (bits0 & (1u8 << m)) != 0 && remaining[m] > 0 {
+                                for col in 0..256 {
+                                    if !resolved[m][col] {
+                                        heights[m][col] = top_y;
+                                        resolved[m][col] = true;
+                                    }
+                                }
+                                total_remaining -= remaining[m];
+                                remaining[m] = 0;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                let bits = McSimpleBitStorage::bits(&mut env, &storage_obj)?;
+                let size = McSimpleBitStorage::size(&mut env, &storage_obj)?;
+                if !(1..=8).contains(&bits) || size != 4096 {
+                    return Ok(false);
+                }
+                let raw_data_obj = McSimpleBitStorage::data(&mut env, &storage_obj)?;
+                if raw_data_obj.is_null() {
+                    return Ok(false);
+                }
+
+                REENCODE_SCRATCH.with(|cell| -> Result<(), NativeError> {
+                    let mut unpacked = cell.borrow_mut();
+                    unpacked.resize(4096, 0);
+                    with_array_critical::<u64, _>(&mut env, &raw_data_obj, |words| {
+                        unpack_bit_storage(words, bits as u32, 4096, &mut unpacked);
+                    })?;
+
+                    for y in (0..16).rev() {
+                        let y_off = y << 8;
+                        let hit_y = base_y + (y as i32) + 1;
+                        for col in 0..256 {
+                            let pid = (unpacked[y_off | col] as usize) & 255;
+                            let mut mb = pal_mask[pid];
+                            while mb != 0 {
+                                let m = mb.trailing_zeros() as usize;
+                                mb &= mb - 1;
+                                if !resolved[m][col] {
+                                    heights[m][col] = hit_y;
+                                    resolved[m][col] = true;
+                                    remaining[m] -= 1;
+                                    total_remaining -= 1;
+                                }
+                            }
+                        }
+                        if total_remaining == 0 {
+                            break;
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+
+            // Pack all resolved heightmaps directly into their `SimpleBitStorage.data` (`long[]`).
+            for (m, (raw_arr, hm_bits)) in hm_datas.iter().enumerate() {
+                let per_word = (64 / *hm_bits) as usize;
+                let mask = (1u64 << *hm_bits) - 1;
+                let h_slice = &heights[m];
+                with_array_critical_mut::<u64, _>(&mut env, raw_arr, |words| {
+                    words.fill(0);
+                    for (col, &h) in h_slice.iter().enumerate() {
+                        let stored = ((h - min_y).max(0) as u64) & mask;
+                        let w = col / per_word;
+                        let shift = (col % per_word) * (*hm_bits as usize);
+                        if w < words.len() {
+                            words[w] |= stored << shift;
+                        }
+                    }
+                })?;
+            }
+
+            stats::record_bitstorage(num_maps * 256);
+            Ok(true)
+        })
+    });
+
+    match handled {
+        Ok(v) => Ok(v),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(false)
         }
     }
 }

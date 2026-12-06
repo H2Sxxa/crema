@@ -142,7 +142,7 @@ fn module_for_mixin_class(mixin_class: &str) -> Option<CremaModule> {
         Some(CremaModule::Collision)
     } else if lower.contains("compress") || lower.contains("zlib") || lower.contains("region") {
         Some(CremaModule::Compression)
-    } else if lower.contains("bitstorage") || lower.contains("palette") {
+    } else if lower.contains("bitstorage") || lower.contains("palette") || lower.contains("heightmap") {
         Some(CremaModule::BitStorage)
     } else if lower.contains("mesh") || lower.contains("vulkan") || lower.contains("visgraph") {
         Some(CremaModule::Meshing)

@@ -8,12 +8,15 @@
 use std::cell::RefCell;
 
 use mocha_jvm::jni::objects::{JObject, JObjectArray};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical};
+use mocha_jvm::{
+    JvmObject, NativeContext, NativeError, mocha_native, with_array_critical,
+    with_array_critical_mut,
+};
 
 use crate::bindings::jdk::JavaBiConsumer;
 use crate::bindings::mc::{
-    McBlockState, McChunkAccess, McChunkPos, McLevelChunkSection, McMutableBlockPos, McPalette,
-    McPalettedContainer, McPalettedContainerData, McSimpleBitStorage,
+    McBlockState, McChunkAccess, McChunkPos, McChunkSkyLightSources, McLevelChunkSection,
+    McMutableBlockPos, McPalette, McPalettedContainer, McPalettedContainerData, McSimpleBitStorage,
 };
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
@@ -392,6 +395,187 @@ pub fn find_chunk_block_light_sources_object(
                     })
                 })?;
             }
+
+            stats::record_lighting();
+            Ok(true)
+        })
+    });
+
+    match handled {
+        Ok(v) => Ok(v),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(false)
+        }
+    }
+}
+
+/// Real MC 26.3 Mixin entrypoint for `ChunkSkyLightSources#fillFrom(ChunkAccess)`.
+///
+/// Replaces vanilla's 98,304 `chunk.getBlockState` + `isEdgeOccluded` calls with
+/// a top-down palette-first SWAR scan that skips empty air sections in $O(|\text{palette}|)$
+/// and stops as soon as all 256 `(x, z)` columns hit a solid sky-blocking block,
+/// packing the 256 resolved heights directly into `heightmap.data` (`long[]`).
+#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+pub fn fill_sky_light_sources_object(
+    ctx: &mut NativeContext,
+    sources_obj: JvmObject,
+    chunk_obj: JvmObject,
+) -> Result<bool, NativeError> {
+    if !CremaModule::Lighting.is_enabled() {
+        return Ok(false);
+    }
+    let mut env = ctx.env()?;
+    let handled = sources_obj.with_jobject(|sources| {
+        chunk_obj.with_jobject(|chunk| {
+            if sources.is_null() || chunk.is_null() {
+                return Ok::<_, NativeError>(false);
+            }
+
+            let min_y = McChunkSkyLightSources::min_y(&mut env, sources)?;
+            let hm_obj = McChunkSkyLightSources::heightmap(&mut env, sources)?;
+            if hm_obj.is_null() || !McSimpleBitStorage::is_instance(&mut env, &hm_obj)? {
+                return Ok(false);
+            }
+            let hm_bits = McSimpleBitStorage::bits(&mut env, &hm_obj)?;
+            let hm_size = McSimpleBitStorage::size(&mut env, &hm_obj)?;
+            let hm_data = McSimpleBitStorage::data(&mut env, &hm_obj)?;
+            if !(1..=16).contains(&hm_bits) || hm_size != 256 || hm_data.is_null() {
+                return Ok(false);
+            }
+
+            let sections_obj = McChunkAccess::sections(&mut env, chunk)?;
+            if sections_obj.is_null() {
+                return Ok(false);
+            }
+            let min_sec_y = McChunkAccess::get_min_section_y(&mut env, chunk)?;
+            let sections_arr = JObjectArray::from(sections_obj);
+            let sec_count = env.get_array_length(&sections_arr)? as usize;
+
+            let mut heights = [min_y; 256];
+            let mut resolved = [false; 256];
+            let mut remaining = 256usize;
+
+            for sec_idx in (0..sec_count).rev() {
+                if remaining == 0 {
+                    break;
+                }
+                let sec_obj = env.get_object_array_element(&sections_arr, sec_idx as i32)?;
+                if sec_obj.is_null() {
+                    continue;
+                }
+                let states_obj = McLevelChunkSection::states(&mut env, &sec_obj)?;
+                if states_obj.is_null() {
+                    continue;
+                }
+                let data_obj = McPalettedContainer::data(&mut env, &states_obj)?;
+                if data_obj.is_null() {
+                    continue;
+                }
+                let pal_obj = McPalettedContainerData::palette(&mut env, &data_obj)?;
+                let storage_obj = McPalettedContainerData::storage(&mut env, &data_obj)?;
+                if pal_obj.is_null() || storage_obj.is_null() {
+                    continue;
+                }
+
+                let pal_size = McPalette::get_size(&mut env, &pal_obj)?;
+                if pal_size <= 0 || pal_size > 256 {
+                    return Ok(false);
+                }
+
+                let mut blocks_sky = [false; 256];
+                let mut any_blocker = false;
+                for pid in 0..(pal_size as usize) {
+                    let st = McPalette::value_for(&mut env, &pal_obj, pid as i32)?;
+                    if st.is_null() {
+                        continue;
+                    }
+                    // Fall back to vanilla if this section contains partial-shape occluders
+                    // (slabs, stairs) so edge occlusion remains 100% vanilla-exact.
+                    if McBlockState::use_shape_for_light_occlusion(&mut env, &st)? {
+                        return Ok(false);
+                    }
+                    if !McBlockState::propagates_skylight_down(&mut env, &st)?
+                        || McBlockState::get_light_block(&mut env, &st)? > 0
+                    {
+                        blocks_sky[pid] = true;
+                        any_blocker = true;
+                    }
+                }
+                if !any_blocker {
+                    continue;
+                }
+
+                let base_y = (min_sec_y + sec_idx as i32) << 4;
+
+                if !McSimpleBitStorage::is_instance(&mut env, &storage_obj)? {
+                    if pal_size == 1 && blocks_sky[0] {
+                        let top_y = base_y + 16;
+                        for col in 0..256 {
+                            if !resolved[col] {
+                                heights[col] = top_y;
+                                resolved[col] = true;
+                            }
+                        }
+                        remaining = 0;
+                    }
+                    continue;
+                }
+
+                let bits = McSimpleBitStorage::bits(&mut env, &storage_obj)?;
+                let size = McSimpleBitStorage::size(&mut env, &storage_obj)?;
+                if !(1..=8).contains(&bits) || size != 4096 {
+                    return Ok(false);
+                }
+                let raw_data_obj = McSimpleBitStorage::data(&mut env, &storage_obj)?;
+                if raw_data_obj.is_null() {
+                    return Ok(false);
+                }
+
+                LIGHT_UNPACK_SCRATCH.with(|u_cell| -> Result<(), NativeError> {
+                    let mut unpacked = u_cell.borrow_mut();
+                    unpacked.resize(4096, 0);
+                    with_array_critical::<u64, _>(&mut env, &raw_data_obj, |words| {
+                        unpack_bit_storage(words, bits as u32, 4096, &mut unpacked);
+                    })?;
+
+                    for y in (0..16).rev() {
+                        let y_off = y << 8;
+                        let hit_y = base_y + (y as i32) + 1;
+                        for col in 0..256 {
+                            if !resolved[col] {
+                                let pid = (unpacked[y_off | col] as usize) & 255;
+                                if blocks_sky[pid] {
+                                    heights[col] = hit_y;
+                                    resolved[col] = true;
+                                    remaining -= 1;
+                                }
+                            }
+                        }
+                        if remaining == 0 {
+                            break;
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+
+            // Pack the 256 height values directly into `heightmap.data` (`long[]`).
+            let per_word = (64 / hm_bits) as usize;
+            let mask = (1u64 << hm_bits) - 1;
+            with_array_critical_mut::<u64, _>(&mut env, &hm_data, |words| {
+                words.fill(0);
+                for (col, &h) in heights.iter().enumerate() {
+                    let stored = ((h - min_y).max(0) as u64) & mask;
+                    let w = col / per_word;
+                    let shift = (col % per_word) * (hm_bits as usize);
+                    if w < words.len() {
+                        words[w] |= stored << shift;
+                    }
+                }
+            })?;
 
             stats::record_lighting();
             Ok(true)

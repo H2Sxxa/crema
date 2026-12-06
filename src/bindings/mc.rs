@@ -186,12 +186,48 @@ pub trait McChunkAccess {
 
     #[rename("getMinSectionY")]
     fn get_min_section_y(&self) -> i32;
+
+    #[rename("getMinY")]
+    fn get_min_y(&self) -> i32;
+
+    #[rename("getOrCreateHeightmapUnprimed")]
+    fn get_or_create_heightmap_unprimed(&self, kind: McHeightmapTypes) -> McHeightmap;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/Heightmap$Types")]
+pub trait McHeightmapTypes {}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/Heightmap")]
+pub trait McHeightmap {
+    #[field("data", descriptor = "Lnet/minecraft/util/BitStorage;")]
+    fn data(&self) -> Object;
+
+    #[field("isOpaque", descriptor = "Ljava/util/function/Predicate;")]
+    fn is_opaque(&self) -> Object;
 }
 
 #[mocha_bind("net/minecraft/world/level/block/state/BlockState")]
 pub trait McBlockState {
     #[rename("getLightEmission")]
     fn get_light_emission(&self) -> i32;
+
+    #[rename("getLightBlock")]
+    fn get_light_block(&self) -> i32;
+
+    #[rename("propagatesSkylightDown")]
+    fn propagates_skylight_down(&self) -> bool;
+
+    #[rename("useShapeForLightOcclusion")]
+    fn use_shape_for_light_occlusion(&self) -> bool;
+}
+
+#[mocha_bind("net/minecraft/world/level/lighting/ChunkSkyLightSources")]
+pub trait McChunkSkyLightSources {
+    #[field("minY")]
+    fn min_y(&self) -> i32;
+
+    #[field("heightmap", descriptor = "Lnet/minecraft/util/BitStorage;")]
+    fn heightmap(&self) -> Object;
 }
 
 #[mocha_bind("net/minecraft/core/BlockPos$MutableBlockPos")]
