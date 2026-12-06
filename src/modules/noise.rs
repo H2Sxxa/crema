@@ -365,6 +365,121 @@ impl NoiseLayerSpec {
     }
 }
 
+#[inline(always)]
+fn fade_f32(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+#[inline(always)]
+fn grad_dot_f32(hash: u8, x: f32, y: f32, z: f32) -> f32 {
+    let h = (hash & 15) as usize;
+    GRAD_XF[h] * x + GRAD_YF[h] * y + GRAD_ZF[h] * z
+}
+
+/// Evaluates a slice of [`NoiseLayerSpec`] at a single 3D point `(bx, by, bz)`.
+#[inline(always)]
+pub(crate) fn eval_noise_layers_point(
+    layers: &[NoiseLayerSpec],
+    bx: f64,
+    by: f64,
+    bz: f64,
+    xz_scale: f64,
+    y_scale: f64,
+) -> f32 {
+    let mut sum = 0.0f32;
+    for layer in layers {
+        let f_xz = xz_scale * layer.frequency;
+        let f_y = y_scale * layer.frequency;
+        let x = bx * f_xz + layer.offset_x;
+        let y = by * f_y + layer.offset_y;
+        let z = bz * f_xz + layer.offset_z;
+
+        let xi = x.floor();
+        let yi = y.floor();
+        let zi = z.floor();
+        let xf = (x - xi) as f32;
+        let zf = (z - zi) as f32;
+        let yf_raw = (y - yi) as f32;
+        let yf = match layer.fudge_y_scale {
+            Some(fudge) if fudge != 0.0 => {
+                let raw_y = y - layer.offset_y;
+                let clamped = (raw_y / fudge).floor() * fudge;
+                (y - clamped) as f32
+            }
+            _ => yf_raw,
+        };
+
+        let xi_u = (xi as i64 as i32 & 255) as usize;
+        let yi_u = (yi as i64 as i32 & 255) as usize;
+        let zi_u = (zi as i64 as i32 & 255) as usize;
+        let u = fade_f32(xf);
+        let v = fade_f32(yf_raw);
+        let w = fade_f32(zf);
+
+        let p = &layer.perm;
+        let a = p[xi_u] as usize + yi_u;
+        let aa = p[a] as usize + zi_u;
+        let ab = p[a + 1] as usize + zi_u;
+        let b = p[xi_u + 1] as usize + yi_u;
+        let ba = p[b] as usize + zi_u;
+        let bb = p[b + 1] as usize + zi_u;
+
+        let g000 = grad_dot_f32(p[aa], xf, yf, zf);
+        let g100 = grad_dot_f32(p[ba], xf - 1.0, yf, zf);
+        let g010 = grad_dot_f32(p[ab], xf, yf - 1.0, zf);
+        let g110 = grad_dot_f32(p[bb], xf - 1.0, yf - 1.0, zf);
+        let g001 = grad_dot_f32(p[aa + 1], xf, yf, zf - 1.0);
+        let g101 = grad_dot_f32(p[ba + 1], xf - 1.0, yf, zf - 1.0);
+        let g011 = grad_dot_f32(p[ab + 1], xf, yf - 1.0, zf - 1.0);
+        let g111 = grad_dot_f32(p[bb + 1], xf - 1.0, yf - 1.0, zf - 1.0);
+
+        let x00 = g000 + u * (g100 - g000);
+        let x10 = g010 + u * (g110 - g010);
+        let x01 = g001 + u * (g101 - g001);
+        let x11 = g011 + u * (g111 - g011);
+        let y0 = x00 + v * (x10 - x00);
+        let y1 = x01 + v * (x11 - x01);
+        sum += (y0 + w * (y1 - y0)) * layer.amplitude;
+    }
+    sum
+}
+
+/// Extracts [`NoiseLayerSpec`]s from any MC 26.3 `Noise` object
+/// (`NoiseStack`, `SmearedPerlinNoise`, or `PerlinNoise`).
+pub(crate) fn extract_any_noise_layers(
+    env: &mut mocha_jvm::jni::JNIEnv<'_>,
+    noise_obj: &JObject<'_>,
+) -> Result<Option<Arc<Vec<NoiseLayerSpec>>>, NativeError> {
+    if noise_obj.is_null() {
+        return Ok(None);
+    }
+    if McNoiseStack::is_instance(env, noise_obj)? {
+        return extract_or_lookup_stack_layers(env, noise_obj);
+    }
+    if McPerlinNoise::is_instance(env, noise_obj)? {
+        let perms_obj = McPerlinNoise::perms(env, noise_obj)?;
+        if perms_obj.is_null() {
+            return Ok(None);
+        }
+        let perms_arr = JByteArray::from(perms_obj);
+        let mut perms_i8 = [0i8; 256];
+        env.get_byte_array_region(&perms_arr, 0, &mut perms_i8)?;
+        let perms_u8 = perms_i8.map(|b| b as u8);
+        let ox = McPerlinNoise::offset_x(env, noise_obj)?;
+        let oy = McPerlinNoise::offset_y(env, noise_obj)?;
+        let oz = McPerlinNoise::offset_z(env, noise_obj)?;
+        let fudge = if McSmearedPerlinNoise::is_instance(env, noise_obj)? {
+            Some(McSmearedPerlinNoise::fudge_y_scale(env, noise_obj)?)
+        } else {
+            None
+        };
+        return Ok(Some(Arc::new(vec![NoiseLayerSpec::from_perms_256(
+            &perms_u8, ox, oy, oz, 1.0, 1.0, fudge,
+        )])));
+    }
+    Ok(None)
+}
+
 struct PreparedLayer<'a> {
     perm: &'a [u8; 512],
     amplitude: f32,

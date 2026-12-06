@@ -450,6 +450,35 @@ pub mod mc26_region_compress_mixin {
     }
 }
 
+#[mocha_class(crate::package::MIXIN_MC26_DENSITY_DAG)]
+#[annotate(crate::bindings::mixin::Mixin {
+    targets: &["net.minecraft.world.level.levelgen.densityfunction.DensitySampler$Bound"],
+})]
+pub mod mc26_density_dag_mixin {
+    pub fn new() {}
+
+    #[annotate(crate::bindings::mixin::Inject {
+        method: &["sampleVolume(Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_eval_density_dag(
+        &self,
+        buffer: mocha_jvm::Object,
+        volume: mocha_jvm::Object,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::noise_enabled() {
+                if crate::modules::density_vm::eval_bound_density_dag_object(self, buffer, volume) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
 #[mocha_class(crate::package::MIXIN_MC26_NOISE_STACK)]
 #[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.synth.NoiseStack"] })]
 pub mod mc26_noise_stack_mixin {

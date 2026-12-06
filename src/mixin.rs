@@ -134,7 +134,7 @@ fn namespace_for_mixin_class(mixin_class: &str) -> Option<MixinNamespace> {
 
 fn module_for_mixin_class(mixin_class: &str) -> Option<CremaModule> {
     let lower = mixin_class.to_ascii_lowercase();
-    if lower.contains("noise") || lower.contains("interpolat") {
+    if lower.contains("noise") || lower.contains("interpolat") || lower.contains("density") {
         Some(CremaModule::Noise)
     } else if lower.contains("light") {
         Some(CremaModule::Lighting)

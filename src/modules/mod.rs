@@ -5,6 +5,7 @@
 pub mod bitstorage;
 pub mod collision;
 pub mod compression;
+pub mod density_vm;
 pub mod lighting;
 pub mod meshing;
 pub mod noise;

@@ -93,6 +93,7 @@ pub const MIXIN_MC26_COMPRESSION: &str = pkg!("mixin/mc26/CompressionMixin");
 pub const MIXIN_MC26_REGION_DECOMPRESS: &str = pkg!("mixin/mc26/RegionDecompressMixin");
 pub const MIXIN_MC26_REGION_COMPRESS: &str = pkg!("mixin/mc26/RegionCompressMixin");
 pub const MIXIN_MC26_NOISE: &str = pkg!("mixin/mc26/NoiseMixin");
+pub const MIXIN_MC26_DENSITY_DAG: &str = pkg!("mixin/mc26/DensityDagMixin");
 pub const MIXIN_MC26_NOISE_STACK: &str = pkg!("mixin/mc26/NoiseStackMixin");
 pub const MIXIN_MC26_SMEARED_NOISE: &str = pkg!("mixin/mc26/SmearedPerlinNoiseMixin");
 pub const MIXIN_MC26_INTERPOLATED_SAMPLER: &str = pkg!("mixin/mc26/InterpolatedSamplerMixin");
