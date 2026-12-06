@@ -9,10 +9,13 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use mocha_jvm::jni::objects::{JFieldID, JIntArray, JLongArray, JObject, JObjectArray, ReleaseMode};
+use mocha_jvm::jni::objects::{JFieldID, JIntArray, JObject, JObjectArray};
 use mocha_jvm::jni::signature::{Primitive, ReturnType};
 use mocha_jvm::jni::sys::jfieldID;
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
+use mocha_jvm::{
+    JvmObject, NativeContext, NativeError, mocha_native, with_array_critical,
+    with_two_arrays_critical,
+};
 
 use crate::bindings::mc::{
     McCountConsumer, McPalette, McPaletteResize, McPalettedContainer, McPalettedContainerData,
@@ -329,31 +332,18 @@ pub fn unpack_packed_array_object(
             if out_obj.is_null() {
                 return Ok(false);
             }
-            let j_data = JLongArray::from(data_obj);
             let j_out = <&JIntArray>::from(out_obj);
-
             let out_len = env.get_array_length(j_out)? as usize;
             let count = (size as usize).min(out_len);
 
-            // SAFETY: Both `j_data` and `j_out` are live primitive arrays; zero JNI calls
-            // occur while the critical array locks are held.
-            let mut env2 = unsafe { env.unsafe_clone() };
-            let data_elems = unsafe {
-                env.get_array_elements_critical(&j_data, ReleaseMode::NoCopyBack)?
-            };
-            let mut out_elems = unsafe {
-                env2.get_array_elements_critical(j_out, ReleaseMode::CopyBack)?
-            };
-            let words_u64 = unsafe {
-                std::slice::from_raw_parts(data_elems.as_ptr() as *const u64, data_elems.len())
-            };
-            let out_slice = unsafe {
-                std::slice::from_raw_parts_mut(out_elems.as_mut_ptr(), out_elems.len())
-            };
-
-            unpack_bit_storage(words_u64, bits as u32, count, out_slice);
-            drop(out_elems);
-            drop(data_elems);
+            with_two_arrays_critical::<u64, i32, _>(
+                &mut env,
+                &data_obj,
+                out_obj,
+                |words_u64, out_slice| {
+                    unpack_bit_storage(words_u64, bits as u32, count, out_slice);
+                },
+            )?;
 
             stats::record_bitstorage(count);
             Ok(true)
@@ -511,19 +501,11 @@ pub fn count_paletted_container_object(
             if raw_data_obj.is_null() {
                 return Ok(false);
             }
-            let j_data = JLongArray::from(raw_data_obj);
 
             let mut hist = [0u32; 256];
-            {
-                // SAFETY: No JNI calls inside the critical section.
-                let elems = unsafe {
-                    env.get_array_elements_critical(&j_data, ReleaseMode::NoCopyBack)?
-                };
-                let words = unsafe {
-                    std::slice::from_raw_parts(elems.as_ptr() as *const u64, elems.len())
-                };
+            with_array_critical::<u64, _>(&mut env, &raw_data_obj, |words| {
                 count_bit_storage_histogram(words, bits as u32, size as usize, &mut hist);
-            }
+            })?;
 
             let max_bucket = (1usize << bits).min(256);
             for (id, &cnt) in hist.iter().enumerate().take(max_bucket) {
@@ -586,26 +568,18 @@ pub fn reencode_paletted_contents_object(
                 if raw_data_obj.is_null() {
                     return Ok(JObject::null());
                 }
-                let j_data = JLongArray::from(raw_data_obj);
 
                 REENCODE_SCRATCH.with(|cell| -> Result<JObject<'_>, NativeError> {
                     let mut buf = cell.borrow_mut();
                     buf.resize(size_usize, 0);
 
                     let mut present = [false; 256];
-                    {
-                        // SAFETY: No JNI calls inside critical section.
-                        let elems = unsafe {
-                            env.get_array_elements_critical(&j_data, ReleaseMode::NoCopyBack)?
-                        };
-                        let words = unsafe {
-                            std::slice::from_raw_parts(elems.as_ptr() as *const u64, elems.len())
-                        };
+                    with_array_critical::<u64, _>(&mut env, &raw_data_obj, |words| {
                         unpack_bit_storage(words, bits as u32, size_usize, &mut buf[..size_usize]);
                         for &id in &buf[..size_usize] {
                             present[(id as usize) & 255] = true;
                         }
-                    }
+                    })?;
 
                     let mut lut = [0i32; 256];
                     let max_bucket = (1usize << bits).min(256);
@@ -631,7 +605,7 @@ pub fn reencode_paletted_contents_object(
     });
 
     match result {
-        Ok(obj) if !obj.is_null() => Ok(unsafe { JvmObject::from_raw(obj.into_raw()) }),
+        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
         Ok(_) => Ok(JvmObject::null()),
         Err(_) => {
             if env.exception_check().unwrap_or(false) {

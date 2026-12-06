@@ -7,10 +7,8 @@
 
 use std::sync::{Arc, OnceLock, RwLock};
 
-use mocha_jvm::jni::objects::{
-    GlobalRef, JByteArray, JFloatArray, JObject, JObjectArray, ReleaseMode,
-};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
+use mocha_jvm::jni::objects::{GlobalRef, JByteArray, JFloatArray, JObject, JObjectArray};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical_mut};
 use rayon::prelude::*;
 
 use crate::bindings::jdk::JavaSystem;
@@ -727,7 +725,7 @@ pub fn add_perlin_to_volume_object(
                 let perms_arr = JByteArray::from(perms_obj);
                 let mut perms_i8 = [0i8; 256];
                 env.get_byte_array_region(&perms_arr, 0, &mut perms_i8)?;
-                let perms_u8: [u8; 256] = unsafe { std::mem::transmute(perms_i8) };
+                let perms_u8: [u8; 256] = perms_i8.map(|b| b as u8);
 
                 let offset_x = McPerlinNoise::offset_x(&mut env, noise)?;
                 let offset_y = McPerlinNoise::offset_y(&mut env, noise)?;
@@ -747,35 +745,28 @@ pub fn add_perlin_to_volume_object(
                 if values_obj.is_null() {
                     return Ok(false);
                 }
-                let values_arr = JFloatArray::from(values_obj);
 
-                // SAFETY: `values_arr` is a live `float[]`; no JNI calls occur inside the critical section.
-                let mut elems = unsafe {
-                    env.get_array_elements_critical(&values_arr, ReleaseMode::CopyBack)?
-                };
-                let slice =
-                    unsafe { std::slice::from_raw_parts_mut(elems.as_mut_ptr(), elems.len()) };
-
-                add_perlin_to_volume_f32(
-                    &perms_u8,
-                    offset_x,
-                    offset_y,
-                    offset_z,
-                    slice,
-                    size_x,
-                    size_y,
-                    size_z,
-                    min_x,
-                    min_y,
-                    min_z,
-                    step_x,
-                    step_y,
-                    step_z,
-                    xz_scale,
-                    y_scale,
-                    amplitude,
-                );
-                drop(elems);
+                with_array_critical_mut::<f32, _>(&mut env, &values_obj, |slice| {
+                    add_perlin_to_volume_f32(
+                        &perms_u8,
+                        offset_x,
+                        offset_y,
+                        offset_z,
+                        slice,
+                        size_x,
+                        size_y,
+                        size_z,
+                        min_x,
+                        min_y,
+                        min_z,
+                        step_x,
+                        step_y,
+                        step_z,
+                        xz_scale,
+                        y_scale,
+                        amplitude,
+                    );
+                })?;
 
                 stats::record_noise();
                 Ok(true)
@@ -855,7 +846,7 @@ fn extract_or_lookup_stack_layers(
         let perms_arr = JByteArray::from(perms_obj);
         let mut perms_i8 = [0i8; 256];
         env.get_byte_array_region(&perms_arr, 0, &mut perms_i8)?;
-        let perms_u8: [u8; 256] = unsafe { std::mem::transmute(perms_i8) };
+        let perms_u8: [u8; 256] = perms_i8.map(|b| b as u8);
 
         let offset_x = McPerlinNoise::offset_x(env, &noise_obj)?;
         let offset_y = McPerlinNoise::offset_y(env, &noise_obj)?;
@@ -939,32 +930,25 @@ pub fn add_noise_stack_to_volume_object(
                 if values_obj.is_null() {
                     return Ok(false);
                 }
-                let values_arr = JFloatArray::from(values_obj);
 
-                // SAFETY: `values_arr` is a live `float[]`; no JNI calls occur inside the critical section.
-                let mut elems = unsafe {
-                    env.get_array_elements_critical(&values_arr, ReleaseMode::CopyBack)?
-                };
-                let slice =
-                    unsafe { std::slice::from_raw_parts_mut(elems.as_mut_ptr(), elems.len()) };
-
-                add_noise_stack_to_volume_f32(
-                    &layers,
-                    slice,
-                    size_x,
-                    size_y,
-                    size_z,
-                    min_x,
-                    min_y,
-                    min_z,
-                    step_x,
-                    step_y,
-                    step_z,
-                    xz_scale,
-                    y_scale,
-                    amplitude,
-                );
-                drop(elems);
+                with_array_critical_mut::<f32, _>(&mut env, &values_obj, |slice| {
+                    add_noise_stack_to_volume_f32(
+                        &layers,
+                        slice,
+                        size_x,
+                        size_y,
+                        size_z,
+                        min_x,
+                        min_y,
+                        min_z,
+                        step_x,
+                        step_y,
+                        step_z,
+                        xz_scale,
+                        y_scale,
+                        amplitude,
+                    );
+                })?;
 
                 stats::record_noise();
                 Ok(true)
@@ -1003,7 +987,7 @@ pub fn add_smeared_perlin_to_volume_object(
                 let perms_arr = JByteArray::from(perms_obj);
                 let mut perms_i8 = [0i8; 256];
                 env.get_byte_array_region(&perms_arr, 0, &mut perms_i8)?;
-                let perms_u8: [u8; 256] = unsafe { std::mem::transmute(perms_i8) };
+                let perms_u8: [u8; 256] = perms_i8.map(|b| b as u8);
 
                 let offset_x = McPerlinNoise::offset_x(&mut env, noise)?;
                 let offset_y = McPerlinNoise::offset_y(&mut env, noise)?;
@@ -1024,13 +1008,6 @@ pub fn add_smeared_perlin_to_volume_object(
                 if values_obj.is_null() {
                     return Ok(false);
                 }
-                let values_arr = JFloatArray::from(values_obj);
-
-                let mut elems = unsafe {
-                    env.get_array_elements_critical(&values_arr, ReleaseMode::CopyBack)?
-                };
-                let slice =
-                    unsafe { std::slice::from_raw_parts_mut(elems.as_mut_ptr(), elems.len()) };
 
                 let spec = NoiseLayerSpec::from_perms_256(
                     &perms_u8,
@@ -1041,23 +1018,24 @@ pub fn add_smeared_perlin_to_volume_object(
                     1.0,
                     Some(fudge_y_scale),
                 );
-                add_noise_stack_to_volume_f32(
-                    &[spec],
-                    slice,
-                    size_x,
-                    size_y,
-                    size_z,
-                    min_x,
-                    min_y,
-                    min_z,
-                    step_x,
-                    step_y,
-                    step_z,
-                    xz_scale,
-                    y_scale,
-                    amplitude,
-                );
-                drop(elems);
+                with_array_critical_mut::<f32, _>(&mut env, &values_obj, |slice| {
+                    add_noise_stack_to_volume_f32(
+                        &[spec],
+                        slice,
+                        size_x,
+                        size_y,
+                        size_z,
+                        min_x,
+                        min_y,
+                        min_z,
+                        step_x,
+                        step_y,
+                        step_z,
+                        xz_scale,
+                        y_scale,
+                        amplitude,
+                    );
+                })?;
 
                 stats::record_noise();
                 Ok(true)
@@ -1387,21 +1365,11 @@ pub fn interpolate_block_step_object(
                         let d_vals_obj = McDensityBuffer::values(&mut env, dst_buf)?;
                         if !c_vals_obj.is_null() && !d_vals_obj.is_null() {
                             let c_arr = JFloatArray::from(c_vals_obj);
-                            let d_arr = JFloatArray::from(d_vals_obj);
                             let c_len = (c_sx * c_sy * c_sz) as usize;
                             let mut c_vec = vec![0.0f32; c_len];
                             env.get_float_array_region(&c_arr, 0, &mut c_vec)?;
 
-                            {
-                                let mut d_elems = unsafe {
-                                    env.get_array_elements_critical(&d_arr, ReleaseMode::CopyBack)?
-                                };
-                                let d_slice = unsafe {
-                                    std::slice::from_raw_parts_mut(
-                                        d_elems.as_mut_ptr(),
-                                        d_elems.len(),
-                                    )
-                                };
+                            with_array_critical_mut::<f32, _>(&mut env, &d_vals_obj, |d_slice| {
                                 trilinear_interpolate_volume_f32(
                                     &c_vec,
                                     c_sx as usize,
@@ -1420,7 +1388,7 @@ pub fn interpolate_block_step_object(
                                     cell_xz as usize,
                                     cell_y as usize,
                                 );
-                            }
+                            })?;
                             ok = true;
                         }
                     }

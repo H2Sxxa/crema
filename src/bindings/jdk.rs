@@ -134,15 +134,15 @@ pub fn try_handle_object_method(
     match name.as_str() {
         "toString" => {
             let s = env.new_string(to_string_label)?;
-            Ok(Some(unsafe { JvmObject::from_raw(s.into_raw()) }))
+            Ok(Some(JvmObject::from_local(s.into())))
         }
         "hashCode" => {
             let boxed = JavaInteger::value_of(env, hash_code)?;
-            Ok(Some(unsafe { JvmObject::from_raw(boxed.into_raw()) }))
+            Ok(Some(JvmObject::from_local(boxed)))
         }
         "equals" => {
             let boxed = JavaBoolean::value_of(env, false)?;
-            Ok(Some(unsafe { JvmObject::from_raw(boxed.into_raw()) }))
+            Ok(Some(JvmObject::from_local(boxed)))
         }
         _ => Ok(None),
     }

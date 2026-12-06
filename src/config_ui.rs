@@ -12,7 +12,7 @@ mocha_jvm::if_pack! {
     use crate::bindings::jdk::{JInvocationHandler, JMethod};
 }
 use crate::bindings::loaders::{
-    MODMENU_FACTORY_CLASS, ModMenuFactoryObj, NEOFORGE_CONFIG_FACTORY_CLASS,
+    FabricConfigScreenFactory, MODMENU_FACTORY_CLASS, NEOFORGE_CONFIG_FACTORY_CLASS,
 };
 
 const PROXY_HANDLER_CLASS: &str = crate::package::CONFIG_PROXY_HANDLER;
@@ -48,18 +48,18 @@ pub fn handle_proxy_invoke(
     if let Some(screen) =
         crate::config_screen::try_create_in_game_screen(&mut env, &parent_screen)
     {
-        return Ok(unsafe { JvmObject::from_raw(screen.into_raw()) });
+        return Ok(JvmObject::from_local(screen));
     }
-    Ok(unsafe { JvmObject::from_raw(parent_screen.into_raw()) })
+    Ok(JvmObject::from_local(parent_screen))
 }
 
 #[mocha_native(class = crate::package::CONFIG_UI)]
-pub fn create_modmenu_factory(ctx: &mut NativeContext) -> Result<ModMenuFactoryObj, NativeError> {
+pub fn create_modmenu_factory(
+    ctx: &mut NativeContext,
+) -> Result<FabricConfigScreenFactory, NativeError> {
     let mut env = ctx.env()?;
     let proxy = jdk::new_proxy_instance(&mut env, MODMENU_FACTORY_CLASS, PROXY_HANDLER_CLASS)?;
-    Ok(ModMenuFactoryObj(unsafe {
-        JvmObject::from_raw(proxy.into_raw())
-    }))
+    Ok(FabricConfigScreenFactory::from_local(proxy))
 }
 
 pub fn try_register_loader_config_screen(ctx: &mut NativeContext, loader: &str) {

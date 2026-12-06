@@ -11,11 +11,13 @@ use std::sync::{Mutex, OnceLock};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{
-    GlobalRef, JByteArray, JFieldID, JObject, JObjectArray, JString, JValue, ReleaseMode,
+    GlobalRef, JByteArray, JFieldID, JObject, JObjectArray, JString, JValue,
 };
 use mocha_jvm::jni::signature::{Primitive, ReturnType};
 use mocha_jvm::jni::sys::jfieldID;
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
+use mocha_jvm::{
+    JvmObject, NativeContext, NativeError, mocha_class, mocha_native, with_array_critical,
+};
 
 use crate::bindings::jdk::{
     JavaByteArrayOutputStream, JavaInputStream, JavaOutputStream, JavaSystem,
@@ -388,7 +390,7 @@ pub fn decompress_region_input_stream(
     });
 
     match result {
-        Ok(obj) if !obj.is_null() => Ok(unsafe { JvmObject::from_raw(obj.into_raw()) }),
+        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
         Ok(_) => Ok(JvmObject::null()),
         Err(err) => {
             if env.exception_check().unwrap_or(false) {
@@ -475,7 +477,7 @@ pub fn compress_region_output_stream(
     });
 
     match result {
-        Ok(obj) if !obj.is_null() => Ok(unsafe { JvmObject::from_raw(obj.into_raw()) }),
+        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
         Ok(_) => Ok(JvmObject::null()),
         Err(err) => {
             if env.exception_check().unwrap_or(false) {
@@ -531,20 +533,12 @@ pub fn finish_deflate_stream(
         let buf_obj = JavaByteArrayOutputStream::buf(&mut env, stream)?;
 
         if !buf_obj.is_null() && count >= 0 {
-            let buf_arr = JByteArray::from(buf_obj);
             let len = count as usize;
             COMP_OUT_SCRATCH.with(|out_cell| -> Result<(), NativeError> {
                 let mut compressed = out_cell.borrow_mut();
                 compressed.clear();
 
-                {
-                    // SAFETY: No JNI calls inside critical section.
-                    let elems = unsafe {
-                        env.get_array_elements_critical(&buf_arr, ReleaseMode::NoCopyBack)?
-                    };
-                    let slice = unsafe {
-                        std::slice::from_raw_parts(elems.as_ptr() as *const u8, elems.len())
-                    };
+                with_array_critical::<u8, _>(&mut env, &buf_obj, |slice| {
                     let src = &slice[..len.min(slice.len())];
                     let mut encoder = ZlibEncoder::new(&mut *compressed, Compression::fast());
                     encoder
@@ -553,7 +547,8 @@ pub fn finish_deflate_stream(
                     encoder
                         .finish()
                         .map_err(|e| NativeError::runtime(format!("region zlib finish: {e}")))?;
-                }
+                    Ok::<_, NativeError>(())
+                })??;
 
                 let out_arr = env.byte_array_from_slice(&compressed)?;
                 let target = target_out.as_obj();

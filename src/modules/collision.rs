@@ -413,7 +413,7 @@ pub fn filter_entity_section_aabb_object(
     });
 
     match result {
-        Ok(obj) if !obj.is_null() => Ok(unsafe { JvmObject::from_raw(obj.into_raw()) }),
+        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
         Ok(_) => Ok(JvmObject::null()),
         Err(_) => {
             if env.exception_check().unwrap_or(false) {

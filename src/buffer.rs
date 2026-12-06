@@ -5,7 +5,6 @@
 //! feed Vulkan/OpenGL staging buffers with zero extra copies.
 
 use mocha_jvm::jni::JNIEnv;
-use mocha_jvm::jni::objects::JByteBuffer;
 use mocha_jvm::{JvmObject, NativeError};
 
 /// Borrows a direct `ByteBuffer` as an immutable byte slice for the duration of `f`.
@@ -14,31 +13,7 @@ pub fn with_direct_bytes<R>(
     buf: &JvmObject,
     f: impl FnOnce(&[u8]) -> Result<R, NativeError>,
 ) -> Result<R, NativeError> {
-    buf.with_jobject(|obj| {
-        let jbuf = <&JByteBuffer>::from(obj);
-        let ptr = env.get_direct_buffer_address(jbuf).map_err(|e| {
-            NativeError::java(
-                "java/lang/IllegalArgumentException",
-                format!("expected direct ByteBuffer: {e}"),
-            )
-        })?;
-        let cap = env.get_direct_buffer_capacity(jbuf).map_err(|e| {
-            NativeError::java(
-                "java/lang/IllegalArgumentException",
-                format!("failed to query direct ByteBuffer capacity: {e}"),
-            )
-        })?;
-        if ptr.is_null() {
-            return Err(NativeError::java(
-                "java/lang/IllegalArgumentException",
-                "ByteBuffer is not direct (null native address)",
-            ));
-        }
-        // SAFETY: JVM guarantees the direct buffer backing memory is valid for
-        // `cap` bytes for the duration of the JNI call.
-        let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, cap) };
-        f(slice)
-    })
+    buf.with_jobject(|obj| mocha_jvm::with_direct_buffer(env, obj, f)?)
 }
 
 /// Borrows a direct `ByteBuffer` as a mutable byte slice for the duration of `f`.
@@ -47,31 +22,7 @@ pub fn with_direct_bytes_mut<R>(
     buf: &JvmObject,
     f: impl FnOnce(&mut [u8]) -> Result<R, NativeError>,
 ) -> Result<R, NativeError> {
-    buf.with_jobject(|obj| {
-        let jbuf = <&JByteBuffer>::from(obj);
-        let ptr = env.get_direct_buffer_address(jbuf).map_err(|e| {
-            NativeError::java(
-                "java/lang/IllegalArgumentException",
-                format!("expected direct ByteBuffer: {e}"),
-            )
-        })?;
-        let cap = env.get_direct_buffer_capacity(jbuf).map_err(|e| {
-            NativeError::java(
-                "java/lang/IllegalArgumentException",
-                format!("failed to query direct ByteBuffer capacity: {e}"),
-            )
-        })?;
-        if ptr.is_null() {
-            return Err(NativeError::java(
-                "java/lang/IllegalArgumentException",
-                "ByteBuffer is not direct (null native address)",
-            ));
-        }
-        // SAFETY: Caller has exclusive access to this output buffer during the
-        // JNI call and `ptr` is valid for `cap` bytes.
-        let slice = unsafe { std::slice::from_raw_parts_mut(ptr, cap) };
-        f(slice)
-    })
+    buf.with_jobject(|obj| mocha_jvm::with_direct_buffer_mut(env, obj, f)?)
 }
 
 /// Reads a native-endian `f64` at element index `idx` from a byte slice.

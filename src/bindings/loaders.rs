@@ -1,7 +1,7 @@
 //! Mod loader interface, annotation, and JNI type bindings
 //! (Fabric / Quilt, NeoForge, Forge).
 
-use mocha_jvm::{JvmObject, JvmType, NativeContext, NativeError, mocha_annotation, mocha_bind};
+use mocha_jvm::{mocha_annotation, mocha_bind};
 
 // ---------------------------------------------------------------------------
 // Fabric / Quilt
@@ -17,25 +17,6 @@ pub trait FabricModMenuApi {}
 pub trait FabricConfigScreenFactory {}
 
 pub const MODMENU_FACTORY_CLASS: &str = "com.terraformersmc.modmenu.api.ConfigScreenFactory";
-
-/// Typed JNI wrapper whose JVM descriptor is `Lcom/terraformersmc/modmenu/api/ConfigScreenFactory;`
-/// so `CremaModMenu.getModConfigScreenFactory()` passes strict JVM bytecode verification.
-pub struct ModMenuFactoryObj(pub JvmObject);
-
-unsafe impl JvmType for ModMenuFactoryObj {
-    type Raw = mocha_jvm::jni::sys::jobject;
-    const DESCRIPTOR: &'static str = "Lcom/terraformersmc/modmenu/api/ConfigScreenFactory;";
-    const JAVA_VALUE_KIND: mocha_jvm::__private::JavaValueKind =
-        mocha_jvm::__private::JavaValueKind::Object;
-
-    unsafe fn from_jvm(ctx: &mut NativeContext, raw: Self::Raw) -> Result<Self, NativeError> {
-        Ok(Self(unsafe { JvmObject::from_jvm(ctx, raw)? }))
-    }
-
-    fn into_jvm(self, ctx: &mut NativeContext) -> Result<Self::Raw, NativeError> {
-        self.0.into_jvm(ctx)
-    }
-}
 
 // ---------------------------------------------------------------------------
 // NeoForge

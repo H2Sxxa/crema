@@ -7,8 +7,8 @@
 
 use std::cell::RefCell;
 
-use mocha_jvm::jni::objects::{JLongArray, JObject, JObjectArray, ReleaseMode};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
+use mocha_jvm::jni::objects::{JObject, JObjectArray};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical};
 
 use crate::bindings::jdk::JavaBiConsumer;
 use crate::bindings::mc::{
@@ -344,7 +344,6 @@ pub fn find_chunk_block_light_sources_object(
                 if raw_data_obj.is_null() {
                     continue;
                 }
-                let j_data = JLongArray::from(raw_data_obj);
 
                 LIGHT_UNPACK_SCRATCH.with(|u_cell| {
                     LIGHT_HITS_SCRATCH.with(|h_cell| -> Result<(), NativeError> {
@@ -353,13 +352,7 @@ pub fn find_chunk_block_light_sources_object(
                         let mut hits = h_cell.borrow_mut();
                         hits.clear();
 
-                        {
-                            let elems = unsafe {
-                                env.get_array_elements_critical(&j_data, ReleaseMode::NoCopyBack)?
-                            };
-                            let words = unsafe {
-                                std::slice::from_raw_parts(elems.as_ptr() as *const u64, elems.len())
-                            };
+                        with_array_critical::<u64, _>(&mut env, &raw_data_obj, |words| {
                             unpack_bit_storage(words, bits as u32, 4096, &mut unpacked);
                             for (idx, &pid) in unpacked.iter().enumerate() {
                                 let p = (pid as usize) & 255;
@@ -367,7 +360,7 @@ pub fn find_chunk_block_light_sources_object(
                                     hits.push((idx as u16, p as u8));
                                 }
                             }
-                        }
+                        })?;
 
                         let mut emitter_states: [Option<JObject<'_>>; 256] =
                             std::array::from_fn(|_| None);
