@@ -19,6 +19,7 @@ use super::perlin::{
     GRAD_XF, GRAD_YF, GRAD_ZF, compute_fudge_y, grad_dot_xz_f32, grad_y_f32, lerp_f32,
     smoothstep_f32, wrap_coord,
 };
+use super::{NoiseScale, Vec3, VolumeGrid};
 
 /// (or standalone `PerlinNoise` / `SmearedPerlinNoise`).
 #[derive(Clone)]
@@ -189,25 +190,13 @@ struct PreparedLayer<'a> {
 }
 
 impl<'a> PreparedLayer<'a> {
-    #[allow(clippy::too_many_arguments)]
-    fn prepare(
-        layer: &'a NoiseLayerSpec,
-        size_x: usize,
-        size_y: usize,
-        size_z: usize,
-        min_x: i32,
-        min_y: i32,
-        min_z: i32,
-        step_x: i32,
-        step_y: i32,
-        step_z: i32,
-        xz_scale: f64,
-        y_scale: f64,
-        amplitude: f32,
-    ) -> Self {
-        let eff_xz = xz_scale * layer.frequency;
-        let eff_y = y_scale * layer.frequency;
-        let eff_amp = amplitude * layer.amplitude;
+    fn prepare(layer: &'a NoiseLayerSpec, grid: VolumeGrid, scale: NoiseScale) -> Self {
+        let (size_x, size_y, size_z) = (grid.size.x, grid.size.y, grid.size.z);
+        let (min_x, min_y, min_z) = (grid.min.x, grid.min.y, grid.min.z);
+        let (step_x, step_y, step_z) = (grid.step.x, grid.step.y, grid.step.z);
+        let eff_xz = scale.xz * layer.frequency;
+        let eff_y = scale.y * layer.frequency;
+        let eff_amp = scale.amplitude * layer.amplitude;
 
         let mut xi = Vec::with_capacity(size_x);
         let mut xf = Vec::with_capacity(size_x);
@@ -388,36 +377,21 @@ unsafe fn eval_prepared_layers_column_avx2(
 ///
 /// Accumulates ALL layers into each L1-hot Y-column in a single pass with
 /// AVX2+FMA and Rayon column parallelism.
-#[allow(clippy::too_many_arguments)]
 pub fn add_noise_stack_to_volume_f32(
     layers: &[NoiseLayerSpec],
     values: &mut [f32],
-    size_x: usize,
-    size_y: usize,
-    size_z: usize,
-    min_x: i32,
-    min_y: i32,
-    min_z: i32,
-    step_x: i32,
-    step_y: i32,
-    step_z: i32,
-    xz_scale: f64,
-    y_scale: f64,
-    amplitude: f32,
+    grid: VolumeGrid,
+    scale: NoiseScale,
 ) {
-    let total = size_x * size_y * size_z;
+    let (size_x, size_y, size_z) = (grid.size.x, grid.size.y, grid.size.z);
+    let total = grid.total();
     if total == 0 || layers.is_empty() || values.len() < total {
         return;
     }
 
     let prepared: Vec<PreparedLayer<'_>> = layers
         .iter()
-        .map(|l| {
-            PreparedLayer::prepare(
-                l, size_x, size_y, size_z, min_x, min_y, min_z, step_x, step_y, step_z, xz_scale,
-                y_scale, amplitude,
-            )
-        })
+        .map(|l| PreparedLayer::prepare(l, grid, scale))
         .collect();
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -458,45 +432,17 @@ pub fn add_noise_stack_to_volume_f32(
 /// Evaluates `PerlinNoise#addToVolume` over a `(sizeZ, sizeX, sizeY)` volume
 /// (`index = (z * sizeX + x) * sizeY + y`), accumulating `sample * amplitude`
 /// into `values`.
-#[allow(clippy::too_many_arguments)]
 pub fn add_perlin_to_volume_f32(
     perms_256: &[u8; 256],
-    offset_x: f64,
-    offset_y: f64,
-    offset_z: f64,
+    offset: Vec3<f64>,
     values: &mut [f32],
-    size_x: usize,
-    size_y: usize,
-    size_z: usize,
-    min_x: i32,
-    min_y: i32,
-    min_z: i32,
-    step_x: i32,
-    step_y: i32,
-    step_z: i32,
-    xz_scale: f64,
-    y_scale: f64,
-    amplitude: f32,
+    grid: VolumeGrid,
+    scale: NoiseScale,
 ) {
     let spec = NoiseLayerSpec::from_perms_256(
-        perms_256, offset_x, offset_y, offset_z, 1.0, 1.0, None,
+        perms_256, offset.x, offset.y, offset.z, 1.0, 1.0, None,
     );
-    add_noise_stack_to_volume_f32(
-        &[spec],
-        values,
-        size_x,
-        size_y,
-        size_z,
-        min_x,
-        min_y,
-        min_z,
-        step_x,
-        step_y,
-        step_z,
-        xz_scale,
-        y_scale,
-        amplitude,
-    );
+    add_noise_stack_to_volume_f32(&[spec], values, grid, scale);
 }
 
 /// Real MC 26.3 Mixin entrypoint for `PerlinNoise#addToVolume(DensityBuffer, DensityVolume, double, double, float)`.
@@ -554,26 +500,15 @@ pub fn add_perlin_to_volume_object(
                     return Ok(false);
                 }
 
+                let grid = VolumeGrid::new(
+                    Vec3::new(size_x, size_y, size_z),
+                    Vec3::new(min_x, min_y, min_z),
+                    Vec3::new(step_x, step_y, step_z),
+                );
+                let offset = Vec3::new(offset_x, offset_y, offset_z);
+                let scale = NoiseScale::new(xz_scale, y_scale, amplitude);
                 with_array_critical_mut::<f32, _>(&mut env, &values_obj, |slice| {
-                    add_perlin_to_volume_f32(
-                        &perms_u8,
-                        offset_x,
-                        offset_y,
-                        offset_z,
-                        slice,
-                        size_x,
-                        size_y,
-                        size_z,
-                        min_x,
-                        min_y,
-                        min_z,
-                        step_x,
-                        step_y,
-                        step_z,
-                        xz_scale,
-                        y_scale,
-                        amplitude,
-                    );
+                    add_perlin_to_volume_f32(&perms_u8, offset, slice, grid, scale);
                 })?;
 
                 stats::record_noise();
@@ -739,23 +674,14 @@ pub fn add_noise_stack_to_volume_object(
                     return Ok(false);
                 }
 
+                let grid = VolumeGrid::new(
+                    Vec3::new(size_x, size_y, size_z),
+                    Vec3::new(min_x, min_y, min_z),
+                    Vec3::new(step_x, step_y, step_z),
+                );
+                let scale = NoiseScale::new(xz_scale, y_scale, amplitude);
                 with_array_critical_mut::<f32, _>(&mut env, &values_obj, |slice| {
-                    add_noise_stack_to_volume_f32(
-                        &layers,
-                        slice,
-                        size_x,
-                        size_y,
-                        size_z,
-                        min_x,
-                        min_y,
-                        min_z,
-                        step_x,
-                        step_y,
-                        step_z,
-                        xz_scale,
-                        y_scale,
-                        amplitude,
-                    );
+                    add_noise_stack_to_volume_f32(&layers, slice, grid, scale);
                 })?;
 
                 stats::record_noise();
@@ -826,23 +752,14 @@ pub fn add_smeared_perlin_to_volume_object(
                     1.0,
                     Some(fudge_y_scale),
                 );
+                let grid = VolumeGrid::new(
+                    Vec3::new(size_x, size_y, size_z),
+                    Vec3::new(min_x, min_y, min_z),
+                    Vec3::new(step_x, step_y, step_z),
+                );
+                let scale = NoiseScale::new(xz_scale, y_scale, amplitude);
                 with_array_critical_mut::<f32, _>(&mut env, &values_obj, |slice| {
-                    add_noise_stack_to_volume_f32(
-                        &[spec],
-                        slice,
-                        size_x,
-                        size_y,
-                        size_z,
-                        min_x,
-                        min_y,
-                        min_z,
-                        step_x,
-                        step_y,
-                        step_z,
-                        xz_scale,
-                        y_scale,
-                        amplitude,
-                    );
+                    add_noise_stack_to_volume_f32(&[spec], slice, grid, scale);
                 })?;
 
                 stats::record_noise();

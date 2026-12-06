@@ -17,6 +17,7 @@ use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_
 
 use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaModule;
+use crate::modules::noise::{Vec3, VolumeGrid};
 use crate::stats;
 
 use compile::{DS_DESC, get_obj_field, get_or_compile_dag};
@@ -94,11 +95,13 @@ pub fn eval_bound_density_dag_object(
                     return Ok(false);
                 }
 
+                let grid = VolumeGrid::new(
+                    Vec3::new(size_x, size_y, size_z),
+                    Vec3::new(min_x, min_y, min_z),
+                    Vec3::new(step_x, step_y, step_z),
+                );
                 with_array_critical_mut::<f32, _>(&mut env, &values_obj, |dst| {
-                    eval_compiled_dag(
-                        &dag, dst, size_x, size_y, size_z, min_x, min_y, min_z, step_x, step_y,
-                        step_z,
-                    );
+                    eval_compiled_dag(&dag, dst, grid);
                 })?;
 
                 stats::record_noise();

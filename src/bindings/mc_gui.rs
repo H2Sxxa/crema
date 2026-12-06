@@ -43,6 +43,22 @@ pub const GUI_FABRIC_121: i32 = 0;
 pub const GUI_MOJMAP_121: i32 = 1;
 pub const GUI_MC26: i32 = 2;
 
+/// Screen-space rectangle for Minecraft GUI widgets.
+#[derive(Clone, Copy, Debug)]
+pub struct UiRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl UiRect {
+    #[inline(always)]
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+}
+
 /// Mapping-agnostic symbol table for Minecraft's client GUI classes.
 #[derive(Clone, Copy)]
 pub struct GuiMapping {
@@ -313,7 +329,6 @@ impl GuiMapping {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn build_and_add_button<'local>(
         &self,
         env: &mut JNIEnv<'local>,
@@ -321,10 +336,7 @@ impl GuiMapping {
         press_proxy: &JObject<'_>,
         text: &JObject<'_>,
         tooltip_key: Option<&str>,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
+        rect: UiRect,
     ) -> Result<JObject<'local>, NativeError> {
         let builder = env
             .call_static_method(
@@ -340,10 +352,10 @@ impl GuiMapping {
                 self.builder_bounds_method,
                 self.builder_bounds_desc,
                 &[
-                    JValue::Int(x),
-                    JValue::Int(y),
-                    JValue::Int(w),
-                    JValue::Int(h),
+                    JValue::Int(rect.x),
+                    JValue::Int(rect.y),
+                    JValue::Int(rect.w),
+                    JValue::Int(rect.h),
                 ],
             )?
             .l()?;

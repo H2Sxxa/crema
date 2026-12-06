@@ -15,7 +15,7 @@ use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native
 
 use crate::bindings::jdk;
 use crate::bindings::mc_gui::{
-    FABRIC_GUI, GUI_FABRIC_121, GUI_MC26, GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI,
+    FABRIC_GUI, GUI_FABRIC_121, GUI_MC26, GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI, UiRect,
 };
 mocha_jvm::if_pack! {
     use mocha_jvm::Object;
@@ -314,28 +314,28 @@ fn env_text<'local>(
     gui.translatable_args(env, "crema.config.env", &[&v, &p, &m])
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ButtonSpec<'a> {
+    text: &'a JObject<'a>,
+    tooltip_key: Option<&'static str>,
+    rect: UiRect,
+    action: ButtonAction,
+    tile_meta: Option<(&'static str, &'static str, i32)>,
+}
+
 fn register_button(
     env: &mut JNIEnv<'_>,
     gui: &GuiMapping,
     screen: &JObject<'_>,
     press_proxy: &JObject<'_>,
-    text: &JObject<'_>,
-    tooltip_key: Option<&str>,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    action: ButtonAction,
-    tile_meta: Option<(&'static str, &'static str, i32)>,
+    spec: ButtonSpec<'_>,
 ) -> Result<(), NativeError> {
     let button =
-        gui.build_and_add_button(env, screen, press_proxy, text, tooltip_key, x, y, w, h)?;
+        gui.build_and_add_button(env, screen, press_proxy, spec.text, spec.tooltip_key, spec.rect)?;
     let hash = jdk::identity_hash_code(env, &button)?;
     if let Ok(mut map) = action_map().lock() {
-        map.insert(hash, action);
+        map.insert(hash, spec.action);
     }
-    if let Some((key, _lang_key, content_y)) = tile_meta {
+    if let Some((key, _lang_key, content_y)) = spec.tile_meta {
         let global = env.new_global_ref(&button)?;
         if let Ok(mut list) = toggle_buttons().lock() {
             list.push(ToggleButtonRef {
@@ -443,14 +443,18 @@ pub fn on_screen_init(
                 gui,
                 screen,
                 &press_proxy,
-                &text,
-                Some(tip_key),
-                btn_x,
-                row_y + (ROW_HEIGHT - TOGGLE_BTN_H) / 2,
-                TOGGLE_BTN_W,
-                TOGGLE_BTN_H,
-                ButtonAction::ToggleModule { key, gui_kind },
-                Some((key, lang_key, content_y)),
+                ButtonSpec {
+                    text: &text,
+                    tooltip_key: Some(tip_key),
+                    rect: UiRect::new(
+                        btn_x,
+                        row_y + (ROW_HEIGHT - TOGGLE_BTN_H) / 2,
+                        TOGGLE_BTN_W,
+                        TOGGLE_BTN_H,
+                    ),
+                    action: ButtonAction::ToggleModule { key, gui_kind },
+                    tile_meta: Some((key, lang_key, content_y)),
+                },
             )?;
         }
 
@@ -463,14 +467,18 @@ pub fn on_screen_init(
                 gui,
                 screen,
                 &press_proxy,
-                &text,
-                Some(tip_key),
-                btn_x,
-                row_y + (ROW_HEIGHT - TOGGLE_BTN_H) / 2,
-                TOGGLE_BTN_W,
-                TOGGLE_BTN_H,
-                ButtonAction::ToggleModule { key, gui_kind },
-                Some((key, lang_key, content_y)),
+                ButtonSpec {
+                    text: &text,
+                    tooltip_key: Some(tip_key),
+                    rect: UiRect::new(
+                        btn_x,
+                        row_y + (ROW_HEIGHT - TOGGLE_BTN_H) / 2,
+                        TOGGLE_BTN_W,
+                        TOGGLE_BTN_H,
+                    ),
+                    action: ButtonAction::ToggleModule { key, gui_kind },
+                    tile_meta: Some((key, lang_key, content_y)),
+                },
             )?;
         }
 
@@ -486,14 +494,13 @@ pub fn on_screen_init(
             gui,
             screen,
             &press_proxy,
-            &reset_text,
-            Some("crema.config.tooltip.reset"),
-            cx - LIST_WIDTH / 2,
-            footer_btn_y,
-            half_w,
-            20,
-            ButtonAction::ResetDefaults { gui_kind },
-            None,
+            ButtonSpec {
+                text: &reset_text,
+                tooltip_key: Some("crema.config.tooltip.reset"),
+                rect: UiRect::new(cx - LIST_WIDTH / 2, footer_btn_y, half_w, 20),
+                action: ButtonAction::ResetDefaults { gui_kind },
+                tile_meta: None,
+            },
         )?;
         let done_text = gui.translatable(&mut env, "crema.config.done")?;
         register_button(
@@ -501,14 +508,13 @@ pub fn on_screen_init(
             gui,
             screen,
             &press_proxy,
-            &done_text,
-            None,
-            cx + 4,
-            footer_btn_y,
-            half_w,
-            20,
-            ButtonAction::Done { gui_kind },
-            None,
+            ButtonSpec {
+                text: &done_text,
+                tooltip_key: None,
+                rect: UiRect::new(cx + 4, footer_btn_y, half_w, 20),
+                action: ButtonAction::Done { gui_kind },
+                tile_meta: None,
+            },
         )?;
 
         Ok::<_, NativeError>(())

@@ -7,6 +7,8 @@ use crate::buffer::with_direct_bytes_mut;
 use crate::config::CremaModule;
 use crate::stats;
 
+use super::Vec3;
+
 
 pub(super) const GRAD_XF: [f32; 16] = [
     1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0,
@@ -169,25 +171,18 @@ impl PerlinPerm {
     }
 }
 
-/// Fills `out` (length `size_x * size_y * size_z`, laid out `[y][z][x]`) with
+/// Fills `out` (length `size.x * size.y * size.z`, laid out `[y][z][x]`) with
 /// multi-octave 3D Perlin noise in parallel across Y slices.
-#[allow(clippy::too_many_arguments)]
 pub fn fill_octave_noise_3d(
     out: &mut [f64],
     seed: i64,
     octaves: usize,
-    origin_x: f64,
-    origin_y: f64,
-    origin_z: f64,
-    scale_x: f64,
-    scale_y: f64,
-    scale_z: f64,
-    size_x: usize,
-    size_y: usize,
-    size_z: usize,
+    origin: Vec3<f64>,
+    scale: Vec3<f64>,
+    size: Vec3<usize>,
 ) {
-    let slice_len = size_x * size_z;
-    assert!(out.len() >= slice_len * size_y);
+    let slice_len = size.x * size.z;
+    assert!(out.len() >= slice_len * size.y);
 
     let perms: Vec<PerlinPerm> = (0..octaves)
         .map(|o| PerlinPerm::from_seed(seed.wrapping_add((o as i64).wrapping_mul(0x517C_C1B7))))
@@ -195,16 +190,16 @@ pub fn fill_octave_noise_3d(
 
     // Parallelize across Y slices so each worker thread writes a disjoint
     // contiguous memory slice with zero contention.
-    out[..slice_len * size_y]
+    out[..slice_len * size.y]
         .par_chunks_mut(slice_len)
         .enumerate()
         .for_each(|(iy, plane)| {
-            let wy = origin_y + (iy as f64) * scale_y;
-            for iz in 0..size_z {
-                let wz = origin_z + (iz as f64) * scale_z;
-                let row = &mut plane[iz * size_x..(iz + 1) * size_x];
+            let wy = origin.y + (iy as f64) * scale.y;
+            for iz in 0..size.z {
+                let wz = origin.z + (iz as f64) * scale.z;
+                let row = &mut plane[iz * size.x..(iz + 1) * size.x];
                 for (ix, cell) in row.iter_mut().enumerate() {
-                    let wx = origin_x + (ix as f64) * scale_x;
+                    let wx = origin.x + (ix as f64) * scale.x;
                     let mut sum = 0.0;
                     let mut amp = 1.0;
                     let mut freq = 1.0;
@@ -273,37 +268,14 @@ pub fn fill_chunk_noise(
         // Check 8-byte alignment for zero-copy f64 slice cast; DirectByteBuffer
         // allocations from ByteBuffer.allocateDirect are always page/8-byte aligned.
         let (prefix, floats, _suffix) = unsafe { bytes[..required_bytes].align_to_mut::<f64>() };
+        let origin = Vec3::new(origin_x, origin_y, origin_z);
+        let scale = Vec3::new(scale_x, scale_y, scale_z);
+        let size = Vec3::new(size_x as usize, size_y as usize, size_z as usize);
         if prefix.is_empty() && floats.len() == total {
-            fill_octave_noise_3d(
-                floats,
-                seed,
-                octaves as usize,
-                origin_x,
-                origin_y,
-                origin_z,
-                scale_x,
-                scale_y,
-                scale_z,
-                size_x as usize,
-                size_y as usize,
-                size_z as usize,
-            );
+            fill_octave_noise_3d(floats, seed, octaves as usize, origin, scale, size);
         } else {
             let mut tmp = vec![0.0f64; total];
-            fill_octave_noise_3d(
-                &mut tmp,
-                seed,
-                octaves as usize,
-                origin_x,
-                origin_y,
-                origin_z,
-                scale_x,
-                scale_y,
-                scale_z,
-                size_x as usize,
-                size_y as usize,
-                size_z as usize,
-            );
+            fill_octave_noise_3d(&mut tmp, seed, octaves as usize, origin, scale, size);
             for (i, val) in tmp.iter().enumerate() {
                 bytes[i * 8..(i + 1) * 8].copy_from_slice(&val.to_ne_bytes());
             }

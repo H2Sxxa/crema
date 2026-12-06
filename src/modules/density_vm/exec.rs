@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use rayon::prelude::*;
 
 use crate::modules::noise::{
-    add_noise_stack_to_volume_f32, eval_noise_layers_point, trilinear_interpolate_volume_f32,
+    NoiseScale, Vec3, VolumeGrid, add_noise_stack_to_volume_f32, eval_noise_layers_point,
+    trilinear_interpolate_volume_f32,
 };
 
 use super::ir::{BinaryOp, CompiledDag, DagOp, UnaryOp};
@@ -155,21 +156,11 @@ fn eval_interval_index(thresholds: &[f32], v: f32) -> usize {
 }
 
 /// Evaluates an entire [`CompiledDag`] into `dst` (layout `(iz * size_x + ix) * size_y + iy`).
-#[allow(clippy::too_many_arguments)]
-pub fn eval_compiled_dag(
-    dag: &CompiledDag,
-    dst: &mut [f32],
-    size_x: usize,
-    size_y: usize,
-    size_z: usize,
-    min_x: i32,
-    min_y: i32,
-    min_z: i32,
-    step_x: i32,
-    step_y: i32,
-    step_z: i32,
-) {
-    let total = size_x * size_y * size_z;
+pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
+    let (size_x, size_y, size_z) = (grid.size.x, grid.size.y, grid.size.z);
+    let (min_x, min_y, min_z) = (grid.min.x, grid.min.y, grid.min.z);
+    let (step_x, step_y, step_z) = (grid.step.x, grid.step.y, grid.step.z);
+    let total = grid.total();
     if total == 0 || dst.len() < total {
         return;
     }
@@ -203,41 +194,27 @@ pub fn eval_compiled_dag(
                     let c_sz = ((max_cz - min_cz + 1)
                         + if max_z.rem_euclid(*cell_xz) != 0 { 1 } else { 0 })
                         as usize;
-                    let c_min_x = min_cx * *cell_xz;
-                    let c_min_y = min_cy * *cell_y;
-                    let c_min_z = min_cz * *cell_xz;
-
-                    let mut coarse = vec![0.0f32; c_sx * c_sy * c_sz];
-                    eval_compiled_dag(
-                        sub_dag, &mut coarse, c_sx, c_sy, c_sz, c_min_x, c_min_y, c_min_z,
-                        *cell_xz, *cell_y, *cell_xz,
+                    let coarse_grid = VolumeGrid::new(
+                        Vec3::new(c_sx, c_sy, c_sz),
+                        Vec3::new(min_cx * *cell_xz, min_cy * *cell_y, min_cz * *cell_xz),
+                        Vec3::new(*cell_xz, *cell_y, *cell_xz),
                     );
+
+                    let mut coarse = vec![0.0f32; coarse_grid.total()];
+                    eval_compiled_dag(sub_dag, &mut coarse, coarse_grid);
                     let mut expanded = vec![0.0f32; total];
                     trilinear_interpolate_volume_f32(
                         &coarse,
-                        c_sx,
-                        c_sy,
-                        c_sz,
-                        c_min_x,
-                        c_min_y,
-                        c_min_z,
+                        coarse_grid,
                         &mut expanded,
-                        size_x,
-                        size_y,
-                        size_z,
-                        min_x,
-                        min_y,
-                        min_z,
+                        grid,
                         *cell_xz as usize,
                         *cell_y as usize,
                     );
                     precomputed[idx] = Some(expanded);
                 } else {
                     let mut vol_buf = vec![0.0f32; total];
-                    eval_compiled_dag(
-                        sub_dag, &mut vol_buf, size_x, size_y, size_z, min_x, min_y, min_z, step_x,
-                        step_y, step_z,
-                    );
+                    eval_compiled_dag(sub_dag, &mut vol_buf, grid);
                     precomputed[idx] = Some(vol_buf);
                 }
             }
@@ -247,17 +224,21 @@ pub fn eval_compiled_dag(
                 fixed_y,
                 fixed_z,
             } => {
-                let s_sx = if fixed_x.is_some() { 1 } else { size_x };
-                let s_sy = if fixed_y.is_some() { 1 } else { size_y };
-                let s_sz = if fixed_z.is_some() { 1 } else { size_z };
-                let s_min_x = fixed_x.unwrap_or(min_x);
-                let s_min_y = fixed_y.unwrap_or(min_y);
-                let s_min_z = fixed_z.unwrap_or(min_z);
-                let mut slice_buf = vec![0.0f32; s_sx * s_sy * s_sz];
-                eval_compiled_dag(
-                    sub_dag, &mut slice_buf, s_sx, s_sy, s_sz, s_min_x, s_min_y, s_min_z, step_x,
-                    step_y, step_z,
+                let slice_grid = VolumeGrid::new(
+                    Vec3::new(
+                        if fixed_x.is_some() { 1 } else { size_x },
+                        if fixed_y.is_some() { 1 } else { size_y },
+                        if fixed_z.is_some() { 1 } else { size_z },
+                    ),
+                    Vec3::new(
+                        fixed_x.unwrap_or(min_x),
+                        fixed_y.unwrap_or(min_y),
+                        fixed_z.unwrap_or(min_z),
+                    ),
+                    grid.step,
                 );
+                let mut slice_buf = vec![0.0f32; slice_grid.total()];
+                eval_compiled_dag(sub_dag, &mut slice_buf, slice_grid);
                 precomputed[idx] = Some(slice_buf);
             }
             // Pure 3D Noise (non-2D) with large volume: evaluate with our AVX2+FMA batch kernel!
@@ -270,18 +251,8 @@ pub fn eval_compiled_dag(
                 add_noise_stack_to_volume_f32(
                     layers,
                     &mut noise_buf,
-                    size_x,
-                    size_y,
-                    size_z,
-                    min_x,
-                    min_y,
-                    min_z,
-                    step_x,
-                    step_y,
-                    step_z,
-                    *xz_scale,
-                    *y_scale,
-                    1.0,
+                    grid,
+                    NoiseScale::new(*xz_scale, *y_scale, 1.0),
                 );
                 precomputed[idx] = Some(noise_buf);
             }
