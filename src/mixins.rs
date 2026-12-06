@@ -829,3 +829,96 @@ pub mod mc26_hud_overlay_mixin {
         }
     }
 }
+
+#[mocha_class(crate::package::MIXIN_MC26_BLOCK_LIGHT_PROPAGATE)]
+#[annotate(crate::bindings::mixin::Mixin {
+    targets: &["net.minecraft.world.level.lighting.BlockLightEngine"]
+})]
+pub mod mc26_block_light_propagate_mixin {
+    pub fn new() {}
+
+    #[annotate(crate::bindings::mixin::Inject {
+        method: &["propagateLightSources(Lnet/minecraft/world/level/ChunkPos;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_propagate_block_light_sources(
+        &self,
+        chunk_pos: mocha_jvm::Object,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::lighting_enabled() {
+                if crate::modules::lighting::propagate_block_light_sources_object(self, chunk_pos) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_class(crate::package::MIXIN_MC26_REDSTONE_WIRE)]
+#[annotate(crate::bindings::mixin::Mixin {
+    targets: &["net.minecraft.world.level.redstone.DefaultRedstoneWireEvaluator"]
+})]
+pub mod mc26_redstone_wire_mixin {
+    pub fn new() {}
+
+    #[annotate(crate::bindings::mixin::Inject {
+        method: &["updatePowerStrength(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/redstone/Orientation;Z)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_update_power_strength(
+        &self,
+        level: mocha_jvm::Object,
+        pos: mocha_jvm::Object,
+        state: mocha_jvm::Object,
+        _orientation: mocha_jvm::Object,
+        _added: bool,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::redstone_enabled() {
+                if crate::modules::redstone::update_wire_power_object(self, level, pos, state) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
+#[mocha_class(crate::package::MIXIN_MC26_SECTION_COMPILER)]
+#[annotate(crate::bindings::mixin::Mixin {
+    targets: &["net.minecraft.client.renderer.chunk.SectionCompiler"]
+})]
+pub mod mc26_section_compiler_mixin {
+    pub fn new() {}
+
+    #[annotate(crate::bindings::mixin::Inject {
+        method: &["compile(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_compile_section(
+        &self,
+        _section_pos: mocha_jvm::Object,
+        region: mocha_jvm::Object,
+        _sorting: mocha_jvm::Object,
+        _pack: mocha_jvm::Object,
+        cir: crate::bindings::mixin::CallbackInfoReturnable,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::meshing_enabled() {
+                let result: mocha_jvm::Object =
+                    crate::modules::meshing::try_fast_compile_section_object(region);
+                if result != null {
+                    crate::bindings::mixin::CallbackInfoReturnable::set_return_value(cir, result);
+                }
+            }
+        }
+    }
+}

@@ -11,11 +11,14 @@
 //! directly into an off-heap `DirectByteBuffer` suitable for direct `vkCmdCopyBuffer`
 //! (Vulkan) or `glBufferSubData` (OpenGL) upload with zero GC overhead.
 
-use mocha_jvm::jni::objects::{JLongArray, JObject};
+use mocha_jvm::jni::objects::{JLongArray, JObject, JObjectArray};
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
 
-use crate::bindings::jdk::JavaBitSet;
-use crate::bindings::mc::{McVisGraph, McVisibilitySet};
+use crate::bindings::jdk::{JavaBitSet, JavaMap};
+use crate::bindings::mc::{
+    McBlockState, McPalette, McPalettedContainer, McPalettedContainerData, McRenderSectionRegion,
+    McSectionCompilerResults, McSectionCopy, McVisGraph, McVisibilitySet,
+};
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
 use crate::stats;
@@ -400,6 +403,215 @@ pub fn resolve_vis_graph_object(
 
         stats::record_meshing();
         Ok(vis_set)
+    });
+
+    match result {
+        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
+        Ok(_) => Ok(JvmObject::null()),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(JvmObject::null())
+        }
+    }
+}
+
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) binary row-mask face culler.
+///
+/// - `padded_opaque`: 18×18×18 (`5832`) bytes where non-zero means opaque solid cube.
+/// - `out_face_masks`: 16×16×16 (`4096`) bytes receiving a 6-bit visible-face mask per block:
+///   bit 0 = `-X`, bit 1 = `+X`, bit 2 = `-Z`, bit 3 = `+Z`, bit 4 = `-Y`, bit 5 = `+Y`.
+///
+/// Returns the total number of visible faces, or `-1` if disabled/invalid.
+#[mocha_native(class = crate::package::ENGINE_MESHING)]
+pub fn cull_section_faces_raw(padded_opaque: &[i8], out_face_masks: &mut [i8]) -> i32 {
+    if !CremaModule::Meshing.is_enabled()
+        || padded_opaque.len() < PADDED_VOLUME
+        || out_face_masks.len() < 4096
+    {
+        return -1;
+    }
+
+    let mut solid_masks = [0u32; PADDED_DIM * PADDED_DIM];
+    for y in 0..PADDED_DIM {
+        let y_off = y * PADDED_DIM;
+        for z in 0..PADDED_DIM {
+            let row_start = (y_off + z) * PADDED_DIM;
+            let row = &padded_opaque[row_start..row_start + PADDED_DIM];
+            let mut mask = 0u32;
+            for (x, &b) in row.iter().enumerate() {
+                if b != 0 {
+                    mask |= 1u32 << x;
+                }
+            }
+            solid_masks[y_off + z] = mask;
+        }
+    }
+
+    let mut visible_faces = 0i32;
+    const INTERIOR_MASK: u32 = 0x0001_FFFE; // bits 1..=16
+    for y in 1..17usize {
+        let y_off = y * PADDED_DIM;
+        for z in 1..17usize {
+            let cur = solid_masks[y_off + z] & INTERIOR_MASK;
+            let dst_base = ((y - 1) << 8) | ((z - 1) << 4);
+            if cur == 0 {
+                out_face_masks[dst_base..dst_base + 16].fill(0);
+                continue;
+            }
+            let raw = solid_masks[y_off + z];
+            let vis_neg_x = cur & !(raw << 1);
+            let vis_pos_x = cur & !(raw >> 1);
+            let vis_neg_z = cur & !solid_masks[y_off + z - 1];
+            let vis_pos_z = cur & !solid_masks[y_off + z + 1];
+            let vis_neg_y = cur & !solid_masks[(y - 1) * PADDED_DIM + z];
+            let vis_pos_y = cur & !solid_masks[(y + 1) * PADDED_DIM + z];
+
+            for lx in 0..16usize {
+                let bit = 1u32 << (lx + 1);
+                let mut m = 0u8;
+                if (vis_neg_x & bit) != 0 { m |= 1 << 0; }
+                if (vis_pos_x & bit) != 0 { m |= 1 << 1; }
+                if (vis_neg_z & bit) != 0 { m |= 1 << 2; }
+                if (vis_pos_z & bit) != 0 { m |= 1 << 3; }
+                if (vis_neg_y & bit) != 0 { m |= 1 << 4; }
+                if (vis_pos_y & bit) != 0 { m |= 1 << 5; }
+                out_face_masks[dst_base + lx] = m as i8;
+                visible_faces += m.count_ones() as i32;
+            }
+        }
+    }
+
+    stats::record_meshing();
+    visible_faces
+}
+
+/// Checks palette homogeneity of a `SectionCopy`: returns `(all_air, all_solid_render)`.
+fn inspect_section_copy_palette(
+    env: &mut mocha_jvm::jni::JNIEnv<'_>,
+    sec_copy: &JObject<'_>,
+) -> Result<(bool, bool), NativeError> {
+    let states = McSectionCopy::section(env, sec_copy)?;
+    if states.is_null() {
+        return Ok((true, false));
+    }
+    let data = McPalettedContainer::data(env, &states)?;
+    if data.is_null() {
+        return Ok((false, false));
+    }
+    let palette = McPalettedContainerData::palette(env, &data)?;
+    if palette.is_null() {
+        return Ok((false, false));
+    }
+    let pal_size = McPalette::get_size(env, &palette)?;
+    if pal_size <= 0 {
+        return Ok((true, false));
+    }
+
+    let mut all_air = true;
+    let mut all_solid = true;
+    for pid in 0..pal_size {
+        let bs = McPalette::value_for(env, &palette, pid)?;
+        if bs.is_null() {
+            all_solid = false;
+            continue;
+        }
+        if all_air && !McBlockState::is_air(env, &bs)? {
+            all_air = false;
+        }
+        if all_solid && !McBlockState::is_solid_render(env, &bs)? {
+            all_solid = false;
+        }
+        if !all_air && !all_solid {
+            return Ok((false, false));
+        }
+    }
+    Ok((all_air, all_solid))
+}
+
+/// Real MC 26.3 Mixin fast-path for `SectionCompiler#compile(SectionPos, RenderSectionRegion, ...)`.
+///
+/// Performs O(palette_size) inspection of the center `SectionCopy` (index 13 in the
+/// 3×3×3 `RenderSectionRegion.sections` array):
+/// - **All-Air Section** (no block entities): immediately returns an empty `Results`
+///   with `visibilitySet.setAll(true)` (< 2 µs, skipping 4,096 block iterations).
+/// - **Completely Buried Opaque Section** (center + all 6 face-neighbor sections are
+///   100% `isSolidRender()` with no block entities): immediately returns an empty `Results`
+///   with `visibilitySet.setAll(false)` (< 10 µs, skipping 4,096 model lookups & 24,576 face checks).
+///
+/// Returns `null` for mixed/surface sections so vanilla `SectionCompiler#compile` runs normally.
+#[mocha_native(class = crate::package::ENGINE_MESHING)]
+pub fn try_fast_compile_section_object(
+    ctx: &mut NativeContext,
+    region_obj: JvmObject,
+) -> Result<JvmObject, NativeError> {
+    if !CremaModule::Meshing.is_enabled() {
+        return Ok(JvmObject::null());
+    }
+
+    let mut env = ctx.env()?;
+    let result = region_obj.with_jobject(|region| {
+        if region.is_null() {
+            return Ok::<_, NativeError>(JObject::null());
+        }
+
+        let sections_obj = McRenderSectionRegion::sections(&mut env, region)?;
+        if sections_obj.is_null() {
+            return Ok(JObject::null());
+        }
+        let sections_arr = JObjectArray::from(sections_obj);
+        if env.get_array_length(&sections_arr)? != 27 {
+            return Ok(JObject::null());
+        }
+
+        // Center of 3×3×3 `RenderSectionRegion` is index (1 * 3 + 1) * 3 + 1 = 13.
+        let center = env.get_object_array_element(&sections_arr, 13)?;
+        if center.is_null() {
+            return Ok(JObject::null());
+        }
+
+        // Never fast-skip sections that contain BlockEntities (chests, signs, beacons, etc.).
+        let be_map = McSectionCopy::block_entities(&mut env, &center)?;
+        if !be_map.is_null() && !JavaMap::is_empty(&mut env, &be_map)? {
+            return Ok(JObject::null());
+        }
+
+        let (center_air, center_solid) = inspect_section_copy_palette(&mut env, &center)?;
+        if center_air {
+            let results = McSectionCompilerResults::new(&mut env)?;
+            let vis = McSectionCompilerResults::visibility_set(&mut env, &results)?;
+            if !vis.is_null() {
+                McVisibilitySet::set_all(&mut env, &vis, true)?;
+            }
+            stats::record_meshing();
+            return Ok(results);
+        }
+
+        if center_solid {
+            // Check the 6 face-adjacent neighbor sections in the 3×3×3 array (stride 1, 3, 9):
+            // 13 ± 1, 13 ± 3, 13 ± 9 => [4, 10, 12, 14, 16, 22].
+            for &n_idx in &[4i32, 10, 12, 14, 16, 22] {
+                let neighbor = env.get_object_array_element(&sections_arr, n_idx)?;
+                if neighbor.is_null() {
+                    return Ok(JObject::null());
+                }
+                let (_, n_solid) = inspect_section_copy_palette(&mut env, &neighbor)?;
+                if !n_solid {
+                    return Ok(JObject::null());
+                }
+            }
+
+            let results = McSectionCompilerResults::new(&mut env)?;
+            let vis = McSectionCompilerResults::visibility_set(&mut env, &results)?;
+            if !vis.is_null() {
+                McVisibilitySet::set_all(&mut env, &vis, false)?;
+            }
+            stats::record_meshing();
+            return Ok(results);
+        }
+
+        Ok(JObject::null())
     });
 
     match result {

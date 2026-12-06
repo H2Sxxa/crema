@@ -144,8 +144,14 @@ fn module_for_mixin_class(mixin_class: &str) -> Option<CremaModule> {
         Some(CremaModule::Compression)
     } else if lower.contains("bitstorage") || lower.contains("palette") || lower.contains("heightmap") {
         Some(CremaModule::BitStorage)
-    } else if lower.contains("mesh") || lower.contains("vulkan") || lower.contains("visgraph") {
+    } else if lower.contains("mesh")
+        || lower.contains("vulkan")
+        || lower.contains("visgraph")
+        || lower.contains("sectioncompiler")
+    {
         Some(CremaModule::Meshing)
+    } else if lower.contains("redstone") {
+        Some(CremaModule::Redstone)
     } else {
         // `HudOverlayMixin` is intentionally not gated at classload time: it defaults to OFF
         // at startup and checks `CremaConfig::hud_overlay_enabled()` in zero-JNI bytecode so

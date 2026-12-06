@@ -18,6 +18,7 @@ pub struct CremaStats {
     pub collision_calls: i64,
     pub compression_calls: i64,
     pub meshing_calls: i64,
+    pub redstone_calls: i64,
 }
 
 static BITSTORAGE_CALLS: AtomicI64 = AtomicI64::new(0);
@@ -27,6 +28,7 @@ static LIGHTING_CALLS: AtomicI64 = AtomicI64::new(0);
 static COLLISION_CALLS: AtomicI64 = AtomicI64::new(0);
 static COMPRESSION_CALLS: AtomicI64 = AtomicI64::new(0);
 static MESHING_CALLS: AtomicI64 = AtomicI64::new(0);
+static REDSTONE_CALLS: AtomicI64 = AtomicI64::new(0);
 
 #[inline]
 pub fn record_bitstorage(entries: usize) {
@@ -64,6 +66,12 @@ pub fn record_compression() {
 pub fn record_meshing() {
     let calls = MESHING_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
     CremaStats::set_meshing_calls(calls);
+}
+
+#[inline]
+pub fn record_redstone() {
+    let calls = REDSTONE_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+    CremaStats::set_redstone_calls(calls);
 }
 
 pub fn total_native_calls() -> i64 {

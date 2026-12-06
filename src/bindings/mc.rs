@@ -206,6 +206,15 @@ pub trait McHeightmap {
     fn is_opaque(&self) -> Object;
 }
 
+#[mocha_bind("net/minecraft/world/level/block/Block")]
+pub trait McBlock {}
+
+#[mocha_bind("net/minecraft/world/level/block/state/properties/Property")]
+pub trait McProperty {}
+
+#[mocha_bind(interface = "java/lang/Comparable")]
+pub trait JavaComparable {}
+
 #[mocha_bind("net/minecraft/world/level/block/state/BlockState")]
 pub trait McBlockState {
     #[rename("getLightEmission")]
@@ -219,6 +228,21 @@ pub trait McBlockState {
 
     #[rename("useShapeForLightOcclusion")]
     fn use_shape_for_light_occlusion(&self) -> bool;
+
+    #[rename("isAir")]
+    fn is_air(&self) -> bool;
+
+    #[rename("isSolidRender")]
+    fn is_solid_render(&self) -> bool;
+
+    #[rename("getBlock")]
+    fn get_block(&self) -> McBlock;
+
+    #[rename("getValue")]
+    fn get_value(&self, prop: McProperty) -> JavaComparable;
+
+    #[rename("setValue")]
+    fn set_value(&self, prop: McProperty, value: JavaComparable) -> Object;
 }
 
 #[mocha_bind("net/minecraft/world/level/lighting/ChunkSkyLightSources")]
@@ -352,4 +376,166 @@ pub trait McInterpolatedSampler {
     fn cell_size_xz(&self) -> i32;
     #[field("cellSizeY")]
     fn cell_size_y(&self) -> i32;
+}
+
+// ---------------------------------------------------------------------------
+// MC 26.3 LightEngine / DataLayer / SectionPos / BlockPos (Lighting BFS)
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("net/minecraft/world/level/chunk/DataLayer")]
+pub trait McDataLayer {
+    #[rename("getData")]
+    fn get_data(&self) -> Array<i8>;
+}
+
+#[mocha_bind("net/minecraft/world/level/lighting/LayerLightSectionStorage")]
+pub trait McLayerLightSectionStorage {
+    #[rename("storingLightForSection")]
+    fn storing_light_for_section(&self, section_pos: i64) -> bool;
+
+    #[rename("getDataLayerToWrite")]
+    fn get_data_layer_to_write(&self, section_pos: i64) -> McDataLayer;
+}
+
+#[mocha_bind("net/minecraft/world/level/lighting/LightEngine$QueueEntry")]
+pub trait McLightQueueEntry {
+    #[rename("increaseLightFromEmission")]
+    fn increase_light_from_emission(level: i32, from_empty_shape: bool) -> i64;
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/chunk/LightChunk")]
+pub trait McLightChunk {}
+
+#[mocha_bind("net/minecraft/world/level/lighting/LightEngine")]
+pub trait McLightEngine {
+    #[field("storage", descriptor = "Lnet/minecraft/world/level/lighting/LayerLightSectionStorage;")]
+    fn storage(&self) -> McLayerLightSectionStorage;
+
+    #[rename("getChunk")]
+    fn get_chunk(&self, cx: i32, cz: i32) -> McLightChunk;
+
+    #[rename("enqueueIncrease")]
+    fn enqueue_increase(&self, block_pos: i64, entry: i64);
+}
+
+#[mocha_bind("net/minecraft/core/SectionPos")]
+pub trait McSectionPos {
+    fn x(&self) -> i32;
+    fn y(&self) -> i32;
+    fn z(&self) -> i32;
+
+    #[rename("asLong")]
+    fn as_long(x: i32, y: i32, z: i32) -> i64;
+}
+
+#[mocha_bind("net/minecraft/core/BlockPos")]
+pub trait McBlockPos {
+    #[ctor]
+    fn new(x: i32, y: i32, z: i32) -> Object;
+
+    #[rename("getX")]
+    fn get_x(&self) -> i32;
+
+    #[rename("getY")]
+    fn get_y(&self) -> i32;
+
+    #[rename("getZ")]
+    fn get_z(&self) -> i32;
+
+    #[rename("asLong")]
+    fn as_long(x: i32, y: i32, z: i32) -> i64;
+}
+
+// ---------------------------------------------------------------------------
+// MC 26.3 RedstoneWireEvaluator / Level (Redstone Topological Solver)
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("net/minecraft/world/level/block/RedstoneWireBlock")]
+pub trait McRedstoneWireBlock {
+    #[field("POWER", descriptor = "Lnet/minecraft/world/level/block/state/properties/IntegerProperty;")]
+    fn power_prop() -> Object;
+}
+
+#[mocha_bind("net/minecraft/world/level/redstone/RedstoneWireEvaluator")]
+pub trait McRedstoneWireEvaluator {
+    #[field("wireBlock", descriptor = "Lnet/minecraft/world/level/block/RedstoneWireBlock;")]
+    fn wire_block(&self) -> Object;
+
+    #[rename("getBlockSignal")]
+    fn get_block_signal(&self, level: McLevel, pos: McBlockPos) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/Level")]
+pub trait McLevel {
+    #[rename("getBlockState")]
+    fn get_block_state(&self, pos: McBlockPos) -> McBlockState;
+
+    #[rename("setBlock")]
+    fn set_block(&self, pos: McBlockPos, state: McBlockState, flags: i32) -> bool;
+
+    #[rename("updateNeighborsAt")]
+    fn update_neighbors_at(&self, pos: McBlockPos, block: McBlock);
+}
+
+// ---------------------------------------------------------------------------
+// MC 26.3 PathFinder / BinaryHeap / Node
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("net/minecraft/world/level/pathfinder/Node")]
+pub trait McPathNode {
+    #[field("x")]
+    fn x(&self) -> i32;
+    #[field("y")]
+    fn y(&self) -> i32;
+    #[field("z")]
+    fn z(&self) -> i32;
+    #[field("heapIdx")]
+    fn heap_idx(&self) -> i32;
+    #[field("f")]
+    fn f(&self) -> f32;
+}
+
+#[mocha_bind("net/minecraft/world/level/pathfinder/BinaryHeap")]
+pub trait McBinaryHeap {
+    #[field("heap", descriptor = "[Lnet/minecraft/world/level/pathfinder/Node;")]
+    fn heap(&self) -> Array<Object>;
+    #[field("size")]
+    fn size(&self) -> i32;
+}
+
+// ---------------------------------------------------------------------------
+// MC 26.3 SectionCompiler / RenderSectionRegion / SectionCopy (Meshing)
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("net/minecraft/client/renderer/chunk/SectionCopy")]
+pub trait McSectionCopy {
+    #[field("section")]
+    fn section(&self) -> McPalettedContainer;
+
+    #[field("blockEntities", descriptor = "Ljava/util/Map;")]
+    fn block_entities(&self) -> Object;
+}
+
+#[mocha_bind("net/minecraft/client/renderer/chunk/RenderSectionRegion")]
+pub trait McRenderSectionRegion {
+    #[field("sections", descriptor = "[Lnet/minecraft/client/renderer/chunk/SectionCopy;")]
+    fn sections(&self) -> Array<Object>;
+
+    #[field("minSectionX")]
+    fn min_section_x(&self) -> i32;
+
+    #[field("minSectionY")]
+    fn min_section_y(&self) -> i32;
+
+    #[field("minSectionZ")]
+    fn min_section_z(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/client/renderer/chunk/SectionCompiler$Results")]
+pub trait McSectionCompilerResults {
+    #[ctor]
+    fn new() -> Object;
+
+    #[field("visibilitySet")]
+    fn visibility_set(&self) -> McVisibilitySet;
 }

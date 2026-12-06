@@ -80,6 +80,15 @@ pub trait JavaUtilList {
 pub trait JavaInteger {
     #[rename("valueOf")]
     fn value_of(val: i32) -> JavaInteger;
+
+    #[rename("intValue")]
+    fn int_value(&self) -> i32;
+}
+
+#[mocha_bind(interface = "java/util/Map")]
+pub trait JavaMap {
+    #[rename("isEmpty")]
+    fn is_empty(&self) -> bool;
 }
 
 #[mocha_bind("java/lang/Boolean")]

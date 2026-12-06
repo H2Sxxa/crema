@@ -333,6 +333,104 @@ pub fn filter_aabb_batch_raw(
     hits as i32
 }
 
+/// Pure-Rust $O(N)$ spatial-hash batch entity push solver matching vanilla `Entity#push`.
+///
+/// - `positions`: `count * 3` contiguous `f64` (`x, y, z`)
+/// - `radii`: `count` half-widths (entities intersect horizontally if `|dx| < ri + rj` and `|dz| < ri + rj` and `|dy| < 2.0`)
+/// - `out_deltas`: `count * 2` contiguous `f64` (`push_x, push_z`), overwritten with accumulated impulses.
+///
+/// Returns the number of interacting entity pairs resolved.
+pub fn resolve_entity_pushes_spatial(
+    positions: &[f64],
+    radii: &[f64],
+    out_deltas: &mut [f64],
+) -> usize {
+    let n = radii.len().min(positions.len() / 3).min(out_deltas.len() / 2);
+    if n == 0 {
+        return 0;
+    }
+    out_deltas[..n * 2].fill(0.0);
+    if n == 1 {
+        return 0;
+    }
+
+    // Spatial hash with 2-block cells (covers standard mob collision radii <= 1.0).
+    let mut cells: std::collections::HashMap<(i32, i32), Vec<usize>> =
+        std::collections::HashMap::with_capacity(n);
+    for i in 0..n {
+        let cx = (positions[i * 3] * 0.5).floor() as i32;
+        let cz = (positions[i * 3 + 2] * 0.5).floor() as i32;
+        cells.entry((cx, cz)).or_default().push(i);
+    }
+
+    let mut pairs = 0usize;
+    for i in 0..n {
+        let xi = positions[i * 3];
+        let yi = positions[i * 3 + 1];
+        let zi = positions[i * 3 + 2];
+        let ri = radii[i];
+        let cx = (xi * 0.5).floor() as i32;
+        let cz = (zi * 0.5).floor() as i32;
+
+        for ox in -1..=1 {
+            for oz in -1..=1 {
+                let Some(bucket) = cells.get(&(cx + ox, cz + oz)) else {
+                    continue;
+                };
+                for &j in bucket {
+                    if j <= i {
+                        continue;
+                    }
+                    let dy = (positions[j * 3 + 1] - yi).abs();
+                    if dy >= 2.0 {
+                        continue;
+                    }
+                    let dx = positions[j * 3] - xi;
+                    let dz = positions[j * 3 + 2] - zi;
+                    let max_r = ri + radii[j];
+                    if dx.abs() >= max_r || dz.abs() >= max_r {
+                        continue;
+                    }
+                    let max_axis = dx.abs().max(dz.abs());
+                    if max_axis < 0.01 {
+                        continue;
+                    }
+                    let inv = 1.0 / max_axis.sqrt();
+                    let mut px = dx * inv;
+                    let mut pz = dz * inv;
+                    let scale = (1.0 / max_axis).min(1.0);
+                    px = px * scale * 0.05;
+                    pz = pz * scale * 0.05;
+
+                    out_deltas[i * 2] -= px;
+                    out_deltas[i * 2 + 1] -= pz;
+                    out_deltas[j * 2] += px;
+                    out_deltas[j * 2 + 1] += pz;
+                    pairs += 1;
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) $O(N)$ spatial-hash entity push solver.
+///
+/// Returns the number of interacting entity pairs resolved, or `-1` if disabled.
+#[mocha_native(class = crate::package::ENGINE_COLLISION)]
+pub fn resolve_entity_pushes_raw(
+    positions: &[f64],
+    radii: &[f64],
+    out_deltas: &mut [f64],
+) -> i32 {
+    if !CremaModule::Collision.is_enabled() {
+        return -1;
+    }
+    let pairs = resolve_entity_pushes_spatial(positions, radii, out_deltas);
+    stats::record_collision();
+    pairs as i32
+}
+
 /// Real MC 26.3 Mixin entrypoint for `EntitySection#getEntities(AABB, AbortableIterationConsumer)`.
 ///
 /// Uses declarative `#[mocha_bind]` cached JNI bindings (`McEntitySection`,
