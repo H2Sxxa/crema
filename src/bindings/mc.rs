@@ -296,7 +296,7 @@ pub trait McScopedDensityBuffer {
     fn close(&self);
 }
 
-#[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/SamplerContext")]
+#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/SamplerContext")]
 pub trait McSamplerContext {
     #[rename("acquireBuffer")]
     fn acquire_buffer(&self, vol: McDensityVolume) -> McScopedDensityBuffer;
@@ -308,7 +308,7 @@ pub trait McDensitySampler {
     fn sample_volume(&self, ctx: McSamplerContext, buf: McDensityBuffer, vol: McDensityVolume);
 }
 
-#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/InterpolatedFunction$Sampler")]
+#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/op/InterpolatedFunction$Sampler")]
 pub trait McInterpolatedSampler {
     #[field("input")]
     fn input(&self) -> McDensitySampler;
