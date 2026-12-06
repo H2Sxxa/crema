@@ -1,0 +1,180 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0); leave empty to use Cargo.toml version"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-natives:
+    name: Build Native (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            lib_name: crema.dll
+          - platform: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            lib_name: libcrema.so
+          - platform: macos-aarch64
+            os: macos-14
+            target: aarch64-apple-darwin
+            lib_name: libcrema.dylib
+          - platform: macos-x86_64
+            os: macos-14
+            target: x86_64-apple-darwin
+            lib_name: libcrema.dylib
+    steps:
+      - name: Checkout crema
+        uses: actions/checkout@v4
+        with:
+          path: crema
+
+      - name: Checkout mocha
+        uses: actions/checkout@v4
+        with:
+          repository: H2Sxxa/mocha
+          ref: main
+          path: mocha
+          token: ${{ secrets.MOCHA_TOKEN || github.token }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-native-${{ matrix.platform }}
+          workspaces: crema -> target
+
+      - name: Build runtime cdylib
+        working-directory: crema
+        env:
+          RUSTFLAGS: --cfg mocha_runtime
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Upload native binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}
+          path: crema/target/${{ matrix.target }}/release/${{ matrix.lib_name }}
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Pack & Publish Universal Release
+    needs: build-natives
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout crema
+        uses: actions/checkout@v4
+        with:
+          path: crema
+
+      - name: Checkout mocha
+        uses: actions/checkout@v4
+        with:
+          repository: H2Sxxa/mocha
+          ref: main
+          path: mocha
+          token: ${{ secrets.MOCHA_TOKEN || github.token }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crema -> target
+            mocha -> target
+
+      - name: Download platform natives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: natives
+
+      - name: Resolve release tag & artifact name
+        id: meta
+        working-directory: crema
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            VER=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+            TAG="v${VER}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "jar=crema-${VERSION}-universal.jar" >> "$GITHUB_OUTPUT"
+
+      - name: Build mocha CLI
+        working-directory: mocha
+        run: cargo build --release -p mocha-cli
+
+      - name: Pack multi-platform universal JAR
+        working-directory: crema
+        run: |
+          mkdir -p dist
+          ../mocha/target/release/mocha pack --release \
+            --native windows-x86_64=../natives/native-windows-x86_64/crema.dll \
+            --native linux-aarch64=../natives/native-linux-aarch64/libcrema.so \
+            --native macos-aarch64=../natives/native-macos-aarch64/libcrema.dylib \
+            --native macos-x86_64=../natives/native-macos-x86_64/libcrema.dylib \
+            -o "dist/${{ steps.meta.outputs.jar }}"
+
+      - name: Verify bundled natives & generate SHA256
+        working-directory: crema/dist
+        run: |
+          JAR="${{ steps.meta.outputs.jar }}"
+          unzip -l "$JAR" | grep "META-INF/natives/"
+          for entry in \
+            "META-INF/natives/linux-x86_64/libcrema.so" \
+            "META-INF/natives/linux-aarch64/libcrema.so" \
+            "META-INF/natives/windows-x86_64/crema.dll" \
+            "META-INF/natives/macos-aarch64/libcrema.dylib" \
+            "META-INF/natives/macos-x86_64/libcrema.dylib"; do
+            unzip -l "$JAR" | grep -q "$entry" || { echo "Missing $entry"; exit 1; }
+          done
+          sha256sum "$JAR" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crema-release-${{ steps.meta.outputs.tag }}
+          path: crema/dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Crema ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            crema/dist/${{ steps.meta.outputs.jar }}
+            crema/dist/SHA256SUMS.txt
