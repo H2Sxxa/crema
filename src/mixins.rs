@@ -163,7 +163,7 @@ pub mod mojmap121_paletted_reencode_mixin {
         cancellable: true,
         require: 0,
     })]
-    pub fn crema_reencode_contents(
+    fn crema_reencode_contents(
         storage: crate::bindings::mixin::MojmapBitStorage,
         old_palette: crate::bindings::mixin::MojmapPalette,
         new_palette: crate::bindings::mixin::MojmapPalette,
@@ -611,7 +611,7 @@ pub mod mc26_paletted_reencode_mixin {
         cancellable: true,
         require: 0,
     })]
-    pub fn crema_reencode_contents(
+    fn crema_reencode_contents(
         storage: crate::bindings::mixin::MojmapBitStorage,
         old_palette: crate::bindings::mixin::MojmapPalette,
         new_palette: crate::bindings::mixin::MojmapPalette,
