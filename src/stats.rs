@@ -81,6 +81,7 @@ pub fn total_native_calls() -> i64 {
         + COLLISION_CALLS.load(Ordering::Relaxed)
         + COMPRESSION_CALLS.load(Ordering::Relaxed)
         + MESHING_CALLS.load(Ordering::Relaxed)
+        + REDSTONE_CALLS.load(Ordering::Relaxed)
 }
 
 pub fn bitstorage_calls() -> i64 {
@@ -109,6 +110,10 @@ pub fn compression_calls() -> i64 {
 
 pub fn meshing_calls() -> i64 {
     MESHING_CALLS.load(Ordering::Relaxed)
+}
+
+pub fn redstone_calls() -> i64 {
+    REDSTONE_CALLS.load(Ordering::Relaxed)
 }
 
 /// Formats any counter compactly with `K` / `M` / `B` / `T` suffixes so UI

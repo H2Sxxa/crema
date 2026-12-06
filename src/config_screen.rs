@@ -241,6 +241,7 @@ const MODULE_BUTTONS: &[(&str, &str, &str)] = &[
     ("compression", "crema.config.module.compression", "crema.config.tooltip.compression"),
     ("bitstorage", "crema.config.module.bitstorage", "crema.config.tooltip.bitstorage"),
     ("meshing", "crema.config.module.meshing", "crema.config.tooltip.meshing"),
+    ("redstone", "crema.config.module.redstone", "crema.config.tooltip.redstone"),
 ];
 
 /// Returns `(core_hdr_y, core_start_y, mod_hdr_y, mod_start_y, total_content_height)`.
@@ -293,10 +294,13 @@ fn stats_text<'local>(
     let mesh: JObject<'_> = env
         .new_string(stats::format_compact(stats::meshing_calls()))?
         .into();
+    let red: JObject<'_> = env
+        .new_string(stats::format_compact(stats::redstone_calls()))?
+        .into();
     gui.translatable_args(
         env,
         "crema.config.stats",
-        &[&total, &noise, &light, &coll, &comp, &bits, &mesh],
+        &[&total, &noise, &light, &coll, &comp, &bits, &mesh, &red],
     )
 }
 
@@ -684,7 +688,7 @@ pub fn on_hud_render(
             eprintln!("[crema] HUD overlay rendering active (gui_kind={gui_kind})");
         }
 
-        let (x1, y1, x2, y2) = (6, 6, 138, 88);
+        let (x1, y1, x2, y2) = (6, 6, 138, 98);
         gui.fill_rect(&mut env, graphics, x1, y1, x2, y2, 0xC410_131A)?;
         gui.fill_rect(&mut env, graphics, x1, y1, x1 + 2, y2, 0xFFF9_7316)?;
         gui.fill_rect(&mut env, graphics, x1 + 2, y1, x2, y1 + 1, 0x5533_4155)?;
@@ -708,12 +712,13 @@ pub fn on_hud_render(
         let r0 = gui.translatable_args(&mut env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
         gui.draw_left_text(&mut env, graphics, &font, &r0, x1 + 6, y1 + 19, 0xFFCB_D5E1)?;
 
-        let rows: [(&str, i64); 5] = [
+        let rows: [(&str, i64); 6] = [
             ("crema.hud.row.noise", stats::noise_calls()),
             ("crema.hud.row.lighting", stats::lighting_calls()),
             ("crema.hud.row.collision", stats::collision_calls()),
             ("crema.hud.row.compression", stats::compression_calls()),
             ("crema.hud.row.meshing", stats::meshing_calls()),
+            ("crema.hud.row.redstone", stats::redstone_calls()),
         ];
         for (idx, (key, count)) in rows.iter().enumerate() {
             let val: JObject<'_> = env.new_string(stats::format_compact(*count))?.into();

@@ -174,7 +174,26 @@ pub trait McChunkPos {
 pub trait McLevelChunkSection {
     #[field("states")]
     fn states(&self) -> McPalettedContainer;
+
+    #[rename("hasOnlyAir")]
+    fn has_only_air(&self) -> bool;
+
+    #[rename("setBlockState")]
+    fn set_block_state(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        state: McBlockState,
+        use_locks: bool,
+    ) -> McBlockState;
+
+    #[rename("recalcBlockCounts")]
+    fn recalc_block_counts(&self);
 }
+
+#[mocha_bind("net/minecraft/world/level/chunk/SingleValuePalette")]
+pub trait McSingleValuePalette {}
 
 #[mocha_bind("net/minecraft/world/level/chunk/ChunkAccess")]
 pub trait McChunkAccess {
@@ -192,10 +211,19 @@ pub trait McChunkAccess {
 
     #[rename("getOrCreateHeightmapUnprimed")]
     fn get_or_create_heightmap_unprimed(&self, kind: McHeightmapTypes) -> McHeightmap;
+
+    #[rename("markPosForPostprocessing")]
+    fn mark_pos_for_postprocessing(&self, pos: McBlockPos);
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/Heightmap$Types")]
-pub trait McHeightmapTypes {}
+pub trait McHeightmapTypes {
+    #[field("OCEAN_FLOOR_WG", descriptor = "Lnet/minecraft/world/level/levelgen/Heightmap$Types;")]
+    fn ocean_floor_wg() -> McHeightmapTypes;
+
+    #[field("WORLD_SURFACE_WG", descriptor = "Lnet/minecraft/world/level/levelgen/Heightmap$Types;")]
+    fn world_surface_wg() -> McHeightmapTypes;
+}
 
 #[mocha_bind("net/minecraft/world/level/levelgen/Heightmap")]
 pub trait McHeightmap {
@@ -214,6 +242,12 @@ pub trait McProperty {}
 
 #[mocha_bind(interface = "java/lang/Comparable")]
 pub trait JavaComparable {}
+
+#[mocha_bind("net/minecraft/world/level/material/FluidState")]
+pub trait McFluidState {
+    #[rename("isEmpty")]
+    fn is_empty(&self) -> bool;
+}
 
 #[mocha_bind("net/minecraft/world/level/block/state/BlockState")]
 pub trait McBlockState {
@@ -237,6 +271,9 @@ pub trait McBlockState {
 
     #[rename("getBlock")]
     fn get_block(&self) -> McBlock;
+
+    #[rename("getFluidState")]
+    fn get_fluid_state(&self) -> McFluidState;
 
     #[rename("getValue")]
     fn get_value(&self, prop: McProperty) -> JavaComparable;
@@ -538,4 +575,75 @@ pub trait McSectionCompilerResults {
 
     #[field("visibilitySet")]
     fn visibility_set(&self) -> McVisibilitySet;
+}
+
+// ---------------------------------------------------------------------------
+// MC 26.3 NoiseBasedChunkGenerator#doFill Fused Pipeline
+// ---------------------------------------------------------------------------
+
+#[mocha_bind(interface = "net/minecraft/core/Holder")]
+pub trait McHolder {
+    fn value(&self) -> Object;
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/DensityFunction")]
+pub trait McDensityFunction {}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/NoiseRouter")]
+pub trait McNoiseRouter {
+    #[rename("finalDensity")]
+    fn final_density(&self) -> McDensityFunction;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/NoiseGeneratorSettings")]
+pub trait McNoiseGeneratorSettings {
+    #[rename("noiseRouter")]
+    fn noise_router(&self) -> McNoiseRouter;
+
+    #[rename("defaultBlock")]
+    fn default_block(&self) -> McBlockState;
+
+    #[rename("seaLevel")]
+    fn sea_level(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound")]
+pub trait McDensitySamplerBound {
+    #[rename("sampleVolume")]
+    fn sample_volume_scoped(&self, vol: McDensityVolume) -> McScopedDensityBuffer;
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/DensitySamplerSet")]
+pub trait McDensitySamplerSet {
+    fn get(&self, func: McDensityFunction) -> McDensitySamplerBound;
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/levelgen/Aquifer")]
+pub trait McAquifer {
+    #[rename("computeSubstance")]
+    fn compute_substance(&self, x: i32, y: i32, z: i32, density: f64) -> McBlockState;
+
+    #[rename("shouldScheduleFluidUpdate")]
+    fn should_schedule_fluid_update(&self) -> bool;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/Aquifer$NoiseBasedAquifer")]
+pub trait McNoiseBasedAquifer {
+    #[field("skipSamplingAboveY")]
+    fn skip_sampling_above_y(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/NoiseChunk")]
+pub trait McNoiseChunk {
+    fn volume(&self) -> McDensityVolume;
+    fn aquifer(&self) -> McAquifer;
+
+    #[rename("cachingSamplers")]
+    fn caching_samplers(&self) -> McDensitySamplerSet;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator")]
+pub trait McNoiseBasedChunkGenerator {
+    #[field("settings", descriptor = "Lnet/minecraft/core/Holder;")]
+    fn settings(&self) -> McHolder;
 }

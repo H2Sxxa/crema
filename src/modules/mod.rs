@@ -3,6 +3,7 @@
 //! Each module can be independently enabled or disabled via [`crate::config::CremaConfig`].
 
 pub mod bitstorage;
+pub mod chunk_fill;
 pub mod collision;
 pub mod compression;
 pub mod density_vm;

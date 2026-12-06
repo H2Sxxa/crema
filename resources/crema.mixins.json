@@ -16,6 +16,7 @@
     "mc26.RegionDecompressMixin",
     "mc26.RegionCompressMixin",
     "mc26.DensityDagMixin",
+    "mc26.ChunkDoFillMixin",
     "mc26.NoiseStackMixin",
     "mc26.SmearedPerlinNoiseMixin",
     "mc26.NoiseMixin",

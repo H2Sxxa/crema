@@ -922,3 +922,32 @@ pub mod mc26_section_compiler_mixin {
         }
     }
 }
+
+#[mocha_class(crate::package::MIXIN_MC26_CHUNK_DO_FILL)]
+#[annotate(crate::bindings::mixin::Mixin {
+    targets: &["net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator"]
+})]
+pub mod mc26_chunk_do_fill_mixin {
+    pub fn new() {}
+
+    #[annotate(crate::bindings::mixin::Inject {
+        method: &["doFill(Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/chunk/ChunkAccess;)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_do_fill(
+        &self,
+        noise_chunk: mocha_jvm::Object,
+        chunk: mocha_jvm::Object,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::noise_enabled() {
+                if crate::modules::chunk_fill::fused_chunk_do_fill_object(self, noise_chunk, chunk) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
