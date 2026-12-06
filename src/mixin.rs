@@ -146,9 +146,10 @@ fn module_for_mixin_class(mixin_class: &str) -> Option<CremaModule> {
         Some(CremaModule::BitStorage)
     } else if lower.contains("mesh") || lower.contains("vulkan") || lower.contains("visgraph") {
         Some(CremaModule::Meshing)
-    } else if lower.contains("hud") || lower.contains("overlay") {
-        Some(CremaModule::HudOverlay)
     } else {
+        // `HudOverlayMixin` is intentionally not gated at classload time: it defaults to OFF
+        // at startup and checks `CremaConfig::hud_overlay_enabled()` in zero-JNI bytecode so
+        // toggling it in the in-game Config Screen takes effect immediately without restart.
         None
     }
 }
