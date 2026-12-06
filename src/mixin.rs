@@ -12,7 +12,7 @@
 use std::sync::OnceLock;
 
 use mocha_jvm::jni::objects::JValue;
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
+use mocha_jvm::{NativeContext, NativeError, mocha_class, mocha_native};
 
 use crate::config::{CremaConfig, CremaModule, default_config_path, load_or_create_config};
 use crate::versions;
@@ -214,28 +214,28 @@ pub mod crema_mixin_plugin {
 }
 
 /// Typed `null` return helpers for `IMixinConfigPlugin.getRefMapperConfig()` and `getMixins()`.
-pub struct NullableString(JvmObject);
+pub struct NullableString;
 unsafe impl mocha_jvm::JvmType for NullableString {
     type Raw = mocha_jvm::jni::sys::jstring;
     const DESCRIPTOR: &'static str = "Ljava/lang/String;";
     const JAVA_VALUE_KIND: mocha_jvm::__private::JavaValueKind =
         mocha_jvm::__private::JavaValueKind::String;
-    unsafe fn from_jvm(ctx: &mut NativeContext, raw: Self::Raw) -> Result<Self, NativeError> {
-        Ok(Self(unsafe { JvmObject::from_jvm(ctx, raw as _)? }))
+    unsafe fn from_jvm(_ctx: &mut NativeContext, _raw: Self::Raw) -> Result<Self, NativeError> {
+        Ok(Self)
     }
     fn into_jvm(self, _ctx: &mut NativeContext) -> Result<Self::Raw, NativeError> {
         Ok(std::ptr::null_mut())
     }
 }
 
-pub struct NullableList(JvmObject);
+pub struct NullableList;
 unsafe impl mocha_jvm::JvmType for NullableList {
     type Raw = mocha_jvm::jni::sys::jobject;
     const DESCRIPTOR: &'static str = "Ljava/util/List;";
     const JAVA_VALUE_KIND: mocha_jvm::__private::JavaValueKind =
         mocha_jvm::__private::JavaValueKind::Object;
-    unsafe fn from_jvm(ctx: &mut NativeContext, raw: Self::Raw) -> Result<Self, NativeError> {
-        Ok(Self(unsafe { JvmObject::from_jvm(ctx, raw)? }))
+    unsafe fn from_jvm(_ctx: &mut NativeContext, _raw: Self::Raw) -> Result<Self, NativeError> {
+        Ok(Self)
     }
     fn into_jvm(self, _ctx: &mut NativeContext) -> Result<Self::Raw, NativeError> {
         Ok(std::ptr::null_mut())
@@ -244,12 +244,12 @@ unsafe impl mocha_jvm::JvmType for NullableList {
 
 #[mocha_native(class = crate::package::CORE_TRANSFORMER)]
 pub fn null_string() -> NullableString {
-    NullableString(JvmObject::null())
+    NullableString
 }
 
 #[mocha_native(class = crate::package::CORE_TRANSFORMER)]
 pub fn null_list() -> NullableList {
-    NullableList(JvmObject::null())
+    NullableList
 }
 
 #[mocha_native(class = crate::package::CORE_TRANSFORMER)]

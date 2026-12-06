@@ -4,9 +4,13 @@
 //! in-game Minecraft `Screen` via `crate::bindings::jdk` proxies.
 
 use mocha_jvm::jni::objects::JValue;
-use mocha_jvm::{JvmObject, NativeContext, NativeError, Object, mocha_class, mocha_native};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
 
-use crate::bindings::jdk::{self, JInvocationHandler, JMethod};
+use crate::bindings::jdk;
+mocha_jvm::if_pack! {
+    use mocha_jvm::Object;
+    use crate::bindings::jdk::{JInvocationHandler, JMethod};
+}
 use crate::bindings::loaders::{
     MODMENU_FACTORY_CLASS, ModMenuFactoryObj, NEOFORGE_CONFIG_FACTORY_CLASS,
 };

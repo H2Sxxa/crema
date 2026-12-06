@@ -11,14 +11,16 @@ use std::sync::{Mutex, OnceLock};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{
-    GlobalRef, JByteArray, JClass, JFieldID, JMethodID, JObject, JObjectArray, JStaticMethodID,
-    JString, JValue, ReleaseMode,
+    GlobalRef, JByteArray, JFieldID, JObject, JObjectArray, JString, JValue, ReleaseMode,
 };
 use mocha_jvm::jni::signature::{Primitive, ReturnType};
-use mocha_jvm::jni::sys::{jfieldID, jmethodID};
+use mocha_jvm::jni::sys::jfieldID;
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
 
-use crate::bindings::jdk::JavaByteArrayOutputStream;
+use crate::bindings::jdk::{
+    JavaByteArrayOutputStream, JavaInputStream, JavaOutputStream, JavaSystem,
+};
+use crate::bindings::mc::McRegionFileVersion;
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
 use crate::stats;
@@ -178,34 +180,53 @@ fn resolve_int_field_id(
         .map(|c| c.0)
 }
 
-struct RegionMethodIds {
-    get_id: jmethodID,
-    read_all_bytes: jmethodID,
-    close: jmethodID,
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) Zlib compression over `byte[]`.
+///
+/// Compresses `input[..len]` with `zlib-rs` `Compression::fast()` into `out`.
+/// Returns compressed byte length, or `-1` if disabled / `out` too small.
+#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+pub fn deflate_zlib_raw(input: &[u8], len: i32, out: &mut [u8]) -> i32 {
+    if !CremaModule::Compression.is_enabled() || len < 0 {
+        return -1;
+    }
+    let src = &input[..(len as usize).min(input.len())];
+    COMP_OUT_SCRATCH.with(|out_cell| {
+        let mut compressed = out_cell.borrow_mut();
+        compressed.clear();
+        let mut encoder = ZlibEncoder::new(&mut *compressed, Compression::fast());
+        if encoder.write_all(src).is_err() || encoder.finish().is_err() {
+            return -1;
+        }
+        if compressed.len() > out.len() {
+            return -1;
+        }
+        out[..compressed.len()].copy_from_slice(&compressed);
+        stats::record_compression();
+        compressed.len() as i32
+    })
 }
-unsafe impl Send for RegionMethodIds {}
-unsafe impl Sync for RegionMethodIds {}
 
-static REGION_MIDS: OnceLock<Option<RegionMethodIds>> = OnceLock::new();
-
-fn resolve_region_mids(
-    env: &mut JNIEnv<'_>,
-    ver: &JObject<'_>,
-) -> Option<&'static RegionMethodIds> {
-    REGION_MIDS
-        .get_or_init(|| {
-            let ver_cls = env.get_object_class(ver).ok()?;
-            let is_cls = env.find_class("java/io/InputStream").ok()?;
-            Some(RegionMethodIds {
-                get_id: env.get_method_id(&ver_cls, "getId", "()I").ok()?.into_raw(),
-                read_all_bytes: env
-                    .get_method_id(&is_cls, "readAllBytes", "()[B")
-                    .ok()?
-                    .into_raw(),
-                close: env.get_method_id(&is_cls, "close", "()V").ok()?.into_raw(),
-            })
-        })
-        .as_ref()
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) Zlib decompression over `byte[]`.
+///
+/// Decompresses `input[..len]` with `zlib-rs` into `out`.
+/// Returns decompressed byte length, or `-1` if disabled / corrupt / `out` too small.
+#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+pub fn inflate_zlib_raw(input: &[u8], len: i32, out: &mut [u8]) -> i32 {
+    if !CremaModule::Compression.is_enabled() || len < 0 {
+        return -1;
+    }
+    let src = &input[..(len as usize).min(input.len())];
+    COMP_OUT_SCRATCH.with(|out_cell| {
+        let mut decompressed = out_cell.borrow_mut();
+        decompressed.clear();
+        let mut decoder = ZlibDecoder::new(src);
+        if decoder.read_to_end(&mut decompressed).is_err() || decompressed.len() > out.len() {
+            return -1;
+        }
+        out[..decompressed.len()].copy_from_slice(&decompressed);
+        stats::record_compression();
+        decompressed.len() as i32
+    })
 }
 
 fn write_varint(buf: &mut Vec<u8>, mut value: i32) {
@@ -329,19 +350,7 @@ pub fn decompress_region_input_stream(
         if ver.is_null() {
             return Ok::<_, NativeError>(JObject::null());
         }
-        let Some(mids) = resolve_region_mids(&mut env, ver) else {
-            return Ok(JObject::null());
-        };
-        // SAFETY: `mids` were resolved from `RegionFileVersion` and `java.io.InputStream`.
-        let id = unsafe {
-            env.call_method_unchecked(
-                ver,
-                JMethodID::from_raw(mids.get_id),
-                ReturnType::Primitive(Primitive::Int),
-                &[],
-            )?
-            .i()?
-        };
+        let id = McRegionFileVersion::get_id(&mut env, ver)?;
         // Only intercept VERSION_DEFLATE (id == 2, standard Zlib).
         if id != 2 {
             return Ok(JObject::null());
@@ -350,23 +359,8 @@ pub fn decompress_region_input_stream(
             if in_stream.is_null() {
                 return Ok(JObject::null());
             }
-            let bytes_obj = unsafe {
-                env.call_method_unchecked(
-                    in_stream,
-                    JMethodID::from_raw(mids.read_all_bytes),
-                    ReturnType::Array,
-                    &[],
-                )?
-                .l()?
-            };
-            let _ = unsafe {
-                env.call_method_unchecked(
-                    in_stream,
-                    JMethodID::from_raw(mids.close),
-                    ReturnType::Primitive(Primitive::Void),
-                    &[],
-                )
-            };
+            let bytes_obj = JavaInputStream::read_all_bytes(&mut env, in_stream)?;
+            let _ = JavaInputStream::close(&mut env, in_stream);
             if bytes_obj.is_null() {
                 return Ok(JObject::null());
             }
@@ -419,58 +413,6 @@ pub mod crema_deflate_output_stream {
     }
 }
 
-struct DeflateStreamIds {
-    system_cls: GlobalRef,
-    identity_hash: jmethodID,
-    stream_cls: GlobalRef,
-    stream_ctor: jmethodID,
-    baos_buf: jfieldID,
-    baos_count: jfieldID,
-    out_write_bytes: jmethodID,
-    out_close: jmethodID,
-}
-
-unsafe impl Send for DeflateStreamIds {}
-unsafe impl Sync for DeflateStreamIds {}
-
-static DEFLATE_STREAM_IDS: OnceLock<Option<DeflateStreamIds>> = OnceLock::new();
-
-fn resolve_deflate_stream_ids(env: &mut JNIEnv<'_>) -> Option<&'static DeflateStreamIds> {
-    DEFLATE_STREAM_IDS
-        .get_or_init(|| {
-            let sys_cls = env.find_class("java/lang/System").ok()?;
-            let identity_hash = env
-                .get_static_method_id(&sys_cls, "identityHashCode", "(Ljava/lang/Object;)I")
-                .ok()?
-                .into_raw();
-            let system_cls = env.new_global_ref(&sys_cls).ok()?;
-
-            let s_cls = env.find_class(crate::package::ENGINE_DEFLATE_STREAM).ok()?;
-            let stream_ctor = env.get_method_id(&s_cls, "<init>", "(I)V").ok()?.into_raw();
-            let stream_cls = env.new_global_ref(&s_cls).ok()?;
-
-            let baos_cls = env.find_class("java/io/ByteArrayOutputStream").ok()?;
-            let baos_buf = env.get_field_id(&baos_cls, "buf", "[B").ok()?.into_raw();
-            let baos_count = env.get_field_id(&baos_cls, "count", "I").ok()?.into_raw();
-
-            let out_cls = env.find_class("java/io/OutputStream").ok()?;
-            let out_write_bytes = env.get_method_id(&out_cls, "write", "([B)V").ok()?.into_raw();
-            let out_close = env.get_method_id(&out_cls, "close", "()V").ok()?.into_raw();
-
-            Some(DeflateStreamIds {
-                system_cls,
-                identity_hash,
-                stream_cls,
-                stream_ctor,
-                baos_buf,
-                baos_count,
-                out_write_bytes,
-                out_close,
-            })
-        })
-        .as_ref()
-}
-
 struct ActiveDeflateTarget {
     id_hash: i32,
     stream_ref: GlobalRef,
@@ -502,49 +444,20 @@ pub fn compress_region_output_stream(
         if ver.is_null() {
             return Ok::<_, NativeError>(JObject::null());
         }
-        let Some(mids) = resolve_region_mids(&mut env, ver) else {
-            return Ok(JObject::null());
-        };
-        let id = unsafe {
-            env.call_method_unchecked(
-                ver,
-                JMethodID::from_raw(mids.get_id),
-                ReturnType::Primitive(Primitive::Int),
-                &[],
-            )?
-            .i()?
-        };
+        let id = McRegionFileVersion::get_id(&mut env, ver)?;
         if id != 2 {
             return Ok(JObject::null());
         }
-        let Some(dids) = resolve_deflate_stream_ids(&mut env) else {
-            if env.exception_check().unwrap_or(false) {
-                let _ = env.exception_clear();
-            }
-            return Ok(JObject::null());
-        };
         raw_out.with_jobject(|out_stream| {
             if out_stream.is_null() {
                 return Ok(JObject::null());
             }
-            let s_cls: &JClass<'_> = dids.stream_cls.as_obj().into();
-            let stream = unsafe {
-                env.new_object_unchecked(
-                    s_cls,
-                    JMethodID::from_raw(dids.stream_ctor),
-                    &[JValue::Int(8192).as_jni()],
-                )?
-            };
-            let sys_cls: &JClass<'_> = dids.system_cls.as_obj().into();
-            let id_hash = unsafe {
-                env.call_static_method_unchecked(
-                    sys_cls,
-                    JStaticMethodID::from_raw(dids.identity_hash),
-                    ReturnType::Primitive(Primitive::Int),
-                    &[JValue::Object(&stream).as_jni()],
-                )?
-                .i()?
-            };
+            let stream = env.new_object(
+                crate::package::ENGINE_DEFLATE_STREAM,
+                "(I)V",
+                &[JValue::Int(8192)],
+            )?;
+            let id_hash = JavaSystem::identity_hash_code(&mut env, &stream)?;
             let stream_ref = env.new_global_ref(&stream)?;
             let target_out = env.new_global_ref(out_stream)?;
             {
@@ -583,23 +496,11 @@ pub fn finish_deflate_stream(
     stream_obj: JvmObject,
 ) -> Result<(), NativeError> {
     let mut env = ctx.env()?;
-    let Some(dids) = resolve_deflate_stream_ids(&mut env) else {
-        return Ok(());
-    };
     stream_obj.with_jobject(|stream| {
         if stream.is_null() {
             return Ok::<_, NativeError>(());
         }
-        let sys_cls: &JClass<'_> = dids.system_cls.as_obj().into();
-        let id_hash = unsafe {
-            env.call_static_method_unchecked(
-                sys_cls,
-                JStaticMethodID::from_raw(dids.identity_hash),
-                ReturnType::Primitive(Primitive::Int),
-                &[JValue::Object(stream).as_jni()],
-            )?
-            .i()?
-        };
+        let id_hash = JavaSystem::identity_hash_code(&mut env, stream)?;
 
         let target_out = {
             let mut active = active_deflate_streams()
@@ -626,18 +527,8 @@ pub fn finish_deflate_stream(
             return Ok(());
         };
 
-        let count = unsafe {
-            env.get_field_unchecked(
-                stream,
-                JFieldID::from_raw(dids.baos_count),
-                ReturnType::Primitive(Primitive::Int),
-            )?
-            .i()?
-        };
-        let buf_obj = unsafe {
-            env.get_field_unchecked(stream, JFieldID::from_raw(dids.baos_buf), ReturnType::Array)?
-                .l()?
-        };
+        let count = JavaByteArrayOutputStream::count(&mut env, stream)?;
+        let buf_obj = JavaByteArrayOutputStream::buf(&mut env, stream)?;
 
         if !buf_obj.is_null() && count >= 0 {
             let buf_arr = JByteArray::from(buf_obj);
@@ -666,27 +557,13 @@ pub fn finish_deflate_stream(
 
                 let out_arr = env.byte_array_from_slice(&compressed)?;
                 let target = target_out.as_obj();
-                unsafe {
-                    env.call_method_unchecked(
-                        target,
-                        JMethodID::from_raw(dids.out_write_bytes),
-                        ReturnType::Primitive(Primitive::Void),
-                        &[JValue::Object(&out_arr).as_jni()],
-                    )?;
-                }
+                JavaOutputStream::write(&mut env, target, &out_arr)?;
                 Ok(())
             })?;
         }
 
         let target = target_out.as_obj();
-        unsafe {
-            env.call_method_unchecked(
-                target,
-                JMethodID::from_raw(dids.out_close),
-                ReturnType::Primitive(Primitive::Void),
-                &[],
-            )?;
-        }
+        JavaOutputStream::close(&mut env, target)?;
         stats::record_compression();
         Ok(())
     })

@@ -13,6 +13,21 @@ pub trait JMethod {
     fn get_name(&self) -> String;
 }
 
+#[mocha_bind("java/io/InputStream")]
+pub trait JavaInputStream {
+    #[rename("readAllBytes")]
+    fn read_all_bytes(&self) -> Array<i8>;
+
+    fn close(&self);
+}
+
+#[mocha_bind("java/io/OutputStream")]
+pub trait JavaOutputStream {
+    fn write(&self, bytes: Array<i8>);
+
+    fn close(&self);
+}
+
 #[mocha_bind("java/io/ByteArrayOutputStream")]
 pub trait JavaByteArrayOutputStream {
     #[field("buf")]
@@ -20,6 +35,11 @@ pub trait JavaByteArrayOutputStream {
 
     #[field("count")]
     fn count(&self) -> i32;
+}
+
+#[mocha_bind(interface = "java/util/function/BiConsumer")]
+pub trait JavaBiConsumer {
+    fn accept(&self, a: Object, b: Object);
 }
 
 #[mocha_bind("java/lang/System")]

@@ -113,7 +113,12 @@ pub mod mojmap121_bitstorage_mixin {
     ) {
         if crate::config::CremaConfig::master_enabled() {
             if crate::config::CremaConfig::bitstorage_enabled() {
-                if crate::modules::bitstorage::unpack_packed_array_object(self, out) {
+                if crate::modules::bitstorage::unpack_bit_storage_raw(
+                    crate::bindings::mc::McSimpleBitStorage::get_raw(self),
+                    crate::bindings::mc::McSimpleBitStorage::get_bits(self),
+                    crate::bindings::mc::McSimpleBitStorage::get_size(self),
+                    out,
+                ) {
                     crate::bindings::mixin::CallbackInfo::cancel(ci);
                 }
             }
@@ -342,7 +347,12 @@ pub mod mc26_bitstorage_mixin {
     ) {
         if crate::config::CremaConfig::master_enabled() {
             if crate::config::CremaConfig::bitstorage_enabled() {
-                if crate::modules::bitstorage::unpack_packed_array_object(self, out) {
+                if crate::modules::bitstorage::unpack_bit_storage_raw(
+                    crate::bindings::mc::McSimpleBitStorage::get_raw(self),
+                    crate::bindings::mc::McSimpleBitStorage::get_bits(self),
+                    crate::bindings::mc::McSimpleBitStorage::get_size(self),
+                    out,
+                ) {
                     crate::bindings::mixin::CallbackInfo::cancel(ci);
                 }
             }

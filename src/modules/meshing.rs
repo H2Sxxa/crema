@@ -312,6 +312,31 @@ pub fn solve_vis_graph_bits(opaque_words: &[u64; 64], empty_count: i32) -> u64 {
     vis_bits
 }
 
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) entrypoint for
+/// `VisGraph#resolve()` given raw 64-bit `BitSet` words.
+///
+/// Returns the 36-bit `VisibilitySet` bitmask (`d1 + d2 * 6`), or `-1` if disabled.
+#[mocha_native(class = crate::package::ENGINE_MESHING)]
+pub fn resolve_vis_graph_raw(words: &[u64], empty_count: i32) -> i64 {
+    if !CremaModule::Meshing.is_enabled() {
+        return -1;
+    }
+    if 4096 - empty_count < 256 {
+        stats::record_meshing();
+        return ALL_VIS_BITS as i64;
+    }
+    if empty_count <= 0 {
+        stats::record_meshing();
+        return 0;
+    }
+    let mut opaque_words = [0u64; 64];
+    let len = words.len().min(64);
+    opaque_words[..len].copy_from_slice(&words[..len]);
+    let vis_bits = solve_vis_graph_bits(&opaque_words, empty_count);
+    stats::record_meshing();
+    vis_bits as i64
+}
+
 /// Real MC 26.3 / Mojmap Mixin entrypoint for `VisGraph#resolve()`.
 ///
 /// Replaces Java's `IntArrayFIFOQueue` + `EnumSet<Direction>` + 4,096 `BitSet`

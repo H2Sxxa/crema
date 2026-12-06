@@ -6,9 +6,11 @@
 
 use mocha_jvm::mocha_class;
 
-use crate::bindings::loaders::{
-    FabricConfigScreenFactory, FabricModInitializer, FabricModMenuApi, ForgeMod, NeoForgeMod,
-};
+mocha_jvm::if_pack! {
+    use crate::bindings::loaders::{
+        FabricConfigScreenFactory, FabricModInitializer, FabricModMenuApi, ForgeMod, NeoForgeMod,
+    };
+}
 
 #[mocha_class(crate::package::FABRIC_MOD, implements = [FabricModInitializer])]
 pub mod fabric_mod {

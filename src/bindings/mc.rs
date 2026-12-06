@@ -46,6 +46,15 @@ pub trait McSimpleBitStorage {
 
     #[field("size")]
     fn size(&self) -> i32;
+
+    #[rename("getRaw")]
+    fn get_raw(&self) -> Array<i64>;
+
+    #[rename("getBits")]
+    fn get_bits(&self) -> i32;
+
+    #[rename("getSize")]
+    fn get_size(&self) -> i32;
 }
 
 #[mocha_bind(interface = "net/minecraft/world/level/chunk/PaletteResize")]
@@ -128,4 +137,183 @@ pub trait McClassInstanceMultiMap {
 pub trait McEntitySection {
     #[field("storage")]
     fn storage(&self) -> McClassInstanceMultiMap;
+}
+
+#[mocha_bind("net/minecraft/util/Continuation")]
+pub trait McContinuation {
+    #[rename("shouldAbort")]
+    fn should_abort(&self) -> bool;
+
+    #[field("CONTINUE", descriptor = "Lnet/minecraft/util/Continuation;")]
+    fn continue_val() -> McContinuation;
+
+    #[field("ABORT", descriptor = "Lnet/minecraft/util/Continuation;")]
+    fn abort_val() -> McContinuation;
+}
+
+#[mocha_bind(interface = "net/minecraft/util/AbortableIterationConsumer")]
+pub trait McAbortableIterationConsumer {
+    #[rename("accept")]
+    fn accept_mc26(&self, item: Object) -> McContinuation;
+}
+
+// ---------------------------------------------------------------------------
+// Chunk / BlockState / MutableBlockPos (Lighting)
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("net/minecraft/world/level/ChunkPos")]
+pub trait McChunkPos {
+    #[field("x")]
+    fn x(&self) -> i32;
+
+    #[field("z")]
+    fn z(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/chunk/LevelChunkSection")]
+pub trait McLevelChunkSection {
+    #[field("states")]
+    fn states(&self) -> McPalettedContainer;
+}
+
+#[mocha_bind("net/minecraft/world/level/chunk/ChunkAccess")]
+pub trait McChunkAccess {
+    #[field("sections", descriptor = "[Lnet/minecraft/world/level/chunk/LevelChunkSection;")]
+    fn sections(&self) -> Array<Object>;
+
+    #[field("chunkPos")]
+    fn chunk_pos(&self) -> McChunkPos;
+
+    #[rename("getMinSectionY")]
+    fn get_min_section_y(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/block/state/BlockState")]
+pub trait McBlockState {
+    #[rename("getLightEmission")]
+    fn get_light_emission(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/core/BlockPos$MutableBlockPos")]
+pub trait McMutableBlockPos {
+    #[ctor]
+    fn new() -> McMutableBlockPos;
+
+    fn set(&self, x: i32, y: i32, z: i32) -> McMutableBlockPos;
+}
+
+// ---------------------------------------------------------------------------
+// RegionFileVersion (Compression)
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("net/minecraft/world/level/chunk/storage/RegionFileVersion")]
+pub trait McRegionFileVersion {
+    #[rename("getId")]
+    fn get_id(&self) -> i32;
+}
+
+// ---------------------------------------------------------------------------
+// PerlinNoise / SmearedPerlinNoise / NoiseStack / DensityVolume (Noise)
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/DensityBuffer")]
+pub trait McDensityBuffer {
+    #[field("values")]
+    fn values(&self) -> Array<f32>;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/DensityVolume")]
+pub trait McDensityVolume {
+    #[ctor]
+    fn new(
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        size_x: i32,
+        size_y: i32,
+        size_z: i32,
+        step_x: i32,
+        step_y: i32,
+        step_z: i32,
+    ) -> McDensityVolume;
+
+    #[field("sizeX")]
+    fn size_x(&self) -> i32;
+    #[field("sizeY")]
+    fn size_y(&self) -> i32;
+    #[field("sizeZ")]
+    fn size_z(&self) -> i32;
+    #[field("minBlockX")]
+    fn min_x(&self) -> i32;
+    #[field("minBlockY")]
+    fn min_y(&self) -> i32;
+    #[field("minBlockZ")]
+    fn min_z(&self) -> i32;
+    #[field("stepBlockX")]
+    fn step_x(&self) -> i32;
+    #[field("stepBlockY")]
+    fn step_y(&self) -> i32;
+    #[field("stepBlockZ")]
+    fn step_z(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/synth/PerlinNoise")]
+pub trait McPerlinNoise {
+    #[field("perms")]
+    fn perms(&self) -> Array<i8>;
+    #[field("offsetX")]
+    fn offset_x(&self) -> f64;
+    #[field("offsetY")]
+    fn offset_y(&self) -> f64;
+    #[field("offsetZ")]
+    fn offset_z(&self) -> f64;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/synth/SmearedPerlinNoise")]
+pub trait McSmearedPerlinNoise {
+    #[field("fudgeYScale")]
+    fn fudge_y_scale(&self) -> f64;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/synth/NoiseStack$Layer")]
+pub trait McNoiseStackLayer {
+    #[field("noise", descriptor = "Lnet/minecraft/world/level/levelgen/synth/Noise;")]
+    fn noise(&self) -> Object;
+    #[field("frequency")]
+    fn frequency(&self) -> f64;
+    #[field("amplitude")]
+    fn amplitude(&self) -> f32;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/synth/NoiseStack")]
+pub trait McNoiseStack {
+    #[field("layers", descriptor = "[Lnet/minecraft/world/level/levelgen/synth/NoiseStack$Layer;")]
+    fn layers(&self) -> Array<Object>;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/ScopedDensityBuffer")]
+pub trait McScopedDensityBuffer {
+    fn close(&self);
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/SamplerContext")]
+pub trait McSamplerContext {
+    #[rename("acquireBuffer")]
+    fn acquire_buffer(&self, vol: McDensityVolume) -> McScopedDensityBuffer;
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/DensitySampler")]
+pub trait McDensitySampler {
+    #[rename("sampleVolume")]
+    fn sample_volume(&self, ctx: McSamplerContext, buf: McDensityBuffer, vol: McDensityVolume);
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/InterpolatedFunction$Sampler")]
+pub trait McInterpolatedSampler {
+    #[field("input")]
+    fn input(&self) -> McDensitySampler;
+    #[field("cellSizeXz")]
+    fn cell_size_xz(&self) -> i32;
+    #[field("cellSizeY")]
+    fn cell_size_y(&self) -> i32;
 }

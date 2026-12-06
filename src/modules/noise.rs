@@ -8,14 +8,17 @@
 use std::sync::{Arc, OnceLock, RwLock};
 
 use mocha_jvm::jni::objects::{
-    GlobalRef, JByteArray, JClass, JFieldID, JFloatArray, JMethodID, JObject, JObjectArray,
-    JStaticMethodID, JValue, ReleaseMode,
+    GlobalRef, JByteArray, JFloatArray, JObject, JObjectArray, ReleaseMode,
 };
-use mocha_jvm::jni::signature::{Primitive, ReturnType};
-use mocha_jvm::jni::sys::{jfieldID, jmethodID};
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
 use rayon::prelude::*;
 
+use crate::bindings::jdk::JavaSystem;
+use crate::bindings::mc::{
+    McDensityBuffer, McDensitySampler, McDensityVolume, McInterpolatedSampler, McNoiseStack,
+    McNoiseStackLayer, McPerlinNoise, McSamplerContext, McScopedDensityBuffer,
+    McSmearedPerlinNoise,
+};
 use crate::buffer::with_direct_bytes_mut;
 use crate::config::CremaModule;
 use crate::stats;
@@ -690,65 +693,9 @@ pub fn add_perlin_to_volume_f32(
     );
 }
 
-/// Process-lifetime cached `jfieldID`s for `PerlinNoise`, `DensityVolume`, and
-/// `DensityBuffer` — eliminates all 13 per-call JNI string field lookups.
-struct NoiseFieldIds {
-    perms: jfieldID,
-    offset_x: jfieldID,
-    offset_y: jfieldID,
-    offset_z: jfieldID,
-    size_x: jfieldID,
-    size_y: jfieldID,
-    size_z: jfieldID,
-    min_x: jfieldID,
-    min_y: jfieldID,
-    min_z: jfieldID,
-    step_x: jfieldID,
-    step_y: jfieldID,
-    step_z: jfieldID,
-    values: jfieldID,
-}
-
-// SAFETY: JVM `jfieldID` handles remain valid while their declaring classes are loaded.
-unsafe impl Send for NoiseFieldIds {}
-unsafe impl Sync for NoiseFieldIds {}
-
-static NOISE_FIELD_IDS: OnceLock<Option<NoiseFieldIds>> = OnceLock::new();
-
-fn resolve_noise_field_ids(
-    env: &mut mocha_jvm::jni::JNIEnv<'_>,
-    noise: &JObject<'_>,
-    buf: &JObject<'_>,
-    vol: &JObject<'_>,
-) -> Option<&'static NoiseFieldIds> {
-    NOISE_FIELD_IDS
-        .get_or_init(|| {
-            let noise_cls = env.get_object_class(noise).ok()?;
-            let buf_cls = env.get_object_class(buf).ok()?;
-            let vol_cls = env.get_object_class(vol).ok()?;
-            Some(NoiseFieldIds {
-                perms: env.get_field_id(&noise_cls, "perms", "[B").ok()?.into_raw(),
-                offset_x: env.get_field_id(&noise_cls, "offsetX", "D").ok()?.into_raw(),
-                offset_y: env.get_field_id(&noise_cls, "offsetY", "D").ok()?.into_raw(),
-                offset_z: env.get_field_id(&noise_cls, "offsetZ", "D").ok()?.into_raw(),
-                size_x: env.get_field_id(&vol_cls, "sizeX", "I").ok()?.into_raw(),
-                size_y: env.get_field_id(&vol_cls, "sizeY", "I").ok()?.into_raw(),
-                size_z: env.get_field_id(&vol_cls, "sizeZ", "I").ok()?.into_raw(),
-                min_x: env.get_field_id(&vol_cls, "minBlockX", "I").ok()?.into_raw(),
-                min_y: env.get_field_id(&vol_cls, "minBlockY", "I").ok()?.into_raw(),
-                min_z: env.get_field_id(&vol_cls, "minBlockZ", "I").ok()?.into_raw(),
-                step_x: env.get_field_id(&vol_cls, "stepBlockX", "I").ok()?.into_raw(),
-                step_y: env.get_field_id(&vol_cls, "stepBlockY", "I").ok()?.into_raw(),
-                step_z: env.get_field_id(&vol_cls, "stepBlockZ", "I").ok()?.into_raw(),
-                values: env.get_field_id(&buf_cls, "values", "[F").ok()?.into_raw(),
-            })
-        })
-        .as_ref()
-}
-
 /// Real MC 26.3 Mixin entrypoint for `PerlinNoise#addToVolume(DensityBuffer, DensityVolume, double, double, float)`.
 ///
-/// Uses cached `jfieldID`s (zero JNI string lookups), `GetPrimitiveArrayCritical`
+/// Uses declarative `#[mocha_bind]` cached JNI bindings, `GetPrimitiveArrayCritical`
 /// on `DensityBuffer.values` (`float[]`), precomputed Y tables, and Rayon column
 /// parallelism for large volumes.
 #[allow(clippy::too_many_arguments)]
@@ -772,18 +719,8 @@ pub fn add_perlin_to_volume_object(
                 if noise.is_null() || buf.is_null() || vol.is_null() {
                     return Ok::<_, NativeError>(false);
                 }
-                let Some(ids) = resolve_noise_field_ids(&mut env, noise, buf, vol) else {
-                    if env.exception_check().unwrap_or(false) {
-                        let _ = env.exception_clear();
-                    }
-                    return Ok(false);
-                };
 
-                // SAFETY: All `jfieldID`s were resolved from the exact declaring classes above.
-                let perms_obj = unsafe {
-                    env.get_field_unchecked(noise, JFieldID::from_raw(ids.perms), ReturnType::Array)?
-                        .l()?
-                };
+                let perms_obj = McPerlinNoise::perms(&mut env, noise)?;
                 if perms_obj.is_null() {
                     return Ok(false);
                 }
@@ -792,46 +729,21 @@ pub fn add_perlin_to_volume_object(
                 env.get_byte_array_region(&perms_arr, 0, &mut perms_i8)?;
                 let perms_u8: [u8; 256] = unsafe { std::mem::transmute(perms_i8) };
 
-                let offset_x = unsafe {
-                    env.get_field_unchecked(
-                        noise,
-                        JFieldID::from_raw(ids.offset_x),
-                        ReturnType::Primitive(Primitive::Double),
-                    )?
-                    .d()?
-                };
-                let offset_y = unsafe {
-                    env.get_field_unchecked(
-                        noise,
-                        JFieldID::from_raw(ids.offset_y),
-                        ReturnType::Primitive(Primitive::Double),
-                    )?
-                    .d()?
-                };
-                let offset_z = unsafe {
-                    env.get_field_unchecked(
-                        noise,
-                        JFieldID::from_raw(ids.offset_z),
-                        ReturnType::Primitive(Primitive::Double),
-                    )?
-                    .d()?
-                };
+                let offset_x = McPerlinNoise::offset_x(&mut env, noise)?;
+                let offset_y = McPerlinNoise::offset_y(&mut env, noise)?;
+                let offset_z = McPerlinNoise::offset_z(&mut env, noise)?;
 
-                let int_ty = ReturnType::Primitive(Primitive::Int);
-                let size_x = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.size_x), int_ty.clone())?.i()? } as usize;
-                let size_y = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.size_y), int_ty.clone())?.i()? } as usize;
-                let size_z = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.size_z), int_ty.clone())?.i()? } as usize;
-                let min_x = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.min_x), int_ty.clone())?.i()? };
-                let min_y = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.min_y), int_ty.clone())?.i()? };
-                let min_z = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.min_z), int_ty.clone())?.i()? };
-                let step_x = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.step_x), int_ty.clone())?.i()? };
-                let step_y = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.step_y), int_ty.clone())?.i()? };
-                let step_z = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.step_z), int_ty)?.i()? };
+                let size_x = McDensityVolume::size_x(&mut env, vol)? as usize;
+                let size_y = McDensityVolume::size_y(&mut env, vol)? as usize;
+                let size_z = McDensityVolume::size_z(&mut env, vol)? as usize;
+                let min_x = McDensityVolume::min_x(&mut env, vol)?;
+                let min_y = McDensityVolume::min_y(&mut env, vol)?;
+                let min_z = McDensityVolume::min_z(&mut env, vol)?;
+                let step_x = McDensityVolume::step_x(&mut env, vol)?;
+                let step_y = McDensityVolume::step_y(&mut env, vol)?;
+                let step_z = McDensityVolume::step_z(&mut env, vol)?;
 
-                let values_obj = unsafe {
-                    env.get_field_unchecked(buf, JFieldID::from_raw(ids.values), ReturnType::Array)?
-                        .l()?
-                };
+                let values_obj = McDensityBuffer::values(&mut env, buf)?;
                 if values_obj.is_null() {
                     return Ok(false);
                 }
@@ -841,7 +753,8 @@ pub fn add_perlin_to_volume_object(
                 let mut elems = unsafe {
                     env.get_array_elements_critical(&values_arr, ReleaseMode::CopyBack)?
                 };
-                let slice = unsafe { std::slice::from_raw_parts_mut(elems.as_mut_ptr(), elems.len()) };
+                let slice =
+                    unsafe { std::slice::from_raw_parts_mut(elems.as_mut_ptr(), elems.len()) };
 
                 add_perlin_to_volume_f32(
                     &perms_u8,
@@ -871,132 +784,6 @@ pub fn add_perlin_to_volume_object(
     })
 }
 
-
-/// Process-lifetime cached JNI IDs for MC 26.3 `NoiseStack`, `NoiseStack$Layer`,
-/// `PerlinNoise`, `SmearedPerlinNoise`, `DensityVolume`, `DensityBuffer`, and
-/// `System.identityHashCode`.
-struct StackFieldIds {
-    system_cls: GlobalRef,
-    identity_hash: jmethodID,
-    perlin_cls: GlobalRef,
-    smeared_cls: GlobalRef,
-    stack_layers: jfieldID,
-    layer_noise: jfieldID,
-    layer_freq: jfieldID,
-    layer_amp: jfieldID,
-    perms: jfieldID,
-    offset_x: jfieldID,
-    offset_y: jfieldID,
-    offset_z: jfieldID,
-    fudge_y_scale: jfieldID,
-    size_x: jfieldID,
-    size_y: jfieldID,
-    size_z: jfieldID,
-    min_x: jfieldID,
-    min_y: jfieldID,
-    min_z: jfieldID,
-    step_x: jfieldID,
-    step_y: jfieldID,
-    step_z: jfieldID,
-    values: jfieldID,
-}
-
-// SAFETY: GlobalRefs and `jfieldID`/`jmethodID` handles are valid across threads
-// for the lifetime of the JVM.
-unsafe impl Send for StackFieldIds {}
-unsafe impl Sync for StackFieldIds {}
-
-static STACK_FIELD_IDS: OnceLock<Option<StackFieldIds>> = OnceLock::new();
-
-fn resolve_stack_field_ids(
-    env: &mut mocha_jvm::jni::JNIEnv<'_>,
-    stack: &JObject<'_>,
-    buf: &JObject<'_>,
-    vol: &JObject<'_>,
-) -> Option<&'static StackFieldIds> {
-    STACK_FIELD_IDS
-        .get_or_init(|| {
-            let sys_cls = env.find_class("java/lang/System").ok()?;
-            let identity_hash = env
-                .get_static_method_id(&sys_cls, "identityHashCode", "(Ljava/lang/Object;)I")
-                .ok()?
-                .into_raw();
-            let system_cls = env.new_global_ref(&sys_cls).ok()?;
-
-            let perlin_local = env
-                .find_class("net/minecraft/world/level/levelgen/synth/PerlinNoise")
-                .ok()?;
-            let smeared_local = env
-                .find_class("net/minecraft/world/level/levelgen/synth/SmearedPerlinNoise")
-                .ok()?;
-            let layer_cls = env
-                .find_class("net/minecraft/world/level/levelgen/synth/NoiseStack$Layer")
-                .ok()?;
-
-            let stack_cls = env.get_object_class(stack).ok()?;
-            let buf_cls = env.get_object_class(buf).ok()?;
-            let vol_cls = env.get_object_class(vol).ok()?;
-
-            let stack_layers = env
-                .get_field_id(
-                    &stack_cls,
-                    "layers",
-                    "[Lnet/minecraft/world/level/levelgen/synth/NoiseStack$Layer;",
-                )
-                .ok()?
-                .into_raw();
-            let layer_noise = env
-                .get_field_id(
-                    &layer_cls,
-                    "noise",
-                    "Lnet/minecraft/world/level/levelgen/synth/Noise;",
-                )
-                .ok()?
-                .into_raw();
-            let layer_freq = env.get_field_id(&layer_cls, "frequency", "D").ok()?.into_raw();
-            let layer_amp = env.get_field_id(&layer_cls, "amplitude", "F").ok()?.into_raw();
-
-            let perms = env.get_field_id(&perlin_local, "perms", "[B").ok()?.into_raw();
-            let offset_x = env.get_field_id(&perlin_local, "offsetX", "D").ok()?.into_raw();
-            let offset_y = env.get_field_id(&perlin_local, "offsetY", "D").ok()?.into_raw();
-            let offset_z = env.get_field_id(&perlin_local, "offsetZ", "D").ok()?.into_raw();
-            let fudge_y_scale = env
-                .get_field_id(&smeared_local, "fudgeYScale", "D")
-                .ok()?
-                .into_raw();
-
-            let perlin_cls = env.new_global_ref(&perlin_local).ok()?;
-            let smeared_cls = env.new_global_ref(&smeared_local).ok()?;
-
-            Some(StackFieldIds {
-                system_cls,
-                identity_hash,
-                perlin_cls,
-                smeared_cls,
-                stack_layers,
-                layer_noise,
-                layer_freq,
-                layer_amp,
-                perms,
-                offset_x,
-                offset_y,
-                offset_z,
-                fudge_y_scale,
-                size_x: env.get_field_id(&vol_cls, "sizeX", "I").ok()?.into_raw(),
-                size_y: env.get_field_id(&vol_cls, "sizeY", "I").ok()?.into_raw(),
-                size_z: env.get_field_id(&vol_cls, "sizeZ", "I").ok()?.into_raw(),
-                min_x: env.get_field_id(&vol_cls, "minBlockX", "I").ok()?.into_raw(),
-                min_y: env.get_field_id(&vol_cls, "minBlockY", "I").ok()?.into_raw(),
-                min_z: env.get_field_id(&vol_cls, "minBlockZ", "I").ok()?.into_raw(),
-                step_x: env.get_field_id(&vol_cls, "stepBlockX", "I").ok()?.into_raw(),
-                step_y: env.get_field_id(&vol_cls, "stepBlockY", "I").ok()?.into_raw(),
-                step_z: env.get_field_id(&vol_cls, "stepBlockZ", "I").ok()?.into_raw(),
-                values: env.get_field_id(&buf_cls, "values", "[F").ok()?.into_raw(),
-            })
-        })
-        .as_ref()
-}
-
 struct CachedNoiseStack {
     id_hash: i32,
     stack_ref: GlobalRef,
@@ -1012,20 +799,9 @@ fn stack_cache() -> &'static RwLock<Vec<CachedNoiseStack>> {
 
 fn extract_or_lookup_stack_layers(
     env: &mut mocha_jvm::jni::JNIEnv<'_>,
-    ids: &StackFieldIds,
     stack: &JObject<'_>,
 ) -> Result<Option<Arc<Vec<NoiseLayerSpec>>>, NativeError> {
-    let sys_cls: &JClass<'_> = ids.system_cls.as_obj().into();
-    // SAFETY: `identity_hash` is `System.identityHashCode(Object)I`.
-    let id_hash = unsafe {
-        env.call_static_method_unchecked(
-            sys_cls,
-            JStaticMethodID::from_raw(ids.identity_hash),
-            ReturnType::Primitive(Primitive::Int),
-            &[JValue::Object(stack).as_jni()],
-        )?
-        .i()?
-    };
+    let id_hash = JavaSystem::identity_hash_code(env, stack)?;
 
     // Fast path: read-lock cache hit (0 field reads for all 8-16 layers!).
     {
@@ -1042,10 +818,7 @@ fn extract_or_lookup_stack_layers(
     }
 
     // Slow path (once per NoiseStack instance per world): extract all layers.
-    let layers_obj = unsafe {
-        env.get_field_unchecked(stack, JFieldID::from_raw(ids.stack_layers), ReturnType::Array)?
-            .l()?
-    };
+    let layers_obj = McNoiseStack::layers(env, stack)?;
     if layers_obj.is_null() {
         return Ok(None);
     }
@@ -1054,62 +827,27 @@ fn extract_or_lookup_stack_layers(
     let mut specs = Vec::with_capacity(len);
     let mut all_supported = len > 0;
 
-    let perlin_cls: &JClass<'_> = ids.perlin_cls.as_obj().into();
-    let smeared_cls: &JClass<'_> = ids.smeared_cls.as_obj().into();
-
     for i in 0..len {
         let layer_obj = env.get_object_array_element(&layers_arr, i as i32)?;
         if layer_obj.is_null() {
             all_supported = false;
             break;
         }
-        let noise_obj = unsafe {
-            env.get_field_unchecked(
-                &layer_obj,
-                JFieldID::from_raw(ids.layer_noise),
-                ReturnType::Object,
-            )?
-            .l()?
-        };
-        if noise_obj.is_null() || !env.is_instance_of(&noise_obj, perlin_cls)? {
+        let noise_obj = McNoiseStackLayer::noise(env, &layer_obj)?;
+        if noise_obj.is_null() || !McPerlinNoise::is_instance(env, &noise_obj)? {
             all_supported = false;
             break;
         }
-        let is_smeared = env.is_instance_of(&noise_obj, smeared_cls)?;
-        let fudge_y_scale = if is_smeared {
-            Some(unsafe {
-                env.get_field_unchecked(
-                    &noise_obj,
-                    JFieldID::from_raw(ids.fudge_y_scale),
-                    ReturnType::Primitive(Primitive::Double),
-                )?
-                .d()?
-            })
+        let fudge_y_scale = if McSmearedPerlinNoise::is_instance(env, &noise_obj)? {
+            Some(McSmearedPerlinNoise::fudge_y_scale(env, &noise_obj)?)
         } else {
             None
         };
 
-        let frequency = unsafe {
-            env.get_field_unchecked(
-                &layer_obj,
-                JFieldID::from_raw(ids.layer_freq),
-                ReturnType::Primitive(Primitive::Double),
-            )?
-            .d()?
-        };
-        let amplitude = unsafe {
-            env.get_field_unchecked(
-                &layer_obj,
-                JFieldID::from_raw(ids.layer_amp),
-                ReturnType::Primitive(Primitive::Float),
-            )?
-            .f()?
-        };
+        let frequency = McNoiseStackLayer::frequency(env, &layer_obj)?;
+        let amplitude = McNoiseStackLayer::amplitude(env, &layer_obj)?;
 
-        let perms_obj = unsafe {
-            env.get_field_unchecked(&noise_obj, JFieldID::from_raw(ids.perms), ReturnType::Array)?
-                .l()?
-        };
+        let perms_obj = McPerlinNoise::perms(env, &noise_obj)?;
         if perms_obj.is_null() {
             all_supported = false;
             break;
@@ -1119,30 +857,9 @@ fn extract_or_lookup_stack_layers(
         env.get_byte_array_region(&perms_arr, 0, &mut perms_i8)?;
         let perms_u8: [u8; 256] = unsafe { std::mem::transmute(perms_i8) };
 
-        let offset_x = unsafe {
-            env.get_field_unchecked(
-                &noise_obj,
-                JFieldID::from_raw(ids.offset_x),
-                ReturnType::Primitive(Primitive::Double),
-            )?
-            .d()?
-        };
-        let offset_y = unsafe {
-            env.get_field_unchecked(
-                &noise_obj,
-                JFieldID::from_raw(ids.offset_y),
-                ReturnType::Primitive(Primitive::Double),
-            )?
-            .d()?
-        };
-        let offset_z = unsafe {
-            env.get_field_unchecked(
-                &noise_obj,
-                JFieldID::from_raw(ids.offset_z),
-                ReturnType::Primitive(Primitive::Double),
-            )?
-            .d()?
-        };
+        let offset_x = McPerlinNoise::offset_x(env, &noise_obj)?;
+        let offset_y = McPerlinNoise::offset_y(env, &noise_obj)?;
+        let offset_z = McPerlinNoise::offset_z(env, &noise_obj)?;
 
         specs.push(NoiseLayerSpec::from_perms_256(
             &perms_u8,
@@ -1181,7 +898,7 @@ fn extract_or_lookup_stack_layers(
 /// Real MC 26.3 Mixin entrypoint for `NoiseStack#addToVolume(DensityBuffer, DensityVolume, double, double, float)`.
 ///
 /// Fuses ALL 8–16 octave layers (`PerlinNoise` and `SmearedPerlinNoise`) into
-/// **one** JNI call, **one** `WeakGlobalRef` cache lookup, **one**
+/// **one** JNI call, **one** `GlobalRef` cache lookup, **one**
 /// `GetPrimitiveArrayCritical` pin, and **one** L1-cache-hot AVX2+FMA+Rayon pass.
 #[allow(clippy::too_many_arguments)]
 #[mocha_native(class = crate::package::ENGINE_NOISE)]
@@ -1204,31 +921,21 @@ pub fn add_noise_stack_to_volume_object(
                 if stack.is_null() || buf.is_null() || vol.is_null() {
                     return Ok::<_, NativeError>(false);
                 }
-                let Some(ids) = resolve_stack_field_ids(&mut env, stack, buf, vol) else {
-                    if env.exception_check().unwrap_or(false) {
-                        let _ = env.exception_clear();
-                    }
-                    return Ok(false);
-                };
-                let Some(layers) = extract_or_lookup_stack_layers(&mut env, ids, stack)? else {
+                let Some(layers) = extract_or_lookup_stack_layers(&mut env, stack)? else {
                     return Ok(false);
                 };
 
-                let int_ty = ReturnType::Primitive(Primitive::Int);
-                let size_x = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.size_x), int_ty.clone())?.i()? } as usize;
-                let size_y = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.size_y), int_ty.clone())?.i()? } as usize;
-                let size_z = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.size_z), int_ty.clone())?.i()? } as usize;
-                let min_x = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.min_x), int_ty.clone())?.i()? };
-                let min_y = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.min_y), int_ty.clone())?.i()? };
-                let min_z = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.min_z), int_ty.clone())?.i()? };
-                let step_x = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.step_x), int_ty.clone())?.i()? };
-                let step_y = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.step_y), int_ty.clone())?.i()? };
-                let step_z = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.step_z), int_ty)?.i()? };
+                let size_x = McDensityVolume::size_x(&mut env, vol)? as usize;
+                let size_y = McDensityVolume::size_y(&mut env, vol)? as usize;
+                let size_z = McDensityVolume::size_z(&mut env, vol)? as usize;
+                let min_x = McDensityVolume::min_x(&mut env, vol)?;
+                let min_y = McDensityVolume::min_y(&mut env, vol)?;
+                let min_z = McDensityVolume::min_z(&mut env, vol)?;
+                let step_x = McDensityVolume::step_x(&mut env, vol)?;
+                let step_y = McDensityVolume::step_y(&mut env, vol)?;
+                let step_z = McDensityVolume::step_z(&mut env, vol)?;
 
-                let values_obj = unsafe {
-                    env.get_field_unchecked(buf, JFieldID::from_raw(ids.values), ReturnType::Array)?
-                        .l()?
-                };
+                let values_obj = McDensityBuffer::values(&mut env, buf)?;
                 if values_obj.is_null() {
                     return Ok(false);
                 }
@@ -1238,7 +945,8 @@ pub fn add_noise_stack_to_volume_object(
                 let mut elems = unsafe {
                     env.get_array_elements_critical(&values_arr, ReleaseMode::CopyBack)?
                 };
-                let slice = unsafe { std::slice::from_raw_parts_mut(elems.as_mut_ptr(), elems.len()) };
+                let slice =
+                    unsafe { std::slice::from_raw_parts_mut(elems.as_mut_ptr(), elems.len()) };
 
                 add_noise_stack_to_volume_f32(
                     &layers,
@@ -1265,13 +973,6 @@ pub fn add_noise_stack_to_volume_object(
     })
 }
 
-
-struct SmearedFieldId(jfieldID);
-unsafe impl Send for SmearedFieldId {}
-unsafe impl Sync for SmearedFieldId {}
-
-static SMEARED_FUDGE_FIELD_ID: OnceLock<Option<SmearedFieldId>> = OnceLock::new();
-
 /// Real MC 26.3 Mixin entrypoint for standalone `SmearedPerlinNoise#addToVolume`.
 #[allow(clippy::too_many_arguments)]
 #[mocha_native(class = crate::package::ENGINE_NOISE)]
@@ -1294,32 +995,8 @@ pub fn add_smeared_perlin_to_volume_object(
                 if noise.is_null() || buf.is_null() || vol.is_null() {
                     return Ok::<_, NativeError>(false);
                 }
-                let Some(ids) = resolve_noise_field_ids(&mut env, noise, buf, vol) else {
-                    if env.exception_check().unwrap_or(false) {
-                        let _ = env.exception_clear();
-                    }
-                    return Ok(false);
-                };
-                let Some(fudge_fid) = SMEARED_FUDGE_FIELD_ID
-                    .get_or_init(|| {
-                        let cls = env.get_object_class(noise).ok()?;
-                        Some(SmearedFieldId(
-                            env.get_field_id(&cls, "fudgeYScale", "D").ok()?.into_raw(),
-                        ))
-                    })
-                    .as_ref()
-                    .map(|f| f.0)
-                else {
-                    if env.exception_check().unwrap_or(false) {
-                        let _ = env.exception_clear();
-                    }
-                    return Ok(false);
-                };
 
-                let perms_obj = unsafe {
-                    env.get_field_unchecked(noise, JFieldID::from_raw(ids.perms), ReturnType::Array)?
-                        .l()?
-                };
+                let perms_obj = McPerlinNoise::perms(&mut env, noise)?;
                 if perms_obj.is_null() {
                     return Ok(false);
                 }
@@ -1328,27 +1005,22 @@ pub fn add_smeared_perlin_to_volume_object(
                 env.get_byte_array_region(&perms_arr, 0, &mut perms_i8)?;
                 let perms_u8: [u8; 256] = unsafe { std::mem::transmute(perms_i8) };
 
-                let dbl_ty = ReturnType::Primitive(Primitive::Double);
-                let offset_x = unsafe { env.get_field_unchecked(noise, JFieldID::from_raw(ids.offset_x), dbl_ty.clone())?.d()? };
-                let offset_y = unsafe { env.get_field_unchecked(noise, JFieldID::from_raw(ids.offset_y), dbl_ty.clone())?.d()? };
-                let offset_z = unsafe { env.get_field_unchecked(noise, JFieldID::from_raw(ids.offset_z), dbl_ty.clone())?.d()? };
-                let fudge_y_scale = unsafe { env.get_field_unchecked(noise, JFieldID::from_raw(fudge_fid), dbl_ty)?.d()? };
+                let offset_x = McPerlinNoise::offset_x(&mut env, noise)?;
+                let offset_y = McPerlinNoise::offset_y(&mut env, noise)?;
+                let offset_z = McPerlinNoise::offset_z(&mut env, noise)?;
+                let fudge_y_scale = McSmearedPerlinNoise::fudge_y_scale(&mut env, noise)?;
 
-                let int_ty = ReturnType::Primitive(Primitive::Int);
-                let size_x = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.size_x), int_ty.clone())?.i()? } as usize;
-                let size_y = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.size_y), int_ty.clone())?.i()? } as usize;
-                let size_z = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.size_z), int_ty.clone())?.i()? } as usize;
-                let min_x = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.min_x), int_ty.clone())?.i()? };
-                let min_y = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.min_y), int_ty.clone())?.i()? };
-                let min_z = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.min_z), int_ty.clone())?.i()? };
-                let step_x = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.step_x), int_ty.clone())?.i()? };
-                let step_y = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.step_y), int_ty.clone())?.i()? };
-                let step_z = unsafe { env.get_field_unchecked(vol, JFieldID::from_raw(ids.step_z), int_ty)?.i()? };
+                let size_x = McDensityVolume::size_x(&mut env, vol)? as usize;
+                let size_y = McDensityVolume::size_y(&mut env, vol)? as usize;
+                let size_z = McDensityVolume::size_z(&mut env, vol)? as usize;
+                let min_x = McDensityVolume::min_x(&mut env, vol)?;
+                let min_y = McDensityVolume::min_y(&mut env, vol)?;
+                let min_z = McDensityVolume::min_z(&mut env, vol)?;
+                let step_x = McDensityVolume::step_x(&mut env, vol)?;
+                let step_y = McDensityVolume::step_y(&mut env, vol)?;
+                let step_z = McDensityVolume::step_z(&mut env, vol)?;
 
-                let values_obj = unsafe {
-                    env.get_field_unchecked(buf, JFieldID::from_raw(ids.values), ReturnType::Array)?
-                        .l()?
-                };
+                let values_obj = McDensityBuffer::values(&mut env, buf)?;
                 if values_obj.is_null() {
                     return Ok(false);
                 }
@@ -1357,7 +1029,8 @@ pub fn add_smeared_perlin_to_volume_object(
                 let mut elems = unsafe {
                     env.get_array_elements_critical(&values_arr, ReleaseMode::CopyBack)?
                 };
-                let slice = unsafe { std::slice::from_raw_parts_mut(elems.as_mut_ptr(), elems.len()) };
+                let slice =
+                    unsafe { std::slice::from_raw_parts_mut(elems.as_mut_ptr(), elems.len()) };
 
                 let spec = NoiseLayerSpec::from_perms_256(
                     &perms_u8,
@@ -1566,96 +1239,66 @@ pub fn trilinear_interpolate_volume_f32(
     }
 }
 
-struct InterpIds {
-    input_field: jfieldID,
-    cell_xz_field: jfieldID,
-    cell_y_field: jfieldID,
-    vol_cls: GlobalRef,
-    vol_ctor: jmethodID,
-    size_x: jfieldID,
-    size_y: jfieldID,
-    size_z: jfieldID,
-    min_x: jfieldID,
-    min_y: jfieldID,
-    min_z: jfieldID,
-    buf_values: jfieldID,
-    acquire_buf: jmethodID,
-    scoped_close: jmethodID,
-    sampler_sample_vol: jmethodID,
-}
-
-unsafe impl Send for InterpIds {}
-unsafe impl Sync for InterpIds {}
-
-static INTERP_IDS: OnceLock<Option<InterpIds>> = OnceLock::new();
-
-fn resolve_interp_ids(
-    env: &mut mocha_jvm::jni::JNIEnv<'_>,
-    sampler: &JObject<'_>,
-    ctx_obj: &JObject<'_>,
-    buf: &JObject<'_>,
-    vol: &JObject<'_>,
-) -> Option<&'static InterpIds> {
-    INTERP_IDS
-        .get_or_init(|| {
-            let s_cls = env.get_object_class(sampler).ok()?;
-            let c_cls = env.get_object_class(ctx_obj).ok()?;
-            let b_cls = env.get_object_class(buf).ok()?;
-            let v_cls = env.get_object_class(vol).ok()?;
-            let ds_cls = env
-                .find_class("net/minecraft/world/level/levelgen/densityfunction/DensitySampler")
-                .ok()?;
-            let sb_cls = env
-                .find_class("net/minecraft/world/level/levelgen/densityfunction/ScopedDensityBuffer")
-                .ok()?;
-
-            Some(InterpIds {
-                input_field: env
-                    .get_field_id(
-                        &s_cls,
-                        "input",
-                        "Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler;",
-                    )
-                    .ok()?
-                    .into_raw(),
-                cell_xz_field: env.get_field_id(&s_cls, "cellSizeXz", "I").ok()?.into_raw(),
-                cell_y_field: env.get_field_id(&s_cls, "cellSizeY", "I").ok()?.into_raw(),
-                vol_ctor: env.get_method_id(&v_cls, "<init>", "(IIIIIIIII)V").ok()?.into_raw(),
-                size_x: env.get_field_id(&v_cls, "sizeX", "I").ok()?.into_raw(),
-                size_y: env.get_field_id(&v_cls, "sizeY", "I").ok()?.into_raw(),
-                size_z: env.get_field_id(&v_cls, "sizeZ", "I").ok()?.into_raw(),
-                min_x: env.get_field_id(&v_cls, "minBlockX", "I").ok()?.into_raw(),
-                min_y: env.get_field_id(&v_cls, "minBlockY", "I").ok()?.into_raw(),
-                min_z: env.get_field_id(&v_cls, "minBlockZ", "I").ok()?.into_raw(),
-                vol_cls: env.new_global_ref(&v_cls).ok()?,
-                buf_values: env.get_field_id(&b_cls, "values", "[F").ok()?.into_raw(),
-                acquire_buf: env
-                    .get_method_id(
-                        &c_cls,
-                        "acquireBuffer",
-                        "(Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)Lnet/minecraft/world/level/levelgen/densityfunction/ScopedDensityBuffer;",
-                    )
-                    .ok()?
-                    .into_raw(),
-                scoped_close: env.get_method_id(&sb_cls, "close", "()V").ok()?.into_raw(),
-                sampler_sample_vol: env
-                    .get_method_id(
-                        &ds_cls,
-                        "sampleVolume",
-                        "(Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)V",
-                    )
-                    .ok()?
-                    .into_raw(),
-            })
-        })
-        .as_ref()
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) trilinear interpolation over `float[]`.
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = crate::package::ENGINE_NOISE)]
+pub fn trilinear_interpolate_raw(
+    coarse: &[f32],
+    c_sx: i32,
+    c_sy: i32,
+    c_sz: i32,
+    c_min_x: i32,
+    c_min_y: i32,
+    c_min_z: i32,
+    dst: &mut [f32],
+    d_sx: i32,
+    d_sy: i32,
+    d_sz: i32,
+    d_min_x: i32,
+    d_min_y: i32,
+    d_min_z: i32,
+    cell_xz: i32,
+    cell_y: i32,
+) -> bool {
+    if !CremaModule::Noise.is_enabled()
+        || c_sx <= 0
+        || c_sy <= 0
+        || c_sz <= 0
+        || d_sx <= 0
+        || d_sy <= 0
+        || d_sz <= 0
+        || cell_xz <= 0
+        || cell_y <= 0
+    {
+        return false;
+    }
+    trilinear_interpolate_volume_f32(
+        coarse,
+        c_sx as usize,
+        c_sy as usize,
+        c_sz as usize,
+        c_min_x,
+        c_min_y,
+        c_min_z,
+        dst,
+        d_sx as usize,
+        d_sy as usize,
+        d_sz as usize,
+        d_min_x,
+        d_min_y,
+        d_min_z,
+        cell_xz as usize,
+        cell_y as usize,
+    );
+    stats::record_noise();
+    true
 }
 
 /// Real MC 26.3 Mixin entrypoint for `InterpolatedFunction$Sampler#sampleWithBlockStep`.
 ///
 /// Samples the coarse grid once via `input.sampleVolume(...)`, then expands the
 /// entire 3D density volume (e.g. 16×384×16 = 98,304 floats) using a collapsed-XZ
-/// Rayon trilinear interpolation kernel.
+/// Rayon trilinear interpolation kernel and declarative `#[mocha_bind]` bindings.
 #[mocha_native(class = crate::package::ENGINE_NOISE)]
 pub fn interpolate_block_step_object(
     ctx: &mut NativeContext,
@@ -1679,41 +1322,19 @@ pub fn interpolate_block_step_object(
                     {
                         return Ok::<_, NativeError>(false);
                     }
-                    let Some(ids) = resolve_interp_ids(&mut env, sampler, s_ctx, dst_buf, dst_vol)
-                    else {
-                        if env.exception_check().unwrap_or(false) {
-                            let _ = env.exception_clear();
-                        }
-                        return Ok(false);
-                    };
 
-                    let int_ty = ReturnType::Primitive(Primitive::Int);
-                    let cell_xz = unsafe {
-                        env.get_field_unchecked(
-                            sampler,
-                            JFieldID::from_raw(ids.cell_xz_field),
-                            int_ty.clone(),
-                        )?
-                        .i()?
-                    };
-                    let cell_y = unsafe {
-                        env.get_field_unchecked(
-                            sampler,
-                            JFieldID::from_raw(ids.cell_y_field),
-                            int_ty.clone(),
-                        )?
-                        .i()?
-                    };
+                    let cell_xz = McInterpolatedSampler::cell_size_xz(&mut env, sampler)?;
+                    let cell_y = McInterpolatedSampler::cell_size_y(&mut env, sampler)?;
                     if cell_xz <= 0 || cell_y <= 0 {
                         return Ok(false);
                     }
 
-                    let d_sx = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.size_x), int_ty.clone())?.i()? };
-                    let d_sy = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.size_y), int_ty.clone())?.i()? };
-                    let d_sz = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.size_z), int_ty.clone())?.i()? };
-                    let d_min_x = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.min_x), int_ty.clone())?.i()? };
-                    let d_min_y = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.min_y), int_ty.clone())?.i()? };
-                    let d_min_z = unsafe { env.get_field_unchecked(dst_vol, JFieldID::from_raw(ids.min_z), int_ty)?.i()? };
+                    let d_sx = McDensityVolume::size_x(&mut env, dst_vol)?;
+                    let d_sy = McDensityVolume::size_y(&mut env, dst_vol)?;
+                    let d_sz = McDensityVolume::size_z(&mut env, dst_vol)?;
+                    let d_min_x = McDensityVolume::min_x(&mut env, dst_vol)?;
+                    let d_min_y = McDensityVolume::min_y(&mut env, dst_vol)?;
+                    let d_min_z = McDensityVolume::min_z(&mut env, dst_vol)?;
 
                     if d_sx <= 0 || d_sy <= 0 || d_sz <= 0 {
                         return Ok(false);
@@ -1730,89 +1351,43 @@ pub fn interpolate_block_step_object(
                     let max_cy = max_y.div_euclid(cell_y);
                     let max_cz = max_z.div_euclid(cell_xz);
 
-                    let c_sx = (max_cx - min_cx + 1) + if max_x.rem_euclid(cell_xz) != 0 { 1 } else { 0 };
-                    let c_sy = (max_cy - min_cy + 1) + if max_y.rem_euclid(cell_y) != 0 { 1 } else { 0 };
-                    let c_sz = (max_cz - min_cz + 1) + if max_z.rem_euclid(cell_xz) != 0 { 1 } else { 0 };
+                    let c_sx =
+                        (max_cx - min_cx + 1) + if max_x.rem_euclid(cell_xz) != 0 { 1 } else { 0 };
+                    let c_sy =
+                        (max_cy - min_cy + 1) + if max_y.rem_euclid(cell_y) != 0 { 1 } else { 0 };
+                    let c_sz =
+                        (max_cz - min_cz + 1) + if max_z.rem_euclid(cell_xz) != 0 { 1 } else { 0 };
 
                     let c_min_x = min_cx * cell_xz;
                     let c_min_y = min_cy * cell_y;
                     let c_min_z = min_cz * cell_xz;
 
-                    let vol_cls: &JClass<'_> = ids.vol_cls.as_obj().into();
-                    let coarse_vol = unsafe {
-                        env.new_object_unchecked(
-                            vol_cls,
-                            JMethodID::from_raw(ids.vol_ctor),
-                            &[
-                                JValue::Int(c_sx).as_jni(),
-                                JValue::Int(c_sy).as_jni(),
-                                JValue::Int(c_sz).as_jni(),
-                                JValue::Int(c_min_x).as_jni(),
-                                JValue::Int(c_min_y).as_jni(),
-                                JValue::Int(c_min_z).as_jni(),
-                                JValue::Int(cell_xz).as_jni(),
-                                JValue::Int(cell_y).as_jni(),
-                                JValue::Int(cell_xz).as_jni(),
-                            ],
-                        )?
-                    };
+                    let coarse_vol = McDensityVolume::new(
+                        &mut env, c_sx, c_sy, c_sz, c_min_x, c_min_y, c_min_z, cell_xz, cell_y,
+                        cell_xz,
+                    )?;
 
-                    let coarse_buf = unsafe {
-                        env.call_method_unchecked(
-                            s_ctx,
-                            JMethodID::from_raw(ids.acquire_buf),
-                            ReturnType::Object,
-                            &[JValue::Object(&coarse_vol).as_jni()],
-                        )?
-                        .l()?
-                    };
+                    let coarse_buf = McSamplerContext::acquire_buffer(&mut env, s_ctx, &coarse_vol)?;
                     if coarse_buf.is_null() {
                         return Ok(false);
                     }
 
-                    let input_sampler = unsafe {
-                        env.get_field_unchecked(
-                            sampler,
-                            JFieldID::from_raw(ids.input_field),
-                            ReturnType::Object,
-                        )?
-                        .l()?
-                    };
-                    let sample_res = unsafe {
-                        env.call_method_unchecked(
-                            &input_sampler,
-                            JMethodID::from_raw(ids.sampler_sample_vol),
-                            ReturnType::Primitive(Primitive::Void),
-                            &[
-                                JValue::Object(s_ctx).as_jni(),
-                                JValue::Object(&coarse_buf).as_jni(),
-                                JValue::Object(&coarse_vol).as_jni(),
-                            ],
-                        )
-                    };
+                    let input_sampler = McInterpolatedSampler::input(&mut env, sampler)?;
+                    let sample_res = McDensitySampler::sample_volume(
+                        &mut env,
+                        &input_sampler,
+                        s_ctx,
+                        &coarse_buf,
+                        &coarse_vol,
+                    );
 
                     let mut ok = false;
                     if sample_res.is_ok() {
-                        let c_vals_obj = unsafe {
-                            env.get_field_unchecked(
-                                &coarse_buf,
-                                JFieldID::from_raw(ids.buf_values),
-                                ReturnType::Array,
-                            )?
-                            .l()?
-                        };
-                        let d_vals_obj = unsafe {
-                            env.get_field_unchecked(
-                                dst_buf,
-                                JFieldID::from_raw(ids.buf_values),
-                                ReturnType::Array,
-                            )?
-                            .l()?
-                        };
+                        let c_vals_obj = McDensityBuffer::values(&mut env, &coarse_buf)?;
+                        let d_vals_obj = McDensityBuffer::values(&mut env, dst_buf)?;
                         if !c_vals_obj.is_null() && !d_vals_obj.is_null() {
                             let c_arr = JFloatArray::from(c_vals_obj);
                             let d_arr = JFloatArray::from(d_vals_obj);
-                            // Copy small coarse grid (~2.5 KiB) first, then pin dst_buf with Critical.
                             let c_len = (c_sx * c_sy * c_sz) as usize;
                             let mut c_vec = vec![0.0f32; c_len];
                             env.get_float_array_region(&c_arr, 0, &mut c_vec)?;
@@ -1850,15 +1425,7 @@ pub fn interpolate_block_step_object(
                         }
                     }
 
-                    // Always return the ScopedDensityBuffer to the pool.
-                    let _ = unsafe {
-                        env.call_method_unchecked(
-                            &coarse_buf,
-                            JMethodID::from_raw(ids.scoped_close),
-                            ReturnType::Primitive(Primitive::Void),
-                            &[],
-                        )
-                    };
+                    let _ = McScopedDensityBuffer::close(&mut env, &coarse_buf);
 
                     if ok {
                         stats::record_noise();

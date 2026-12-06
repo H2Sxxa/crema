@@ -11,14 +11,20 @@ use std::sync::{Mutex, OnceLock};
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JObject};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, Object, mocha_class, mocha_native};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
 
-use crate::bindings::jdk::{self, JInvocationHandler, JMethod};
+use crate::bindings::jdk;
 use crate::bindings::mc_gui::{
-    FABRIC_GUI, FabricDrawContext, FabricScreen, FabricText, GUI_FABRIC_121, GUI_MC26,
-    GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI, Mc26GuiGraphicsExtractor, MojmapComponent,
-    MojmapGuiGraphics, MojmapScreen,
+    FABRIC_GUI, GUI_FABRIC_121, GUI_MC26, GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI,
 };
+mocha_jvm::if_pack! {
+    use mocha_jvm::Object;
+    use crate::bindings::jdk::{JInvocationHandler, JMethod};
+    use crate::bindings::mc_gui::{
+        FabricDrawContext, FabricScreen, FabricText, Mc26GuiGraphicsExtractor, MojmapComponent,
+        MojmapGuiGraphics, MojmapScreen,
+    };
+}
 use crate::config::{CremaConfig, get_module_enabled, reset_config, set_module_enabled};
 use crate::{stats, versions};
 
@@ -193,7 +199,6 @@ enum ButtonAction {
 struct ToggleButtonRef {
     button: GlobalRef,
     key: &'static str,
-    lang_key: &'static str,
     content_y: i32,
 }
 
@@ -330,13 +335,12 @@ fn register_button(
     if let Ok(mut map) = action_map().lock() {
         map.insert(hash, action);
     }
-    if let Some((key, lang_key, content_y)) = tile_meta {
+    if let Some((key, _lang_key, content_y)) = tile_meta {
         let global = env.new_global_ref(&button)?;
         if let Ok(mut list) = toggle_buttons().lock() {
             list.push(ToggleButtonRef {
                 button: global,
                 key,
-                lang_key,
                 content_y,
             });
         }

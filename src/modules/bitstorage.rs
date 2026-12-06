@@ -24,7 +24,6 @@ use crate::config::CremaModule;
 use crate::stats;
 
 thread_local! {
-    static WORD_SCRATCH: RefCell<Vec<i64>> = RefCell::new(Vec::with_capacity(1024));
     static REENCODE_SCRATCH: RefCell<Vec<i32>> = RefCell::new(Vec::with_capacity(4096));
 }
 
@@ -251,6 +250,24 @@ fn resolve_packed_array_fields(
         .as_ref()
 }
 
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) entrypoint for
+/// `SimpleBitStorage#unpack(int[])`.
+///
+/// On Java 22+ (including MC 26.3 / Java 25), Mocha automatically binds this
+/// function via FFM `critical(true)` with zero-copy `MemorySegment.ofArray`
+/// pointers and zero JNI crossings. On Java 17–21 it automatically falls back
+/// to `GetPrimitiveArrayCritical` JNI.
+#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
+pub fn unpack_bit_storage_raw(data: &[u64], bits: i32, size: i32, out: &mut [i32]) -> bool {
+    if !CremaModule::BitStorage.is_enabled() || !(1..=16).contains(&bits) || size <= 0 {
+        return false;
+    }
+    let count = (size as usize).min(out.len());
+    unpack_bit_storage(data, bits as u32, count, out);
+    stats::record_bitstorage(count);
+    true
+}
+
 /// Real Minecraft Mixin entrypoint for `PackedIntegerArray.writePaletteIndices(int[] out)`
 /// (`SimpleBitStorage.unpack(int[])`).
 ///
@@ -315,33 +332,31 @@ pub fn unpack_packed_array_object(
             let j_data = JLongArray::from(data_obj);
             let j_out = <&JIntArray>::from(out_obj);
 
-            let word_len = env.get_array_length(&j_data)? as usize;
             let out_len = env.get_array_length(j_out)? as usize;
             let count = (size as usize).min(out_len);
 
-            WORD_SCRATCH.with(|cell| {
-                let mut words_buf = cell.borrow_mut();
-                words_buf.resize(word_len, 0);
-                env.get_long_array_region(&j_data, 0, &mut words_buf)?;
+            // SAFETY: Both `j_data` and `j_out` are live primitive arrays; zero JNI calls
+            // occur while the critical array locks are held.
+            let mut env2 = unsafe { env.unsafe_clone() };
+            let data_elems = unsafe {
+                env.get_array_elements_critical(&j_data, ReleaseMode::NoCopyBack)?
+            };
+            let mut out_elems = unsafe {
+                env2.get_array_elements_critical(j_out, ReleaseMode::CopyBack)?
+            };
+            let words_u64 = unsafe {
+                std::slice::from_raw_parts(data_elems.as_ptr() as *const u64, data_elems.len())
+            };
+            let out_slice = unsafe {
+                std::slice::from_raw_parts_mut(out_elems.as_mut_ptr(), out_elems.len())
+            };
 
-                // SAFETY: `j_out` is a live primitive `int[]`; no JNI calls occur
-                // while the critical array lock is held.
-                let mut out_elems = unsafe {
-                    env.get_array_elements_critical(j_out, ReleaseMode::CopyBack)?
-                };
-                let words_u64 = unsafe {
-                    std::slice::from_raw_parts(words_buf.as_ptr() as *const u64, words_buf.len())
-                };
-                let out_slice = unsafe {
-                    std::slice::from_raw_parts_mut(out_elems.as_mut_ptr(), out_elems.len())
-                };
+            unpack_bit_storage(words_u64, bits as u32, count, out_slice);
+            drop(out_elems);
+            drop(data_elems);
 
-                unpack_bit_storage(words_u64, bits as u32, count, out_slice);
-                drop(out_elems);
-
-                stats::record_bitstorage(count);
-                Ok(true)
-            })
+            stats::record_bitstorage(count);
+            Ok(true)
         })
     })?;
 

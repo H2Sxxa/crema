@@ -7,16 +7,14 @@
 //! pairs in near-$O(N)$ time.
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
 
-use mocha_jvm::jni::objects::{GlobalRef, JMethodID, JObject, JValue};
-use mocha_jvm::jni::signature::{Primitive, ReturnType};
-use mocha_jvm::jni::sys::jmethodID;
+use mocha_jvm::jni::objects::JObject;
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
 
 use crate::bindings::jdk::JavaUtilList;
 use crate::bindings::mc::{
-    McAabb, McClassInstanceMultiMap, McEntity, McEntityAccess, McEntitySection,
+    McAabb, McAbortableIterationConsumer, McClassInstanceMultiMap, McContinuation, McEntity,
+    McEntityAccess, McEntitySection,
 };
 use crate::buffer::{read_f64_ne, with_direct_bytes, with_direct_bytes_mut, write_i32_ne};
 use crate::config::CremaModule;
@@ -294,81 +292,52 @@ pub fn batch_aabb_collisions(
     })
 }
 
-struct ContinuationIds {
-    consumer_accept: jmethodID,
-    cont_should_abort: jmethodID,
-    cont_continue: GlobalRef,
-    cont_abort: GlobalRef,
-}
-
-unsafe impl Send for ContinuationIds {}
-unsafe impl Sync for ContinuationIds {}
-
-static CONTINUATION_IDS: OnceLock<Option<ContinuationIds>> = OnceLock::new();
-
-fn resolve_continuation_ids(
-    env: &mut mocha_jvm::jni::JNIEnv<'_>,
-) -> Option<&'static ContinuationIds> {
-    CONTINUATION_IDS
-        .get_or_init(|| {
-            // MC 26.x uses `net/minecraft/util/Continuation`; MC 1.21.x uses `AbortableIterationConsumer$Continuation`.
-            let (cont_cls, cont_desc) =
-                if let Ok(c) = env.find_class("net/minecraft/util/Continuation") {
-                    (c, "Lnet/minecraft/util/Continuation;")
-                } else {
-                    if env.exception_check().unwrap_or(false) {
-                        let _ = env.exception_clear();
-                    }
-                    let c = env
-                        .find_class("net/minecraft/util/AbortableIterationConsumer$Continuation")
-                        .ok()?;
-                    (
-                        c,
-                        "Lnet/minecraft/util/AbortableIterationConsumer$Continuation;",
-                    )
-                };
-
-            let cons_cls = env
-                .find_class("net/minecraft/util/AbortableIterationConsumer")
-                .ok()?;
-            let accept_sig = format!("(Ljava/lang/Object;){cont_desc}");
-            let consumer_accept = env
-                .get_method_id(&cons_cls, "accept", &accept_sig)
-                .ok()?
-                .into_raw();
-            let cont_should_abort = env
-                .get_method_id(&cont_cls, "shouldAbort", "()Z")
-                .ok()?
-                .into_raw();
-
-            let cont_continue_local = env
-                .get_static_field(&cont_cls, "CONTINUE", cont_desc)
-                .ok()?
-                .l()
-                .ok()?;
-            let cont_continue = env.new_global_ref(&cont_continue_local).ok()?;
-            let cont_abort_local = env
-                .get_static_field(&cont_cls, "ABORT", cont_desc)
-                .ok()?
-                .l()
-                .ok()?;
-            let cont_abort = env.new_global_ref(&cont_abort_local).ok()?;
-
-            Some(ContinuationIds {
-                consumer_accept,
-                cont_should_abort,
-                cont_continue,
-                cont_abort,
-            })
-        })
-        .as_ref()
-}
-
-/// Real MC 26.3 / Mojmap Mixin entrypoint for `EntitySection#getEntities(AABB, AbortableIterationConsumer)`.
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) branchless AABB batch filter.
 ///
-/// Uses declarative `#[mocha_java]` cached JNI bindings (`McEntitySection`,
-/// `McEntity`, `McAabb`, `JavaUtilList`) to eliminate `Iterator` allocation and
-/// `AABB#intersects` virtual dispatch.
+/// `aabbs` contains `count * 6` contiguous `f64` values (`minX, minY, minZ, maxX, maxY, maxZ`).
+/// Writes intersecting indices into `out_indices` and returns the hit count (or `-1` if disabled).
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = crate::package::ENGINE_COLLISION)]
+pub fn filter_aabb_batch_raw(
+    aabbs: &[f64],
+    count: i32,
+    q_min_x: f64,
+    q_min_y: f64,
+    q_min_z: f64,
+    q_max_x: f64,
+    q_max_y: f64,
+    q_max_z: f64,
+    out_indices: &mut [i32],
+) -> i32 {
+    if !CremaModule::Collision.is_enabled() || count <= 0 {
+        return -1;
+    }
+    let n = (count as usize).min(aabbs.len() / 6);
+    let max_out = out_indices.len();
+    let mut hits = 0usize;
+    for i in 0..n {
+        let b = i * 6;
+        if aabbs[b] < q_max_x
+            && aabbs[b + 3] > q_min_x
+            && aabbs[b + 2] < q_max_z
+            && aabbs[b + 5] > q_min_z
+            && aabbs[b + 1] < q_max_y
+            && aabbs[b + 4] > q_min_y
+            && hits < max_out
+        {
+            out_indices[hits] = i as i32;
+            hits += 1;
+        }
+    }
+    stats::record_collision();
+    hits as i32
+}
+
+/// Real MC 26.3 Mixin entrypoint for `EntitySection#getEntities(AABB, AbortableIterationConsumer)`.
+///
+/// Uses declarative `#[mocha_bind]` cached JNI bindings (`McEntitySection`,
+/// `McEntity`, `McAabb`, `McAbortableIterationConsumer`, `McContinuation`,
+/// `JavaUtilList`) with zero manual `jfieldID`/`jmethodID` boilerplate.
 #[mocha_native(class = crate::package::ENGINE_COLLISION)]
 pub fn filter_entity_section_aabb_object(
     ctx: &mut NativeContext,
@@ -386,12 +355,6 @@ pub fn filter_entity_section_aabb_object(
                 if section.is_null() || aabb.is_null() || consumer.is_null() {
                     return Ok::<_, NativeError>(JObject::null());
                 }
-                let Some(ids) = resolve_continuation_ids(&mut env) else {
-                    if env.exception_check().unwrap_or(false) {
-                        let _ = env.exception_clear();
-                    }
-                    return Ok(JObject::null());
-                };
 
                 let storage_obj = McEntitySection::storage(&mut env, section)?;
                 if storage_obj.is_null() {
@@ -405,7 +368,7 @@ pub fn filter_entity_section_aabb_object(
                 let len = JavaUtilList::size(&mut env, &list_obj)?;
                 if len <= 0 {
                     stats::record_collision();
-                    return Ok(env.new_local_ref(ids.cont_continue.as_obj())?);
+                    return McContinuation::continue_val(&mut env);
                 }
 
                 let q_min_x = McAabb::min_x(&mut env, aabb)?;
@@ -436,34 +399,15 @@ pub fn filter_entity_section_aabb_object(
                     if McAabb::min_y(&mut env, &ebb)? >= q_max_y { continue; }
                     if McAabb::max_y(&mut env, &ebb)? <= q_min_y { continue; }
 
-                    let cont = unsafe {
-                        env.call_method_unchecked(
-                            consumer,
-                            JMethodID::from_raw(ids.consumer_accept),
-                            ReturnType::Object,
-                            &[JValue::Object(&ent).as_jni()],
-                        )?
-                        .l()?
-                    };
-                    if !cont.is_null() {
-                        let abort = unsafe {
-                            env.call_method_unchecked(
-                                &cont,
-                                JMethodID::from_raw(ids.cont_should_abort),
-                                ReturnType::Primitive(Primitive::Boolean),
-                                &[],
-                            )?
-                            .z()?
-                        };
-                        if abort {
-                            stats::record_collision();
-                            return Ok(env.new_local_ref(ids.cont_abort.as_obj())?);
-                        }
+                    let cont = McAbortableIterationConsumer::accept_mc26(&mut env, consumer, &ent)?;
+                    if !cont.is_null() && McContinuation::should_abort(&mut env, &cont)? {
+                        stats::record_collision();
+                        return McContinuation::abort_val(&mut env);
                     }
                 }
 
                 stats::record_collision();
-                Ok(env.new_local_ref(ids.cont_continue.as_obj())?)
+                McContinuation::continue_val(&mut env)
             })
         })
     });
