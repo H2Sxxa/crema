@@ -8,14 +8,20 @@ Every module is independently toggleable at startup (`config/crema.toml`) or liv
 
 | Module | Config Key | MC 26.3 Mixin / Native Bridge | Zero-JNI FFM Entrypoint | Technique |
 |---|---|---|---|---|
-| **3D Terrain Noise** | `noise_enabled` | `NoiseStackMixin`, `SmearedPerlinNoiseMixin`, `NoiseMixin`, `InterpolatedSamplerMixin` (`NoiseNative`) | `trilinear_interpolate_raw` | Fused multi-octave AVX2+FMA+Rayon with collapsed-XZ Y-runs & `GlobalRef` stack cache |
-| **Chunk Lighting** | `lighting_enabled` | `LightSourceScanMixin` (`LightingNative`) | `scan_light_section_raw` | Palette-filtered SWAR light-source scanner + Starlight-style off-heap zero-GC BFS |
-| **Entity Collision** | `collision_enabled` | `EntitySectionCollisionMixin` (`CollisionNative`) | `filter_aabb_batch_raw` | Zero-Iterator cached-`#[mocha_bind]` AABB filtering + zero-alloc CSR spatial hash grid |
-| **Zlib Compression** | `compression_enabled` | `RegionDecompressMixin`, `RegionCompressMixin`, `CompressionMixin` (`CompressionNative`) | `deflate_zlib_raw`, `inflate_zlib_raw` | Pure-Rust `zlib-rs` SIMD Deflate/Inflate + zero-JNI `CremaDeflateOutputStream` |
-| **BitStorage Palette** | `bitstorage_enabled` | `BitStorageMixin`, `PalettedContainerCountMixin`, `PalettedReencodeMixin` (`BitStorageNative`) | `unpack_bit_storage_raw` | Specialized 4/5/6/8-bit SWAR unpack (0-JNI FFM in Mojmap/MC 26.3), zero-GC stack histogram & 256-entry LUT reencode |
-| **Chunk Meshing** | `meshing_enabled` | `VisGraphMixin` (`MeshingNative`) | `resolve_vis_graph_raw` | Stack-allocated 64-bit bitwise `VisGraph#resolve()` flood-fill + binary 6-face row-mask culling |
+| **3D Terrain Noise & DensityDAG** | `noise_enabled` | `DensityDagMixin`, `NoiseStackMixin`, `SmearedPerlinNoiseMixin`, `NoiseMixin`, `InterpolatedSamplerMixin` (`NoiseNative`) | `trilinear_interpolate_raw` | Whole-DAG SSA compiler with 2D hoisting + AVX2+FMA+Rayon column VM (**33.3x** real speedup) |
+| **Chunk Lighting** | `lighting_enabled` | `LightSourceScanMixin`, `SkyLightSourcesMixin`, `BlockLightPropagateMixin` (`LightingNative`) | `scan_light_section_raw`, `propagate_section_light_raw` | Palette-first SWAR scanner, top-down sky-light heightmap fill & intra-section 4-bit nibble 3D BFS |
+| **Redstone Wire Solver** | `redstone_enabled` | `RedstoneWireMixin` (`RedstoneNative`) | `solve_redstone_graph_raw` | Alternate-Current-style 16-bucket $O(V+E)$ topological solver with minimal-diff writeback |
+| **Entity Collision & Pathfinder** | `collision_enabled` | `EntitySectionCollisionMixin` (`CollisionNative`, `PathfinderNative`) | `filter_aabb_batch_raw`, `resolve_entity_pushes_raw`, `astar_grid_3d_raw` | Zero-Iterator cached-`#[mocha_bind]` AABB filter, $O(N)$ spatial-hash push & flat generation-stamped 3D A\* |
+| **Zlib Compression** | `compression_enabled` | `RegionDecompressMixin`, `RegionCompressMixin`, `CompressionMixin` (`CompressionNative`) | `deflate_zlib_raw`, `inflate_zlib_raw` | Pure-Rust `zlib-rs` SIMD Deflate/Inflate (**18.2x** deflate) + zero-JNI `CremaDeflateOutputStream` |
+| **BitStorage & Heightmaps** | `bitstorage_enabled` | `BitStorageMixin`, `PalettedContainerCountMixin`, `PalettedReencodeMixin`, `HeightmapPrimeMixin` (`BitStorageNative`) | `unpack_bit_storage_raw` | Specialized 4/5/6/8-bit SWAR unpack (**6.8x**), LUT reencode & fused multi-heightmap priming |
+| **Chunk Meshing** | `meshing_enabled` | `VisGraphMixin`, `SectionCompilerMixin` (`MeshingNative`) | `resolve_vis_graph_raw`, `cull_section_faces_raw` | 64-bit bitwise `VisGraph#resolve()`, binary row-mask culling & O(palette) Empty/Buried `SectionCompiler` fast-path |
 | **Version Mixin Plugin** | `dynamic_mixin_enabled` | `CremaMixinPlugin` (`CremaTransformer`) | — | Classload-free `IMixinConfigPlugin` gating `intermediary.*` / `mojmap121.*` / `mc26.*` |
 | **HUD Overlay** | `hud_overlay_enabled` (default `false`) | `HudOverlayMixin` (`CremaConfigScreenBridge`) | — | Compact vertical top-left card with `K/M/B/T` live counters |
+
+## Documentation
+
+- [**Technical Details & Architecture**](docs/TECHNICAL_DETAILS.md) — Subsystem designs, Panama FFM + JNI fallback, declarative `#[mocha_bind]`, and reference inspirations (Starlight, Alternate Current, Lithium, Sodium, C2ME, `zlib-rs`).
+- [**Benchmarks & Performance Analysis**](docs/BENCHMARKS.md) — Real Java 25 C2 vs. Crema Rust FFM measurements, end-to-end MC 26.3 `DensityDAG` numbers, and honest micro-kernel trade-offs.
 
 ## Zero-JNI Panama FFM & Declarative `#[mocha_bind]` Architecture
 
