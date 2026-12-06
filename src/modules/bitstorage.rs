@@ -9,13 +9,15 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use mocha_jvm::jni::objects::{
-    GlobalRef, JClass, JFieldID, JIntArray, JLongArray, JMethodID, JObject, JObjectArray,
-    JStaticMethodID, JValue, ReleaseMode,
-};
+use mocha_jvm::jni::objects::{JFieldID, JIntArray, JLongArray, JObject, JObjectArray, ReleaseMode};
 use mocha_jvm::jni::signature::{Primitive, ReturnType};
-use mocha_jvm::jni::sys::{jfieldID, jmethodID};
+use mocha_jvm::jni::sys::jfieldID;
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
+
+use crate::bindings::mc::{
+    McCountConsumer, McPalette, McPaletteResize, McPalettedContainer, McPalettedContainerData,
+    McSimpleBitStorage,
+};
 
 use crate::buffer::{read_i64_ne, with_direct_bytes, with_direct_bytes_mut, write_i32_ne};
 use crate::config::CremaModule;
@@ -443,100 +445,11 @@ pub fn count_bit_storage_histogram(words: &[u64], bits: u32, count: usize, hist:
     }
 }
 
-struct PalettedCountIds {
-    container_data: jfieldID,
-    data_storage: jfieldID,
-    data_palette: jfieldID,
-    simple_storage_cls: GlobalRef,
-    storage_data: jfieldID,
-    storage_bits: jfieldID,
-    storage_size: jfieldID,
-    palette_get_size: jmethodID,
-    palette_value_for: jmethodID,
-    consumer_accept: jmethodID,
-}
-
-unsafe impl Send for PalettedCountIds {}
-unsafe impl Sync for PalettedCountIds {}
-
-static PALETTED_COUNT_IDS: OnceLock<Option<PalettedCountIds>> = OnceLock::new();
-
-fn resolve_paletted_count_ids(
-    env: &mut mocha_jvm::jni::JNIEnv<'_>,
-    container: &JObject<'_>,
-) -> Option<&'static PalettedCountIds> {
-    PALETTED_COUNT_IDS
-        .get_or_init(|| {
-            let container_cls = env.get_object_class(container).ok()?;
-            let container_data = env
-                .get_field_id(
-                    &container_cls,
-                    "data",
-                    "Lnet/minecraft/world/level/chunk/PalettedContainer$Data;",
-                )
-                .ok()?
-                .into_raw();
-
-            let data_cls = env
-                .find_class("net/minecraft/world/level/chunk/PalettedContainer$Data")
-                .ok()?;
-            let data_storage = env
-                .get_field_id(&data_cls, "storage", "Lnet/minecraft/util/BitStorage;")
-                .ok()?
-                .into_raw();
-            let data_palette = env
-                .get_field_id(
-                    &data_cls,
-                    "palette",
-                    "Lnet/minecraft/world/level/chunk/Palette;",
-                )
-                .ok()?
-                .into_raw();
-
-            let simple_local = env.find_class("net/minecraft/util/SimpleBitStorage").ok()?;
-            let storage_data = env.get_field_id(&simple_local, "data", "[J").ok()?.into_raw();
-            let storage_bits = env.get_field_id(&simple_local, "bits", "I").ok()?.into_raw();
-            let storage_size = env.get_field_id(&simple_local, "size", "I").ok()?.into_raw();
-            let simple_storage_cls = env.new_global_ref(&simple_local).ok()?;
-
-            let palette_cls = env.find_class("net/minecraft/world/level/chunk/Palette").ok()?;
-            let palette_get_size = env
-                .get_method_id(&palette_cls, "getSize", "()I")
-                .ok()?
-                .into_raw();
-            let palette_value_for = env
-                .get_method_id(&palette_cls, "valueFor", "(I)Ljava/lang/Object;")
-                .ok()?
-                .into_raw();
-
-            let consumer_cls = env
-                .find_class("net/minecraft/world/level/chunk/PalettedContainer$CountConsumer")
-                .ok()?;
-            let consumer_accept = env
-                .get_method_id(&consumer_cls, "accept", "(Ljava/lang/Object;I)V")
-                .ok()?
-                .into_raw();
-
-            Some(PalettedCountIds {
-                container_data,
-                data_storage,
-                data_palette,
-                simple_storage_cls,
-                storage_data,
-                storage_bits,
-                storage_size,
-                palette_get_size,
-                palette_value_for,
-                consumer_accept,
-            })
-        })
-        .as_ref()
-}
-
 /// Real Minecraft Mixin entrypoint for `PalettedContainer#count(CountConsumer)`.
 ///
 /// Eliminates `Int2IntOpenHashMap` heap allocation and 4,096 virtual
-/// `IntConsumer` calls per chunk section using a stack-allocated SWAR histogram.
+/// `IntConsumer` calls per chunk section using a stack-allocated SWAR histogram
+/// and declarative `#[mocha_java]` cached JNI bindings.
 #[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
 pub fn count_paletted_container_object(
     ctx: &mut NativeContext,
@@ -547,117 +460,39 @@ pub fn count_paletted_container_object(
         return Ok(false);
     }
     let mut env = ctx.env()?;
-    container_obj.with_jobject(|container| {
+    let handled = container_obj.with_jobject(|container| {
         consumer_obj.with_jobject(|consumer| {
             if container.is_null() || consumer.is_null() {
                 return Ok::<_, NativeError>(false);
             }
-            let Some(ids) = resolve_paletted_count_ids(&mut env, container) else {
-                if env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_clear();
-                }
-                return Ok(false);
-            };
-
-            let data_obj = unsafe {
-                env.get_field_unchecked(
-                    container,
-                    JFieldID::from_raw(ids.container_data),
-                    ReturnType::Object,
-                )?
-                .l()?
-            };
+            let data_obj = McPalettedContainer::data(&mut env, container)?;
             if data_obj.is_null() {
                 return Ok(false);
             }
-            let storage_obj = unsafe {
-                env.get_field_unchecked(
-                    &data_obj,
-                    JFieldID::from_raw(ids.data_storage),
-                    ReturnType::Object,
-                )?
-                .l()?
-            };
-            let palette_obj = unsafe {
-                env.get_field_unchecked(
-                    &data_obj,
-                    JFieldID::from_raw(ids.data_palette),
-                    ReturnType::Object,
-                )?
-                .l()?
-            };
+            let storage_obj = McPalettedContainerData::storage(&mut env, &data_obj)?;
+            let palette_obj = McPalettedContainerData::palette(&mut env, &data_obj)?;
             if storage_obj.is_null() || palette_obj.is_null() {
                 return Ok(false);
             }
-
-            let simple_cls: &JClass<'_> = ids.simple_storage_cls.as_obj().into();
-            if !env.is_instance_of(&storage_obj, simple_cls)? {
-                // ZeroBitStorage (single-value section) — let vanilla's 1-line fast path handle it.
+            if !McSimpleBitStorage::is_instance(&mut env, &storage_obj)? {
                 return Ok(false);
             }
 
-            let bits = unsafe {
-                env.get_field_unchecked(
-                    &storage_obj,
-                    JFieldID::from_raw(ids.storage_bits),
-                    ReturnType::Primitive(Primitive::Int),
-                )?
-                .i()?
-            };
-            if !(1..=8).contains(&bits) {
-                return Ok(false);
-            }
-            let size = unsafe {
-                env.get_field_unchecked(
-                    &storage_obj,
-                    JFieldID::from_raw(ids.storage_size),
-                    ReturnType::Primitive(Primitive::Int),
-                )?
-                .i()?
-            };
-            if size <= 0 {
+            let bits = McSimpleBitStorage::bits(&mut env, &storage_obj)?;
+            let size = McSimpleBitStorage::size(&mut env, &storage_obj)?;
+            if !(1..=8).contains(&bits) || size <= 0 {
                 return Ok(false);
             }
 
-            let palette_size = unsafe {
-                env.call_method_unchecked(
-                    &palette_obj,
-                    JMethodID::from_raw(ids.palette_get_size),
-                    ReturnType::Primitive(Primitive::Int),
-                    &[],
-                )?
-                .i()?
-            };
+            let palette_size = McPalette::get_size(&mut env, &palette_obj)?;
             if palette_size == 1 {
-                let val = unsafe {
-                    env.call_method_unchecked(
-                        &palette_obj,
-                        JMethodID::from_raw(ids.palette_value_for),
-                        ReturnType::Object,
-                        &[JValue::Int(0).as_jni()],
-                    )?
-                    .l()?
-                };
-                unsafe {
-                    env.call_method_unchecked(
-                        consumer,
-                        JMethodID::from_raw(ids.consumer_accept),
-                        ReturnType::Primitive(Primitive::Void),
-                        &[JValue::Object(&val).as_jni(), JValue::Int(size).as_jni()],
-                    )?;
-                }
+                let val = McPalette::value_for(&mut env, &palette_obj, 0)?;
+                McCountConsumer::accept(&mut env, consumer, &val, size)?;
                 stats::record_bitstorage(size as usize);
                 return Ok(true);
             }
 
-            let raw_data_obj = unsafe {
-                env.get_field_unchecked(
-                    &storage_obj,
-                    JFieldID::from_raw(ids.storage_data),
-                    ReturnType::Array,
-                )?
-                .l()?
-            };
+            let raw_data_obj = McSimpleBitStorage::data(&mut env, &storage_obj)?;
             if raw_data_obj.is_null() {
                 return Ok(false);
             }
@@ -678,117 +513,32 @@ pub fn count_paletted_container_object(
             let max_bucket = (1usize << bits).min(256);
             for (id, &cnt) in hist.iter().enumerate().take(max_bucket) {
                 if cnt > 0 {
-                    let val = unsafe {
-                        env.call_method_unchecked(
-                            &palette_obj,
-                            JMethodID::from_raw(ids.palette_value_for),
-                            ReturnType::Object,
-                            &[JValue::Int(id as i32).as_jni()],
-                        )?
-                        .l()?
-                    };
-                    unsafe {
-                        env.call_method_unchecked(
-                            consumer,
-                            JMethodID::from_raw(ids.consumer_accept),
-                            ReturnType::Primitive(Primitive::Void),
-                            &[
-                                JValue::Object(&val).as_jni(),
-                                JValue::Int(cnt as i32).as_jni(),
-                            ],
-                        )?;
-                    }
+                    let val = McPalette::value_for(&mut env, &palette_obj, id as i32)?;
+                    McCountConsumer::accept(&mut env, consumer, &val, cnt as i32)?;
                 }
             }
 
             stats::record_bitstorage(size as usize);
             Ok(true)
         })
-    })
-}
+    });
 
-struct ReencodeIds {
-    simple_storage_cls: GlobalRef,
-    storage_data: jfieldID,
-    storage_bits: jfieldID,
-    storage_size: jfieldID,
-    palette_value_for: jmethodID,
-    palette_id_for: jmethodID,
-    no_resize_obj: GlobalRef,
-}
-
-unsafe impl Send for ReencodeIds {}
-unsafe impl Sync for ReencodeIds {}
-
-static REENCODE_IDS: OnceLock<Option<ReencodeIds>> = OnceLock::new();
-
-fn resolve_reencode_ids(env: &mut mocha_jvm::jni::JNIEnv<'_>) -> Option<&'static ReencodeIds> {
-    REENCODE_IDS
-        .get_or_init(|| {
-            let simple_local = env.find_class("net/minecraft/util/SimpleBitStorage").ok()?;
-            let storage_data = env.get_field_id(&simple_local, "data", "[J").ok()?.into_raw();
-            let storage_bits = env.get_field_id(&simple_local, "bits", "I").ok()?.into_raw();
-            let storage_size = env.get_field_id(&simple_local, "size", "I").ok()?.into_raw();
-            let simple_storage_cls = env.new_global_ref(&simple_local).ok()?;
-
-            let palette_cls = env.find_class("net/minecraft/world/level/chunk/Palette").ok()?;
-            let palette_value_for = env
-                .get_method_id(&palette_cls, "valueFor", "(I)Ljava/lang/Object;")
-                .ok()?
-                .into_raw();
-            let palette_id_for = env
-                .get_method_id(
-                    &palette_cls,
-                    "idFor",
-                    "(Ljava/lang/Object;Lnet/minecraft/world/level/chunk/PaletteResize;)I",
-                )
-                .ok()?
-                .into_raw();
-
-            let resize_cls = env
-                .find_class("net/minecraft/world/level/chunk/PaletteResize")
-                .ok()?;
-            let no_resize_mid = env
-                .get_static_method_id(
-                    &resize_cls,
-                    "noResizeExpected",
-                    "()Lnet/minecraft/world/level/chunk/PaletteResize;",
-                )
-                .ok()?;
-            let no_resize_local = unsafe {
-                env.call_static_method_unchecked(
-                    &resize_cls,
-                    JStaticMethodID::from(no_resize_mid),
-                    ReturnType::Object,
-                    &[],
-                )
-                .ok()?
-                .l()
-                .ok()?
-            };
-            if no_resize_local.is_null() {
-                return None;
+    match handled {
+        Ok(v) => Ok(v),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
             }
-            let no_resize_obj = env.new_global_ref(&no_resize_local).ok()?;
-
-            Some(ReencodeIds {
-                simple_storage_cls,
-                storage_data,
-                storage_bits,
-                storage_size,
-                palette_value_for,
-                palette_id_for,
-                no_resize_obj,
-            })
-        })
-        .as_ref()
+            Ok(false)
+        }
+    }
 }
 
 /// Real Minecraft Mixin entrypoint for `PalettedContainer#reencodeContents(BitStorage, Palette, Palette)`.
 ///
 /// Replaces vanilla's `storage.unpack(arr)` + up to 4,096 hash-palette lookups
-/// with one SWAR unpack, a deduplicated 256-entry LUT (calling `idFor` at most
-/// once per unique block ID), and a branchless in-place remap pass.
+/// with one SWAR unpack, a deduplicated 256-entry LUT, and declarative
+/// `#[mocha_java]` cached JNI bindings.
 #[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
 pub fn reencode_paletted_contents_object(
     ctx: &mut NativeContext,
@@ -806,47 +556,18 @@ pub fn reencode_paletted_contents_object(
                 if storage.is_null() || old_pal.is_null() || new_pal.is_null() {
                     return Ok::<_, NativeError>(JObject::null());
                 }
-                let Some(ids) = resolve_reencode_ids(&mut env) else {
-                    if env.exception_check().unwrap_or(false) {
-                        let _ = env.exception_clear();
-                    }
-                    return Ok(JObject::null());
-                };
-
-                let simple_cls: &JClass<'_> = ids.simple_storage_cls.as_obj().into();
-                if !env.is_instance_of(storage, simple_cls)? {
+                if !McSimpleBitStorage::is_instance(&mut env, storage)? {
                     return Ok(JObject::null());
                 }
 
-                let int_ty = ReturnType::Primitive(Primitive::Int);
-                let bits = unsafe {
-                    env.get_field_unchecked(
-                        storage,
-                        JFieldID::from_raw(ids.storage_bits),
-                        int_ty.clone(),
-                    )?
-                    .i()?
-                };
-                if !(1..=8).contains(&bits) {
-                    return Ok(JObject::null());
-                }
-                let size = unsafe {
-                    env.get_field_unchecked(storage, JFieldID::from_raw(ids.storage_size), int_ty)?
-                        .i()?
-                };
-                if size <= 0 {
+                let bits = McSimpleBitStorage::bits(&mut env, storage)?;
+                let size = McSimpleBitStorage::size(&mut env, storage)?;
+                if !(1..=8).contains(&bits) || size <= 0 {
                     return Ok(JObject::null());
                 }
                 let size_usize = size as usize;
 
-                let raw_data_obj = unsafe {
-                    env.get_field_unchecked(
-                        storage,
-                        JFieldID::from_raw(ids.storage_data),
-                        ReturnType::Array,
-                    )?
-                    .l()?
-                };
+                let raw_data_obj = McSimpleBitStorage::data(&mut env, storage)?;
                 if raw_data_obj.is_null() {
                     return Ok(JObject::null());
                 }
@@ -873,31 +594,11 @@ pub fn reencode_paletted_contents_object(
 
                     let mut lut = [0i32; 256];
                     let max_bucket = (1usize << bits).min(256);
-                    let no_resize = ids.no_resize_obj.as_obj();
+                    let no_resize = McPaletteResize::no_resize_expected(&mut env)?;
                     for id in 0..max_bucket {
                         if present[id] {
-                            let val = unsafe {
-                                env.call_method_unchecked(
-                                    old_pal,
-                                    JMethodID::from_raw(ids.palette_value_for),
-                                    ReturnType::Object,
-                                    &[JValue::Int(id as i32).as_jni()],
-                                )?
-                                .l()?
-                            };
-                            let mapped = unsafe {
-                                env.call_method_unchecked(
-                                    new_pal,
-                                    JMethodID::from_raw(ids.palette_id_for),
-                                    ReturnType::Primitive(Primitive::Int),
-                                    &[
-                                        JValue::Object(&val).as_jni(),
-                                        JValue::Object(no_resize).as_jni(),
-                                    ],
-                                )?
-                                .i()?
-                            };
-                            lut[id] = mapped;
+                            let val = McPalette::value_for(&mut env, old_pal, id as i32)?;
+                            lut[id] = McPalette::id_for(&mut env, new_pal, &val, &no_resize)?;
                         }
                     }
 

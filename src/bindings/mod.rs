@@ -6,5 +6,6 @@
 
 pub mod jdk;
 pub mod loaders;
+pub mod mc;
 pub mod mc_gui;
 pub mod mixin;

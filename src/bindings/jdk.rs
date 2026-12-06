@@ -1,17 +1,61 @@
 //! Standard JDK reflection & proxy bindings shared across loaders and UI.
 
 use mocha_jvm::jni::JNIEnv;
-use mocha_jvm::jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
-use mocha_jvm::{JvmObject, NativeError, mocha_java};
+use mocha_jvm::jni::objects::{JClass, JObject, JObjectArray, JValue};
+use mocha_jvm::{JvmObject, NativeError, mocha_bind};
 
-#[mocha_java(interface = "java/lang/reflect/InvocationHandler")]
+#[mocha_bind(interface = "java/lang/reflect/InvocationHandler")]
 pub trait JInvocationHandler {}
 
-#[mocha_java("java/lang/reflect/Method")]
-pub trait JMethod {}
+#[mocha_bind("java/lang/reflect/Method")]
+pub trait JMethod {
+    #[rename("getName")]
+    fn get_name(&self) -> String;
+}
 
-#[mocha_java("java/io/ByteArrayOutputStream")]
-pub trait JavaByteArrayOutputStream {}
+#[mocha_bind("java/io/ByteArrayOutputStream")]
+pub trait JavaByteArrayOutputStream {
+    #[field("buf")]
+    fn buf(&self) -> Array<i8>;
+
+    #[field("count")]
+    fn count(&self) -> i32;
+}
+
+#[mocha_bind("java/lang/System")]
+pub trait JavaSystem {
+    #[rename("identityHashCode")]
+    fn identity_hash_code(obj: Object) -> i32;
+}
+
+#[mocha_bind("java/util/BitSet")]
+pub trait JavaBitSet {
+    #[rename("toLongArray")]
+    fn to_long_array(&self) -> Array<i64>;
+
+    #[rename("valueOf")]
+    fn value_of(words: Array<i64>) -> JavaBitSet;
+
+    fn or(&self, other: JavaBitSet);
+}
+
+#[mocha_bind(interface = "java/util/List")]
+pub trait JavaUtilList {
+    fn size(&self) -> i32;
+    fn get(&self, index: i32) -> Object;
+}
+
+#[mocha_bind("java/lang/Integer")]
+pub trait JavaInteger {
+    #[rename("valueOf")]
+    fn value_of(val: i32) -> JavaInteger;
+}
+
+#[mocha_bind("java/lang/Boolean")]
+pub trait JavaBoolean {
+    #[rename("valueOf")]
+    fn value_of(val: bool) -> JavaBoolean;
+}
 
 /// Creates a `java.lang.reflect.Proxy` implementing `interface_binary_name`
 /// (e.g. `"com.terraformersmc.modmenu.api.ConfigScreenFactory"`) backed by a
@@ -65,13 +109,7 @@ pub fn try_handle_object_method(
     to_string_label: &str,
     hash_code: i32,
 ) -> Result<Option<JvmObject>, NativeError> {
-    let name: String = method.with_jobject(|m| {
-        let name_obj = env
-            .call_method(m, "getName", "()Ljava/lang/String;", &[])?
-            .l()?;
-        let s: String = env.get_string(&JString::from(name_obj))?.into();
-        Ok::<_, NativeError>(s)
-    })?;
+    let name = method.with_jobject(|m| JMethod::get_name(env, m))?;
 
     match name.as_str() {
         "toString" => {
@@ -79,25 +117,11 @@ pub fn try_handle_object_method(
             Ok(Some(unsafe { JvmObject::from_raw(s.into_raw()) }))
         }
         "hashCode" => {
-            let boxed = env
-                .call_static_method(
-                    "java/lang/Integer",
-                    "valueOf",
-                    "(I)Ljava/lang/Integer;",
-                    &[JValue::Int(hash_code)],
-                )?
-                .l()?;
+            let boxed = JavaInteger::value_of(env, hash_code)?;
             Ok(Some(unsafe { JvmObject::from_raw(boxed.into_raw()) }))
         }
         "equals" => {
-            let boxed = env
-                .call_static_method(
-                    "java/lang/Boolean",
-                    "valueOf",
-                    "(Z)Ljava/lang/Boolean;",
-                    &[JValue::Bool(0)],
-                )?
-                .l()?;
+            let boxed = JavaBoolean::value_of(env, false)?;
             Ok(Some(unsafe { JvmObject::from_raw(boxed.into_raw()) }))
         }
         _ => Ok(None),
@@ -127,14 +151,7 @@ pub fn get_arg_element<'local>(
 
 /// Calls `System.identityHashCode(obj)`.
 pub fn identity_hash_code(env: &mut JNIEnv<'_>, obj: &JObject<'_>) -> Result<i32, NativeError> {
-    Ok(env
-        .call_static_method(
-            "java/lang/System",
-            "identityHashCode",
-            "(Ljava/lang/Object;)I",
-            &[JValue::Object(obj)],
-        )?
-        .i()?)
+    JavaSystem::identity_hash_code(env, obj)
 }
 
 /// Checks if a class exists on the current classpath, clearing any `ClassNotFoundException`.

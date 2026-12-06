@@ -4,7 +4,7 @@
 //! in-game Minecraft `Screen` via `crate::bindings::jdk` proxies.
 
 use mocha_jvm::jni::objects::JValue;
-use mocha_jvm::{JvmObject, NativeContext, NativeError, Object, mocha_jvm_class, mocha_native};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, Object, mocha_class, mocha_native};
 
 use crate::bindings::jdk::{self, JInvocationHandler, JMethod};
 use crate::bindings::loaders::{
@@ -13,11 +13,10 @@ use crate::bindings::loaders::{
 
 const PROXY_HANDLER_CLASS: &str = crate::package::CONFIG_PROXY_HANDLER;
 
-#[mocha_jvm_class(crate::package::CONFIG_PROXY_HANDLER, implements = [JInvocationHandler])]
+#[mocha_class(crate::package::CONFIG_PROXY_HANDLER, implements = [JInvocationHandler])]
 pub mod config_proxy_handler {
     pub fn new() {}
 
-    #[allow(non_snake_case)]
     pub fn invoke(
         &self,
         _proxy: super::Object,

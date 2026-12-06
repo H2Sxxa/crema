@@ -3,7 +3,7 @@
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JObject, JValue};
-use mocha_jvm::{NativeError, mocha_java};
+use mocha_jvm::{NativeError, mocha_bind};
 
 use super::jdk;
 
@@ -11,31 +11,31 @@ use super::jdk;
 // Declarative Minecraft GUI class bindings (`#[mocha_java]`)
 // ---------------------------------------------------------------------------
 
-#[mocha_java("net/minecraft/class_437")]
+#[mocha_bind("net/minecraft/class_437")]
 pub trait FabricScreen {}
 
-#[mocha_java(interface = "net/minecraft/class_2561")]
+#[mocha_bind(interface = "net/minecraft/class_2561")]
 pub trait FabricText {}
 
-#[mocha_java("net/minecraft/class_332")]
+#[mocha_bind("net/minecraft/class_332")]
 pub trait FabricDrawContext {}
 
-#[mocha_java("net/minecraft/class_9779")]
+#[mocha_bind("net/minecraft/class_9779")]
 pub trait FabricRenderTickCounter {}
 
-#[mocha_java("net/minecraft/client/gui/screens/Screen")]
+#[mocha_bind("net/minecraft/client/gui/screens/Screen")]
 pub trait MojmapScreen {}
 
-#[mocha_java(interface = "net/minecraft/network/chat/Component")]
+#[mocha_bind(interface = "net/minecraft/network/chat/Component")]
 pub trait MojmapComponent {}
 
-#[mocha_java("net/minecraft/client/gui/GuiGraphics")]
+#[mocha_bind("net/minecraft/client/gui/GuiGraphics")]
 pub trait MojmapGuiGraphics {}
 
-#[mocha_java("net/minecraft/client/DeltaTracker")]
+#[mocha_bind("net/minecraft/client/DeltaTracker")]
 pub trait MojmapDeltaTracker {}
 
-#[mocha_java("net/minecraft/client/gui/GuiGraphicsExtractor")]
+#[mocha_bind("net/minecraft/client/gui/GuiGraphicsExtractor")]
 pub trait Mc26GuiGraphicsExtractor {}
 
 /// Explicit GUI mapping variant (0 = Fabric 1.21.x, 1 = Mojmap 1.21.x, 2 = MC 26.x).

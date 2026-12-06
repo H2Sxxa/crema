@@ -9,11 +9,15 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use mocha_jvm::jni::objects::{GlobalRef, JClass, JFieldID, JMethodID, JObject, JValue};
+use mocha_jvm::jni::objects::{GlobalRef, JMethodID, JObject, JValue};
 use mocha_jvm::jni::signature::{Primitive, ReturnType};
-use mocha_jvm::jni::sys::{jfieldID, jmethodID};
+use mocha_jvm::jni::sys::jmethodID;
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
 
+use crate::bindings::jdk::JavaUtilList;
+use crate::bindings::mc::{
+    McAabb, McClassInstanceMultiMap, McEntity, McEntityAccess, McEntitySection,
+};
 use crate::buffer::{read_f64_ne, with_direct_bytes, with_direct_bytes_mut, write_i32_ne};
 use crate::config::CremaModule;
 use crate::stats;
@@ -290,96 +294,39 @@ pub fn batch_aabb_collisions(
     })
 }
 
-struct EntitySectionIds {
-    section_storage: jfieldID,
-    storage_all_instances: jfieldID,
-    list_size: jmethodID,
-    list_get: jmethodID,
-    entity_cls: GlobalRef,
-    entity_bb: jfieldID,
-    entity_access_get_bb: jmethodID,
-    aabb_min_x: jfieldID,
-    aabb_min_y: jfieldID,
-    aabb_min_z: jfieldID,
-    aabb_max_x: jfieldID,
-    aabb_max_y: jfieldID,
-    aabb_max_z: jfieldID,
+struct ContinuationIds {
     consumer_accept: jmethodID,
     cont_should_abort: jmethodID,
     cont_continue: GlobalRef,
     cont_abort: GlobalRef,
 }
 
-unsafe impl Send for EntitySectionIds {}
-unsafe impl Sync for EntitySectionIds {}
+unsafe impl Send for ContinuationIds {}
+unsafe impl Sync for ContinuationIds {}
 
-static ENTITY_SECTION_IDS: OnceLock<Option<EntitySectionIds>> = OnceLock::new();
+static CONTINUATION_IDS: OnceLock<Option<ContinuationIds>> = OnceLock::new();
 
-fn resolve_entity_section_ids(
+fn resolve_continuation_ids(
     env: &mut mocha_jvm::jni::JNIEnv<'_>,
-    section: &JObject<'_>,
-    aabb: &JObject<'_>,
-) -> Option<&'static EntitySectionIds> {
-    ENTITY_SECTION_IDS
+) -> Option<&'static ContinuationIds> {
+    CONTINUATION_IDS
         .get_or_init(|| {
-            let sec_cls = env.get_object_class(section).ok()?;
-            let section_storage = env
-                .get_field_id(
-                    &sec_cls,
-                    "storage",
-                    "Lnet/minecraft/util/ClassInstanceMultiMap;",
-                )
-                .ok()?
-                .into_raw();
-
-            let map_cls = env.find_class("net/minecraft/util/ClassInstanceMultiMap").ok()?;
-            let storage_all_instances = env
-                .get_field_id(&map_cls, "allInstances", "Ljava/util/List;")
-                .ok()?
-                .into_raw();
-
-            let list_cls = env.find_class("java/util/List").ok()?;
-            let list_size = env.get_method_id(&list_cls, "size", "()I").ok()?.into_raw();
-            let list_get = env
-                .get_method_id(&list_cls, "get", "(I)Ljava/lang/Object;")
-                .ok()?
-                .into_raw();
-
-            let ent_local = env.find_class("net/minecraft/world/entity/Entity").ok()?;
-            let entity_bb = env
-                .get_field_id(&ent_local, "bb", "Lnet/minecraft/world/phys/AABB;")
-                .ok()?
-                .into_raw();
-            let entity_cls = env.new_global_ref(&ent_local).ok()?;
-
-            let ea_cls = env
-                .find_class("net/minecraft/world/level/entity/EntityAccess")
-                .ok()?;
-            let entity_access_get_bb = env
-                .get_method_id(&ea_cls, "getBoundingBox", "()Lnet/minecraft/world/phys/AABB;")
-                .ok()?
-                .into_raw();
-
-            let aabb_cls = env.get_object_class(aabb).ok()?;
-            let aabb_min_x = env.get_field_id(&aabb_cls, "minX", "D").ok()?.into_raw();
-            let aabb_min_y = env.get_field_id(&aabb_cls, "minY", "D").ok()?.into_raw();
-            let aabb_min_z = env.get_field_id(&aabb_cls, "minZ", "D").ok()?.into_raw();
-            let aabb_max_x = env.get_field_id(&aabb_cls, "maxX", "D").ok()?.into_raw();
-            let aabb_max_y = env.get_field_id(&aabb_cls, "maxY", "D").ok()?.into_raw();
-            let aabb_max_z = env.get_field_id(&aabb_cls, "maxZ", "D").ok()?.into_raw();
-
-            // MC 26.x uses `net/minecraft/util/Continuation` (MC 1.21.x uses `AbortableIterationConsumer$Continuation`).
-            let (cont_cls, cont_desc) = if let Ok(c) = env.find_class("net/minecraft/util/Continuation") {
-                (c, "Lnet/minecraft/util/Continuation;")
-            } else {
-                if env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_clear();
-                }
-                let c = env
-                    .find_class("net/minecraft/util/AbortableIterationConsumer$Continuation")
-                    .ok()?;
-                (c, "Lnet/minecraft/util/AbortableIterationConsumer$Continuation;")
-            };
+            // MC 26.x uses `net/minecraft/util/Continuation`; MC 1.21.x uses `AbortableIterationConsumer$Continuation`.
+            let (cont_cls, cont_desc) =
+                if let Ok(c) = env.find_class("net/minecraft/util/Continuation") {
+                    (c, "Lnet/minecraft/util/Continuation;")
+                } else {
+                    if env.exception_check().unwrap_or(false) {
+                        let _ = env.exception_clear();
+                    }
+                    let c = env
+                        .find_class("net/minecraft/util/AbortableIterationConsumer$Continuation")
+                        .ok()?;
+                    (
+                        c,
+                        "Lnet/minecraft/util/AbortableIterationConsumer$Continuation;",
+                    )
+                };
 
             let cons_cls = env
                 .find_class("net/minecraft/util/AbortableIterationConsumer")
@@ -394,25 +341,20 @@ fn resolve_entity_section_ids(
                 .ok()?
                 .into_raw();
 
-            let cont_continue_local = env.get_static_field(&cont_cls, "CONTINUE", cont_desc).ok()?.l().ok()?;
-            let cont_abort_local = env.get_static_field(&cont_cls, "ABORT", cont_desc).ok()?.l().ok()?;
+            let cont_continue_local = env
+                .get_static_field(&cont_cls, "CONTINUE", cont_desc)
+                .ok()?
+                .l()
+                .ok()?;
             let cont_continue = env.new_global_ref(&cont_continue_local).ok()?;
+            let cont_abort_local = env
+                .get_static_field(&cont_cls, "ABORT", cont_desc)
+                .ok()?
+                .l()
+                .ok()?;
             let cont_abort = env.new_global_ref(&cont_abort_local).ok()?;
 
-            Some(EntitySectionIds {
-                section_storage,
-                storage_all_instances,
-                list_size,
-                list_get,
-                entity_cls,
-                entity_bb,
-                entity_access_get_bb,
-                aabb_min_x,
-                aabb_min_y,
-                aabb_min_z,
-                aabb_max_x,
-                aabb_max_y,
-                aabb_max_z,
+            Some(ContinuationIds {
                 consumer_accept,
                 cont_should_abort,
                 cont_continue,
@@ -424,9 +366,9 @@ fn resolve_entity_section_ids(
 
 /// Real MC 26.3 / Mojmap Mixin entrypoint for `EntitySection#getEntities(AABB, AbortableIterationConsumer)`.
 ///
-/// Eliminates `Iterator` allocation and `AABB#intersects` virtual dispatch by
-/// reading `Entity.bb` directly with cached `jfieldID`s and performing
-/// branchless `f64` AABB overlap filtering in native Rust.
+/// Uses declarative `#[mocha_java]` cached JNI bindings (`McEntitySection`,
+/// `McEntity`, `McAabb`, `JavaUtilList`) to eliminate `Iterator` allocation and
+/// `AABB#intersects` virtual dispatch.
 #[mocha_native(class = crate::package::ENGINE_COLLISION)]
 pub fn filter_entity_section_aabb_object(
     ctx: &mut NativeContext,
@@ -444,110 +386,55 @@ pub fn filter_entity_section_aabb_object(
                 if section.is_null() || aabb.is_null() || consumer.is_null() {
                     return Ok::<_, NativeError>(JObject::null());
                 }
-                let Some(ids) = resolve_entity_section_ids(&mut env, section, aabb) else {
+                let Some(ids) = resolve_continuation_ids(&mut env) else {
                     if env.exception_check().unwrap_or(false) {
                         let _ = env.exception_clear();
                     }
                     return Ok(JObject::null());
                 };
 
-                let storage_obj = unsafe {
-                    env.get_field_unchecked(
-                        section,
-                        JFieldID::from_raw(ids.section_storage),
-                        ReturnType::Object,
-                    )?
-                    .l()?
-                };
+                let storage_obj = McEntitySection::storage(&mut env, section)?;
                 if storage_obj.is_null() {
                     return Ok(JObject::null());
                 }
-                let list_obj = unsafe {
-                    env.get_field_unchecked(
-                        &storage_obj,
-                        JFieldID::from_raw(ids.storage_all_instances),
-                        ReturnType::Object,
-                    )?
-                    .l()?
-                };
+                let list_obj = McClassInstanceMultiMap::all_instances(&mut env, &storage_obj)?;
                 if list_obj.is_null() {
                     return Ok(JObject::null());
                 }
 
-                let len = unsafe {
-                    env.call_method_unchecked(
-                        &list_obj,
-                        JMethodID::from_raw(ids.list_size),
-                        ReturnType::Primitive(Primitive::Int),
-                        &[],
-                    )?
-                    .i()?
-                };
+                let len = JavaUtilList::size(&mut env, &list_obj)?;
                 if len <= 0 {
                     stats::record_collision();
                     return Ok(env.new_local_ref(ids.cont_continue.as_obj())?);
                 }
 
-                let dbl_ty = ReturnType::Primitive(Primitive::Double);
-                let q_min_x = unsafe { env.get_field_unchecked(aabb, JFieldID::from_raw(ids.aabb_min_x), dbl_ty.clone())?.d()? };
-                let q_min_y = unsafe { env.get_field_unchecked(aabb, JFieldID::from_raw(ids.aabb_min_y), dbl_ty.clone())?.d()? };
-                let q_min_z = unsafe { env.get_field_unchecked(aabb, JFieldID::from_raw(ids.aabb_min_z), dbl_ty.clone())?.d()? };
-                let q_max_x = unsafe { env.get_field_unchecked(aabb, JFieldID::from_raw(ids.aabb_max_x), dbl_ty.clone())?.d()? };
-                let q_max_y = unsafe { env.get_field_unchecked(aabb, JFieldID::from_raw(ids.aabb_max_y), dbl_ty.clone())?.d()? };
-                let q_max_z = unsafe { env.get_field_unchecked(aabb, JFieldID::from_raw(ids.aabb_max_z), dbl_ty.clone())?.d()? };
-
-                let ent_cls: &JClass<'_> = ids.entity_cls.as_obj().into();
+                let q_min_x = McAabb::min_x(&mut env, aabb)?;
+                let q_min_y = McAabb::min_y(&mut env, aabb)?;
+                let q_min_z = McAabb::min_z(&mut env, aabb)?;
+                let q_max_x = McAabb::max_x(&mut env, aabb)?;
+                let q_max_y = McAabb::max_y(&mut env, aabb)?;
+                let q_max_z = McAabb::max_z(&mut env, aabb)?;
 
                 for i in 0..len {
-                    let ent = unsafe {
-                        env.call_method_unchecked(
-                            &list_obj,
-                            JMethodID::from_raw(ids.list_get),
-                            ReturnType::Object,
-                            &[JValue::Int(i).as_jni()],
-                        )?
-                        .l()?
-                    };
+                    let ent = JavaUtilList::get(&mut env, &list_obj, i)?;
                     if ent.is_null() {
                         continue;
                     }
-                    let ebb = if env.is_instance_of(&ent, ent_cls)? {
-                        unsafe {
-                            env.get_field_unchecked(
-                                &ent,
-                                JFieldID::from_raw(ids.entity_bb),
-                                ReturnType::Object,
-                            )?
-                            .l()?
-                        }
+                    let ebb = if McEntity::is_instance(&mut env, &ent)? {
+                        McEntity::bb(&mut env, &ent)?
                     } else {
-                        unsafe {
-                            env.call_method_unchecked(
-                                &ent,
-                                JMethodID::from_raw(ids.entity_access_get_bb),
-                                ReturnType::Object,
-                                &[],
-                            )?
-                            .l()?
-                        }
+                        McEntityAccess::get_bounding_box(&mut env, &ent)?
                     };
                     if ebb.is_null() {
                         continue;
                     }
 
-                    // Short-circuiting 6-axis AABB overlap check (matches `AABB#intersects`).
-                    let e_min_x = unsafe { env.get_field_unchecked(&ebb, JFieldID::from_raw(ids.aabb_min_x), dbl_ty.clone())?.d()? };
-                    if e_min_x >= q_max_x { continue; }
-                    let e_max_x = unsafe { env.get_field_unchecked(&ebb, JFieldID::from_raw(ids.aabb_max_x), dbl_ty.clone())?.d()? };
-                    if e_max_x <= q_min_x { continue; }
-                    let e_min_z = unsafe { env.get_field_unchecked(&ebb, JFieldID::from_raw(ids.aabb_min_z), dbl_ty.clone())?.d()? };
-                    if e_min_z >= q_max_z { continue; }
-                    let e_max_z = unsafe { env.get_field_unchecked(&ebb, JFieldID::from_raw(ids.aabb_max_z), dbl_ty.clone())?.d()? };
-                    if e_max_z <= q_min_z { continue; }
-                    let e_min_y = unsafe { env.get_field_unchecked(&ebb, JFieldID::from_raw(ids.aabb_min_y), dbl_ty.clone())?.d()? };
-                    if e_min_y >= q_max_y { continue; }
-                    let e_max_y = unsafe { env.get_field_unchecked(&ebb, JFieldID::from_raw(ids.aabb_max_y), dbl_ty.clone())?.d()? };
-                    if e_max_y <= q_min_y { continue; }
+                    if McAabb::min_x(&mut env, &ebb)? >= q_max_x { continue; }
+                    if McAabb::max_x(&mut env, &ebb)? <= q_min_x { continue; }
+                    if McAabb::min_z(&mut env, &ebb)? >= q_max_z { continue; }
+                    if McAabb::max_z(&mut env, &ebb)? <= q_min_z { continue; }
+                    if McAabb::min_y(&mut env, &ebb)? >= q_max_y { continue; }
+                    if McAabb::max_y(&mut env, &ebb)? <= q_min_y { continue; }
 
                     let cont = unsafe {
                         env.call_method_unchecked(

@@ -1,28 +1,33 @@
 # Crema
 
-Universal cross-loader, cross-version modular Minecraft performance engine authored in Rust with [Mocha](../mocha).
+Universal cross-loader, cross-version modular Minecraft performance engine authored 100% declaratively in Rust with [Mocha](../mocha) (`#[mocha_class]`, `#[mocha_bind]`, `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_annotation]`).
 
 ## Modular Acceleration Subsystems
 
-Every module is independently toggleable at startup (`config/crema.toml`) or at runtime via zero-JNI off-heap `dev.crema.core.CremaConfig`:
+Every module is independently toggleable at startup (`config/crema.toml`) or live in-game via the scrollable native Config Screen and zero-JNI off-heap `dev.crema.core.CremaConfig`:
 
-| Module | Config Key | Native Bridge | Technique |
+| Module | Config Key | MC 26.3 Mixin / Native Bridge | Technique |
 |---|---|---|---|
-| **3D Terrain Noise** | `noise_enabled` | `dev.crema.engine.NoiseNative` | Multi-octave 3D Perlin parallelized across Y slices with Rayon + DirectByteBuffer |
-| **Chunk Lighting** | `lighting_enabled` | `dev.crema.engine.LightingNative` | Starlight-style flat off-heap BFS with zero-allocation thread-local queue |
-| **Entity Collision** | `collision_enabled` | `dev.crema.engine.CollisionNative` | Zero-alloc CSR spatial hash grid + branchless AABB batch broadphase/narrowphase |
-| **Zlib Compression** | `compression_enabled` | `dev.crema.engine.CompressionNative` | Pure-Rust `zlib-rs` SIMD-accelerated Deflate/Inflate on DirectByteBuffers |
-| **BitStorage Palette** | `bitstorage_enabled` | `dev.crema.engine.BitStorageNative` | Specialized 4/5/6/8-bit SWAR batch unpacking for `SimpleBitStorage` |
-| **Chunk Meshing (Vulkan/GL)** | `meshing_enabled` | `dev.crema.engine.MeshingNative` | Binary 6-face row-mask culling emitting compact 8-byte quads to off-heap staging buffers |
-| **Dynamic Mixin Bridge** | `dynamic_mixin_enabled` | `dev.crema.mixin.CremaTransformer` | Runtime bytecode weaving (`mocha_jvm::apply_inject_hooks_to_bytes`) & per-module Mixin gating |
+| **3D Terrain Noise** | `noise_enabled` | `NoiseStackMixin`, `SmearedPerlinNoiseMixin`, `NoiseMixin`, `InterpolatedSamplerMixin` (`NoiseNative`) | Fused multi-octave AVX2+FMA+Rayon with collapsed-XZ Y-runs & `GlobalRef` stack cache |
+| **Chunk Lighting** | `lighting_enabled` | `LightSourceScanMixin` (`LightingNative`) | Palette-filtered SWAR light-source scanner + Starlight-style off-heap zero-GC BFS |
+| **Entity Collision** | `collision_enabled` | `EntitySectionCollisionMixin` (`CollisionNative`) | Zero-Iterator cached-`#[mocha_bind]` AABB filtering + zero-alloc CSR spatial hash grid |
+| **Zlib Compression** | `compression_enabled` | `RegionDecompressMixin`, `RegionCompressMixin`, `CompressionMixin` (`CompressionNative`) | Pure-Rust `zlib-rs` SIMD Deflate/Inflate + zero-JNI `CremaDeflateOutputStream` |
+| **BitStorage Palette** | `bitstorage_enabled` | `BitStorageMixin`, `PalettedContainerCountMixin`, `PalettedReencodeMixin` (`BitStorageNative`) | Specialized 4/5/6/8-bit SWAR unpack, zero-GC stack histogram & 256-entry LUT reencode |
+| **Chunk Meshing** | `meshing_enabled` | `VisGraphMixin` (`MeshingNative`) | Stack-allocated 64-bit bitwise `VisGraph#resolve()` flood-fill + binary 6-face row-mask culling |
+| **Version Mixin Plugin** | `dynamic_mixin_enabled` | `CremaMixinPlugin` (`CremaTransformer`) | Classload-free `IMixinConfigPlugin` gating `intermediary.*` / `mojmap121.*` / `mc26.*` |
+| **HUD Overlay** | `hud_overlay_enabled` (default `false`) | `HudOverlayMixin` (`CremaConfigScreenBridge`) | Compact vertical top-left card with `K/M/B/T` live counters |
+
+## Package Customization
+
+All generated JVM package and class names are centralized in [`src/package.rs`](src/package.rs). Change the single `root!()` literal (e.g. `"dev/crema"` → `"dev/cream"`) and keep `resources/fabric.mod.json`, `resources/crema.mixins.json`, and `resources/crema.neoforge.mixins.json` in sync.
 
 ## Universal Loader Support (Single `.jar`)
 
-All JVM bytecode is emitted as Java 8 (major 52) with loader-isolated entrypoints so a single `.jar` loads cleanly across:
+All JVM bytecode is emitted as Java 8 (major 52) with loader-isolated entrypoints and split-runtime native stripping (`~568 KiB` JAR):
 
 | Loader | Metadata | Entrypoint |
 |---|---|---|
-| Fabric / Quilt (1.14+) | `fabric.mod.json` | `dev.crema.fabric.CremaFabricMod` (`implements ModInitializer`) |
+| Fabric / Quilt (1.20.x–26.x) | `fabric.mod.json` | `dev.crema.fabric.CremaFabricMod` (`implements ModInitializer`) + `CremaModMenu` |
 | NeoForge (1.20.4+ / 1.21.x / 26.x) | `META-INF/neoforge.mods.toml` | `dev.crema.neoforge.CremaNeoForgeMod` (`@net.neoforged.fml.common.Mod`) |
 | Forge (1.13+ / 1.20.x / 1.21.x) | `META-INF/mods.toml` | `dev.crema.forge.CremaForgeMod` (`@net.minecraftforge.fml.common.Mod`) |
 

@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JObject};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, Object, mocha_jvm_class, mocha_native};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, Object, mocha_class, mocha_native};
 
 use crate::bindings::jdk::{self, JInvocationHandler, JMethod};
 use crate::bindings::mc_gui::{
@@ -41,20 +41,20 @@ const SCROLL_STEP_PX: i32 = 20;
 // Declarative `Screen` subclasses (`#[mocha_jvm_class]`)
 // ---------------------------------------------------------------------------
 
-#[mocha_jvm_class(crate::package::FABRIC_CONFIG_SCREEN, extends = FabricScreen)]
+#[mocha_class(crate::package::FABRIC_CONFIG_SCREEN, extends = FabricScreen)]
 pub mod fabric_config_screen {
     #[super_args(1)]
     pub fn new(_title: super::FabricText, parent: super::FabricScreen) {
         super::register_screen_parent(this, parent);
     }
 
-    #[allow(non_snake_case)]
-    pub fn method_25426(&self) {
+    #[rename("method_25426")]
+    pub fn init(&self) {
         super::on_screen_init(self, 0);
     }
 
-    #[allow(non_snake_case)]
-    pub fn method_25394(
+    #[rename("method_25394")]
+    pub fn render(
         &self,
         graphics: super::FabricDrawContext,
         mouse_x: i32,
@@ -64,8 +64,8 @@ pub mod fabric_config_screen {
         super::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 0);
     }
 
-    #[allow(non_snake_case)]
-    pub fn method_25401(
+    #[rename("method_25401")]
+    pub fn mouse_scrolled(
         &self,
         _mouse_x: f64,
         _mouse_y: f64,
@@ -75,13 +75,13 @@ pub mod fabric_config_screen {
         super::on_screen_scroll(scroll_y)
     }
 
-    #[allow(non_snake_case)]
-    pub fn method_25419(&self) {
+    #[rename("method_25419")]
+    pub fn on_close(&self) {
         super::on_screen_close(self, 0);
     }
 }
 
-#[mocha_jvm_class(crate::package::MOJMAP_CONFIG_SCREEN, extends = MojmapScreen)]
+#[mocha_class(crate::package::MOJMAP_CONFIG_SCREEN, extends = MojmapScreen)]
 pub mod mojmap_config_screen {
     #[super_args(1)]
     pub fn new(_title: super::MojmapComponent, parent: super::MojmapScreen) {
@@ -102,8 +102,8 @@ pub mod mojmap_config_screen {
         super::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 1);
     }
 
-    #[allow(non_snake_case)]
-    pub fn mouseScrolled(
+    #[rename("mouseScrolled")]
+    pub fn mouse_scrolled(
         &self,
         _mouse_x: f64,
         _mouse_y: f64,
@@ -113,13 +113,13 @@ pub mod mojmap_config_screen {
         super::on_screen_scroll(scroll_y)
     }
 
-    #[allow(non_snake_case)]
-    pub fn onClose(&self) {
+    #[rename("onClose")]
+    pub fn on_close(&self) {
         super::on_screen_close(self, 1);
     }
 }
 
-#[mocha_jvm_class(crate::package::MC26_CONFIG_SCREEN, extends = MojmapScreen)]
+#[mocha_class(crate::package::MC26_CONFIG_SCREEN, extends = MojmapScreen)]
 pub mod mc26_config_screen {
     #[super_args(1)]
     pub fn new(_title: super::MojmapComponent, parent: super::MojmapScreen) {
@@ -130,8 +130,8 @@ pub mod mc26_config_screen {
         super::on_screen_init(self, 2);
     }
 
-    #[allow(non_snake_case)]
-    pub fn extractRenderState(
+    #[rename("extractRenderState")]
+    pub fn extract_render_state(
         &self,
         graphics: super::Mc26GuiGraphicsExtractor,
         mouse_x: i32,
@@ -141,8 +141,8 @@ pub mod mc26_config_screen {
         super::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 2);
     }
 
-    #[allow(non_snake_case)]
-    pub fn mouseScrolled(
+    #[rename("mouseScrolled")]
+    pub fn mouse_scrolled(
         &self,
         _mouse_x: f64,
         _mouse_y: f64,
@@ -152,17 +152,16 @@ pub mod mc26_config_screen {
         super::on_screen_scroll(scroll_y)
     }
 
-    #[allow(non_snake_case)]
-    pub fn onClose(&self) {
+    #[rename("onClose")]
+    pub fn on_close(&self) {
         super::on_screen_close(self, 2);
     }
 }
 
-#[mocha_jvm_class(crate::package::CONFIG_BUTTON_HANDLER, implements = [JInvocationHandler])]
+#[mocha_class(crate::package::CONFIG_BUTTON_HANDLER, implements = [JInvocationHandler])]
 pub mod button_press_handler {
     pub fn new() {}
 
-    #[allow(non_snake_case)]
     pub fn invoke(
         &self,
         _proxy: super::Object,
@@ -580,7 +579,7 @@ pub fn on_screen_render(
             draw_section(&mut env, mod_hdr_y, "crema.config.section.modules")?;
 
             // --- Scrollable Single-Column Tiles (left card + label; right button drawn by super) ---
-            let mut draw_tile =
+            let draw_tile =
                 |env: &mut JNIEnv<'_>, content_y: i32, key: &str, lang_key: &str| -> Result<(), NativeError> {
                     let row_y = list_top + content_y - scroll;
                     if row_y < list_top || row_y + ROW_HEIGHT > list_bottom {

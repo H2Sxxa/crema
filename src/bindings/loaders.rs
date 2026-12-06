@@ -1,19 +1,19 @@
 //! Mod loader interface, annotation, and JNI type bindings
 //! (Fabric / Quilt, NeoForge, Forge).
 
-use mocha_jvm::{JvmObject, JvmType, NativeContext, NativeError, mocha_annotation, mocha_java};
+use mocha_jvm::{JvmObject, JvmType, NativeContext, NativeError, mocha_annotation, mocha_bind};
 
 // ---------------------------------------------------------------------------
 // Fabric / Quilt
 // ---------------------------------------------------------------------------
 
-#[mocha_java(interface = "net/fabricmc/api/ModInitializer")]
+#[mocha_bind(interface = "net/fabricmc/api/ModInitializer")]
 pub trait FabricModInitializer {}
 
-#[mocha_java(interface = "com/terraformersmc/modmenu/api/ModMenuApi")]
+#[mocha_bind(interface = "com/terraformersmc/modmenu/api/ModMenuApi")]
 pub trait FabricModMenuApi {}
 
-#[mocha_java(interface = "com/terraformersmc/modmenu/api/ConfigScreenFactory")]
+#[mocha_bind(interface = "com/terraformersmc/modmenu/api/ConfigScreenFactory")]
 pub trait FabricConfigScreenFactory {}
 
 pub const MODMENU_FACTORY_CLASS: &str = "com.terraformersmc.modmenu.api.ConfigScreenFactory";

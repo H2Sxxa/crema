@@ -16,7 +16,7 @@ use mocha_jvm::jni::objects::{
 };
 use mocha_jvm::jni::signature::{Primitive, ReturnType};
 use mocha_jvm::jni::sys::{jfieldID, jmethodID};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_jvm_class, mocha_native};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
 
 use crate::bindings::jdk::JavaByteArrayOutputStream;
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
@@ -409,7 +409,7 @@ pub fn decompress_region_input_stream(
 /// Pure-JVM `ByteArrayOutputStream` subclass that buffers uncompressed chunk
 /// NBT bytes with zero JNI calls per `write()`, then compresses the entire
 /// chunk in one `zlib-rs` SIMD pass on `close()`.
-#[mocha_jvm_class(crate::package::ENGINE_DEFLATE_STREAM, extends = JavaByteArrayOutputStream)]
+#[mocha_class(crate::package::ENGINE_DEFLATE_STREAM, extends = JavaByteArrayOutputStream)]
 pub mod crema_deflate_output_stream {
     #[super_args(1)]
     pub fn new(initial_size: i32) {}

@@ -11,15 +11,11 @@
 //! directly into an off-heap `DirectByteBuffer` suitable for direct `vkCmdCopyBuffer`
 //! (Vulkan) or `glBufferSubData` (OpenGL) upload with zero GC overhead.
 
-use std::sync::OnceLock;
-
-use mocha_jvm::jni::objects::{
-    GlobalRef, JClass, JFieldID, JLongArray, JMethodID, JObject, JStaticMethodID, JValue,
-};
-use mocha_jvm::jni::signature::{Primitive, ReturnType};
-use mocha_jvm::jni::sys::{jfieldID, jmethodID};
+use mocha_jvm::jni::objects::{JLongArray, JObject};
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native};
 
+use crate::bindings::jdk::JavaBitSet;
+use crate::bindings::mc::{McVisGraph, McVisibilitySet};
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
 use crate::stats;
@@ -316,87 +312,11 @@ pub fn solve_vis_graph_bits(opaque_words: &[u64; 64], empty_count: i32) -> u64 {
     vis_bits
 }
 
-struct VisGraphIds {
-    vis_bit_set: jfieldID,
-    vis_empty: jfieldID,
-    vis_set_cls: GlobalRef,
-    vis_set_ctor: jmethodID,
-    vis_set_all: jmethodID,
-    vis_set_data: jfieldID,
-    bitset_cls: GlobalRef,
-    bitset_to_long_array: jmethodID,
-    bitset_value_of: jmethodID,
-    bitset_or: jmethodID,
-}
-
-unsafe impl Send for VisGraphIds {}
-unsafe impl Sync for VisGraphIds {}
-
-static VIS_GRAPH_IDS: OnceLock<Option<VisGraphIds>> = OnceLock::new();
-
-fn resolve_vis_graph_ids(
-    env: &mut mocha_jvm::jni::JNIEnv<'_>,
-    vis_graph: &JObject<'_>,
-) -> Option<&'static VisGraphIds> {
-    VIS_GRAPH_IDS
-        .get_or_init(|| {
-            let vg_cls = env.get_object_class(vis_graph).ok()?;
-            let vis_bit_set = env
-                .get_field_id(&vg_cls, "bitSet", "Ljava/util/BitSet;")
-                .ok()?
-                .into_raw();
-            let vis_empty = env.get_field_id(&vg_cls, "empty", "I").ok()?.into_raw();
-
-            let vs_local = env
-                .find_class("net/minecraft/client/renderer/chunk/VisibilitySet")
-                .ok()?;
-            let vis_set_ctor = env.get_method_id(&vs_local, "<init>", "()V").ok()?.into_raw();
-            let vis_set_all = env
-                .get_method_id(&vs_local, "setAll", "(Z)V")
-                .ok()?
-                .into_raw();
-            let vis_set_data = env
-                .get_field_id(&vs_local, "data", "Ljava/util/BitSet;")
-                .ok()?
-                .into_raw();
-            let vis_set_cls = env.new_global_ref(&vs_local).ok()?;
-
-            let bs_local = env.find_class("java/util/BitSet").ok()?;
-            let bitset_to_long_array = env
-                .get_method_id(&bs_local, "toLongArray", "()[J")
-                .ok()?
-                .into_raw();
-            let bitset_value_of = env
-                .get_static_method_id(&bs_local, "valueOf", "([J)Ljava/util/BitSet;")
-                .ok()?
-                .into_raw();
-            let bitset_or = env
-                .get_method_id(&bs_local, "or", "(Ljava/util/BitSet;)V")
-                .ok()?
-                .into_raw();
-            let bitset_cls = env.new_global_ref(&bs_local).ok()?;
-
-            Some(VisGraphIds {
-                vis_bit_set,
-                vis_empty,
-                vis_set_cls,
-                vis_set_ctor,
-                vis_set_all,
-                vis_set_data,
-                bitset_cls,
-                bitset_to_long_array,
-                bitset_value_of,
-                bitset_or,
-            })
-        })
-        .as_ref()
-}
-
 /// Real MC 26.3 / Mojmap Mixin entrypoint for `VisGraph#resolve()`.
 ///
 /// Replaces Java's `IntArrayFIFOQueue` + `EnumSet<Direction>` + 4,096 `BitSet`
 /// calls per chunk section mesh rebuild with a stack-allocated 64-bit bitwise
-/// flood-fill BFS in native Rust (100% Java-25 module-safe via public `BitSet` APIs).
+/// flood-fill BFS in native Rust (powered by declarative `#[mocha_java]` bindings).
 #[mocha_native(class = crate::package::ENGINE_MESHING)]
 pub fn resolve_vis_graph_object(
     ctx: &mut NativeContext,
@@ -410,37 +330,11 @@ pub fn resolve_vis_graph_object(
         if vg.is_null() {
             return Ok::<_, NativeError>(JObject::null());
         }
-        let Some(ids) = resolve_vis_graph_ids(&mut env, vg) else {
-            if env.exception_check().unwrap_or(false) {
-                let _ = env.exception_clear();
-            }
-            return Ok(JObject::null());
-        };
+        let empty = McVisGraph::empty(&mut env, vg)?;
+        let vis_set = McVisibilitySet::new(&mut env)?;
 
-        let empty = unsafe {
-            env.get_field_unchecked(
-                vg,
-                JFieldID::from_raw(ids.vis_empty),
-                ReturnType::Primitive(Primitive::Int),
-            )?
-            .i()?
-        };
-
-        let vs_cls: &JClass<'_> = ids.vis_set_cls.as_obj().into();
-        let vis_set = unsafe {
-            env.new_object_unchecked(vs_cls, JMethodID::from_raw(ids.vis_set_ctor), &[])?
-        };
-
-        // Fast paths matching vanilla `VisGraph#resolve()`
         if 4096 - empty < 256 {
-            unsafe {
-                env.call_method_unchecked(
-                    &vis_set,
-                    JMethodID::from_raw(ids.vis_set_all),
-                    ReturnType::Primitive(Primitive::Void),
-                    &[JValue::Bool(1).as_jni()],
-                )?;
-            }
+            McVisibilitySet::set_all(&mut env, &vis_set, true)?;
             stats::record_meshing();
             return Ok(vis_set);
         }
@@ -449,23 +343,12 @@ pub fn resolve_vis_graph_object(
             return Ok(vis_set);
         }
 
-        let bs_obj = unsafe {
-            env.get_field_unchecked(vg, JFieldID::from_raw(ids.vis_bit_set), ReturnType::Object)?
-                .l()?
-        };
+        let bs_obj = McVisGraph::bit_set(&mut env, vg)?;
         if bs_obj.is_null() {
             return Ok(JObject::null());
         }
 
-        let words_obj = unsafe {
-            env.call_method_unchecked(
-                &bs_obj,
-                JMethodID::from_raw(ids.bitset_to_long_array),
-                ReturnType::Array,
-                &[],
-            )?
-            .l()?
-        };
+        let words_obj = JavaBitSet::to_long_array(&mut env, &bs_obj)?;
         let mut opaque_words = [0u64; 64];
         if !words_obj.is_null() {
             let j_words = JLongArray::from(words_obj);
@@ -481,43 +364,13 @@ pub fn resolve_vis_graph_object(
 
         let vis_bits = solve_vis_graph_bits(&opaque_words, empty);
         if vis_bits == ALL_VIS_BITS {
-            unsafe {
-                env.call_method_unchecked(
-                    &vis_set,
-                    JMethodID::from_raw(ids.vis_set_all),
-                    ReturnType::Primitive(Primitive::Void),
-                    &[JValue::Bool(1).as_jni()],
-                )?;
-            }
+            McVisibilitySet::set_all(&mut env, &vis_set, true)?;
         } else if vis_bits != 0 {
-            let out_bs = unsafe {
-                env.get_field_unchecked(
-                    &vis_set,
-                    JFieldID::from_raw(ids.vis_set_data),
-                    ReturnType::Object,
-                )?
-                .l()?
-            };
+            let out_bs = McVisibilitySet::data(&mut env, &vis_set)?;
             let arr = env.new_long_array(1)?;
             env.set_long_array_region(&arr, 0, &[vis_bits as i64])?;
-            let bs_cls: &JClass<'_> = ids.bitset_cls.as_obj().into();
-            let tmp_bs = unsafe {
-                env.call_static_method_unchecked(
-                    bs_cls,
-                    JStaticMethodID::from_raw(ids.bitset_value_of),
-                    ReturnType::Object,
-                    &[JValue::Object(&arr).as_jni()],
-                )?
-                .l()?
-            };
-            unsafe {
-                env.call_method_unchecked(
-                    &out_bs,
-                    JMethodID::from_raw(ids.bitset_or),
-                    ReturnType::Primitive(Primitive::Void),
-                    &[JValue::Object(&tmp_bs).as_jni()],
-                )?;
-            }
+            let tmp_bs = JavaBitSet::value_of(&mut env, &arr)?;
+            JavaBitSet::or(&mut env, &out_bs, &tmp_bs)?;
         }
 
         stats::record_meshing();

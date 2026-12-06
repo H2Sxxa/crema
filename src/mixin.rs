@@ -12,9 +12,7 @@
 use std::sync::OnceLock;
 
 use mocha_jvm::jni::objects::JValue;
-#[cfg(not(mocha_runtime))]
-use mocha_jvm::{apply_inject_hooks_to_bytes, collect_all_inject_hooks};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_jvm_class, mocha_native};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
 
 use crate::config::{CremaConfig, CremaModule, default_config_path, load_or_create_config};
 use crate::versions;
@@ -159,43 +157,43 @@ fn module_for_mixin_class(mixin_class: &str) -> Option<CremaModule> {
 // Declarative `IMixinConfigPlugin` (`dev.crema.core.CremaMixinPlugin`)
 // ---------------------------------------------------------------------------
 
-#[mocha_jvm_class(
+#[mocha_class(
     crate::package::CORE_MIXIN_PLUGIN,
     implements = [crate::bindings::mixin::IMixinConfigPlugin]
 )]
 pub mod crema_mixin_plugin {
     pub fn new() {}
 
-    #[allow(non_snake_case)]
-    pub fn onLoad(&self, mixin_package: String) {
+    #[rename("onLoad")]
+    pub fn on_load(&self, mixin_package: String) {
         super::on_mixin_plugin_load(mixin_package);
     }
 
-    #[allow(non_snake_case)]
-    pub fn getRefMapperConfig(&self) -> String {
+    #[rename("getRefMapperConfig")]
+    pub fn get_ref_mapper_config(&self) -> String {
         super::null_string()
     }
 
-    #[allow(non_snake_case)]
-    pub fn shouldApplyMixin(&self, target_class: String, mixin_class: String) -> bool {
+    #[rename("shouldApplyMixin")]
+    pub fn should_apply_mixin(&self, target_class: String, mixin_class: String) -> bool {
         super::should_apply_mixin(target_class, mixin_class)
     }
 
-    #[allow(non_snake_case)]
-    pub fn acceptTargets(
+    #[rename("acceptTargets")]
+    pub fn accept_targets(
         &self,
         _my_targets: crate::bindings::mixin::JavaSet,
         _other_targets: crate::bindings::mixin::JavaSet,
     ) {
     }
 
-    #[allow(non_snake_case)]
-    pub fn getMixins(&self) -> crate::bindings::mixin::JavaList {
+    #[rename("getMixins")]
+    pub fn get_mixins(&self) -> crate::bindings::mixin::JavaList {
         super::null_list()
     }
 
-    #[allow(non_snake_case)]
-    pub fn preApply(
+    #[rename("preApply")]
+    pub fn pre_apply(
         &self,
         _target_class_name: String,
         _target_class: crate::bindings::mixin::AsmClassNode,
@@ -204,8 +202,8 @@ pub mod crema_mixin_plugin {
     ) {
     }
 
-    #[allow(non_snake_case)]
-    pub fn postApply(
+    #[rename("postApply")]
+    pub fn post_apply(
         &self,
         _target_class_name: String,
         _target_class: crate::bindings::mixin::AsmClassNode,
@@ -298,33 +296,4 @@ pub fn is_target_class(class_name: String) -> bool {
         return false;
     }
     versions::is_class_targeted(&class_name)
-}
-
-/// Runtime bytecode transformer bridge for `IClassTransformer` / `ClassFileTransformer`.
-#[mocha_native(class = crate::package::CORE_TRANSFORMER)]
-pub fn transform_class_bytes(
-    class_name: String,
-    class_bytes: Vec<u8>,
-) -> Result<Vec<u8>, NativeError> {
-    #[cfg(mocha_runtime)]
-    {
-        let _ = class_name;
-        Ok(class_bytes)
-    }
-    #[cfg(not(mocha_runtime))]
-    {
-        if !CremaModule::DynamicMixin.is_enabled() {
-            return Ok(class_bytes);
-        }
-        let hooks = collect_all_inject_hooks();
-        if hooks.is_empty() && !versions::is_class_targeted(&class_name) {
-            return Ok(class_bytes);
-        }
-        if hooks.is_empty() {
-            return Ok(class_bytes);
-        }
-        apply_inject_hooks_to_bytes(&class_bytes, &hooks)
-            .map(|updated| updated.unwrap_or(class_bytes))
-            .map_err(NativeError::runtime)
-    }
 }

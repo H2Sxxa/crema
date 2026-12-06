@@ -6,25 +6,24 @@
 //! - `dev.crema.mixin.mojmap121.*`    — NeoForge 1.21.x (Mojmap + `GuiGraphics`)
 //! - `dev.crema.mixin.mc26.*`         — MC 26.x+ (Unobfuscated Mojmap + `GuiGraphicsExtractor`)
 
-use mocha_jvm::mocha_jvm_class;
+use mocha_jvm::mocha_class;
 
 // ===========================================================================
 // 1. Fabric 1.20.x–1.21.x (Intermediary): `dev.crema.mixin.intermediary.*`
 // ===========================================================================
 
-#[mocha_jvm_class(crate::package::MIXIN_INTERMEDIARY_BITSTORAGE)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.class_3508"] })]
+#[mocha_class(crate::package::MIXIN_INTERMEDIARY_BITSTORAGE)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.class_3508"] })]
 pub mod intermediary_bitstorage_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["method_39892([I)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_unpackBitStorage(
+    pub fn crema_unpack_bit_storage(
         &self,
         out: mocha_jvm::Array<i32>,
         ci: crate::bindings::mixin::CallbackInfo,
@@ -39,19 +38,18 @@ pub mod intermediary_bitstorage_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_INTERMEDIARY_COMPRESSION)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.class_2532"] })]
+#[mocha_class(crate::package::MIXIN_INTERMEDIARY_COMPRESSION)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.class_2532"] })]
 pub mod intermediary_compression_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["encode(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Lio/netty/buffer/ByteBuf;)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_encodePacket(
+    pub fn crema_encode_packet(
         &self,
         _ctx: crate::bindings::mixin::NettyChannelHandlerContext,
         msg: crate::bindings::mixin::NettyByteBuf,
@@ -68,19 +66,18 @@ pub mod intermediary_compression_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_INTERMEDIARY_HUD_OVERLAY)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.class_329"] })]
+#[mocha_class(crate::package::MIXIN_INTERMEDIARY_HUD_OVERLAY)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.class_329"] })]
 pub mod intermediary_hud_overlay_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["method_1753(Lnet/minecraft/class_332;Lnet/minecraft/class_9779;)V"],
         at: vec![crate::bindings::mixin::At("TAIL")],
         cancellable: false,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_renderHud(
+    pub fn crema_render_hud(
         &self,
         graphics: crate::bindings::mc_gui::FabricDrawContext,
         _tick_counter: crate::bindings::mc_gui::FabricRenderTickCounter,
@@ -98,19 +95,18 @@ pub mod intermediary_hud_overlay_mixin {
 // 2. NeoForge 1.21.x (Mojmap + GuiGraphics): `dev.crema.mixin.mojmap121.*`
 // ===========================================================================
 
-#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_BITSTORAGE)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
+#[mocha_class(crate::package::MIXIN_MOJMAP121_BITSTORAGE)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
 pub mod mojmap121_bitstorage_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["unpack([I)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_unpackBitStorage(
+    pub fn crema_unpack_bit_storage(
         &self,
         out: mocha_jvm::Array<i32>,
         ci: crate::bindings::mixin::CallbackInfo,
@@ -125,19 +121,18 @@ pub mod mojmap121_bitstorage_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_PALETTED_COUNT)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+#[mocha_class(crate::package::MIXIN_MOJMAP121_PALETTED_COUNT)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mojmap121_paletted_count_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["count(Lnet/minecraft/world/level/chunk/PalettedContainer$CountConsumer;)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_countPaletted(
+    pub fn crema_count_paletted(
         &self,
         consumer: crate::bindings::mixin::MojmapCountConsumer,
         ci: crate::bindings::mixin::CallbackInfo,
@@ -152,19 +147,18 @@ pub mod mojmap121_paletted_count_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_PALETTED_REENCODE)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+#[mocha_class(crate::package::MIXIN_MOJMAP121_PALETTED_REENCODE)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mojmap121_paletted_reencode_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["reencodeContents(Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;Lnet/minecraft/world/level/chunk/Palette;)[I"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_reencodeContents(
+    pub fn crema_reencode_contents(
         storage: crate::bindings::mixin::MojmapBitStorage,
         old_palette: crate::bindings::mixin::MojmapPalette,
         new_palette: crate::bindings::mixin::MojmapPalette,
@@ -189,19 +183,18 @@ pub mod mojmap121_paletted_reencode_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_COMPRESSION)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
+#[mocha_class(crate::package::MIXIN_MOJMAP121_COMPRESSION)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
 pub mod mojmap121_compression_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["encode(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Lio/netty/buffer/ByteBuf;)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_encodePacket(
+    pub fn crema_encode_packet(
         &self,
         _ctx: crate::bindings::mixin::NettyChannelHandlerContext,
         msg: crate::bindings::mixin::NettyByteBuf,
@@ -218,19 +211,18 @@ pub mod mojmap121_compression_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_REGION_DECOMPRESS)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
+#[mocha_class(crate::package::MIXIN_MOJMAP121_REGION_DECOMPRESS)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mojmap121_region_decompress_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["wrap(Ljava/io/InputStream;)Ljava/io/InputStream;"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_wrapInput(
+    pub fn crema_wrap_input(
         &self,
         raw_in: crate::bindings::mixin::JavaInputStream,
         cir: crate::bindings::mixin::CallbackInfoReturnable,
@@ -250,19 +242,18 @@ pub mod mojmap121_region_decompress_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_LIGHT_SCAN)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
+#[mocha_class(crate::package::MIXIN_MOJMAP121_LIGHT_SCAN)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
 pub mod mojmap121_light_scan_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["findBlockLightSources(Ljava/util/function/BiConsumer;)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_findLightSources(
+    pub fn crema_find_light_sources(
         &self,
         consumer: crate::bindings::mixin::JavaBiConsumer,
         ci: crate::bindings::mixin::CallbackInfo,
@@ -277,19 +268,18 @@ pub mod mojmap121_light_scan_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_VIS_GRAPH)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
+#[mocha_class(crate::package::MIXIN_MOJMAP121_VIS_GRAPH)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
 pub mod mojmap121_vis_graph_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["resolve()Lnet/minecraft/client/renderer/chunk/VisibilitySet;"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_resolveVisGraph(
+    pub fn crema_resolve_vis_graph(
         &self,
         cir: crate::bindings::mixin::CallbackInfoReturnable,
     ) {
@@ -305,19 +295,18 @@ pub mod mojmap121_vis_graph_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MOJMAP121_HUD_OVERLAY)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.gui.Gui"] })]
+#[mocha_class(crate::package::MIXIN_MOJMAP121_HUD_OVERLAY)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.gui.Gui"] })]
 pub mod mojmap121_hud_overlay_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["render(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V"],
         at: vec![crate::bindings::mixin::At("TAIL")],
         cancellable: false,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_renderHud(
+    pub fn crema_render_hud(
         &self,
         graphics: crate::bindings::mc_gui::MojmapGuiGraphics,
         _delta: crate::bindings::mc_gui::MojmapDeltaTracker,
@@ -335,19 +324,18 @@ pub mod mojmap121_hud_overlay_mixin {
 // 3. Minecraft 26.x+ (Unobfuscated + GuiGraphicsExtractor): `dev.crema.mixin.mc26.*`
 // ===========================================================================
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_BITSTORAGE)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
+#[mocha_class(crate::package::MIXIN_MC26_BITSTORAGE)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
 pub mod mc26_bitstorage_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["unpack([I)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_unpackBitStorage(
+    pub fn crema_unpack_bit_storage(
         &self,
         out: mocha_jvm::Array<i32>,
         ci: crate::bindings::mixin::CallbackInfo,
@@ -362,19 +350,18 @@ pub mod mc26_bitstorage_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_COMPRESSION)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
+#[mocha_class(crate::package::MIXIN_MC26_COMPRESSION)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
 pub mod mc26_compression_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["encode(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Lio/netty/buffer/ByteBuf;)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_encodePacket(
+    pub fn crema_encode_packet(
         &self,
         _ctx: crate::bindings::mixin::NettyChannelHandlerContext,
         msg: crate::bindings::mixin::NettyByteBuf,
@@ -391,19 +378,18 @@ pub mod mc26_compression_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_REGION_DECOMPRESS)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
+#[mocha_class(crate::package::MIXIN_MC26_REGION_DECOMPRESS)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mc26_region_decompress_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["wrap(Ljava/io/InputStream;)Ljava/io/InputStream;"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_wrapInput(
+    pub fn crema_wrap_input(
         &self,
         raw_in: crate::bindings::mixin::JavaInputStream,
         cir: crate::bindings::mixin::CallbackInfoReturnable,
@@ -423,19 +409,18 @@ pub mod mc26_region_decompress_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_REGION_COMPRESS)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
+#[mocha_class(crate::package::MIXIN_MC26_REGION_COMPRESS)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mc26_region_compress_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["wrap(Ljava/io/OutputStream;)Ljava/io/OutputStream;"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_wrapOutput(
+    pub fn crema_wrap_output(
         &self,
         raw_out: crate::bindings::mixin::JavaOutputStream,
         cir: crate::bindings::mixin::CallbackInfoReturnable,
@@ -455,19 +440,18 @@ pub mod mc26_region_compress_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_NOISE_STACK)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.synth.NoiseStack"] })]
+#[mocha_class(crate::package::MIXIN_MC26_NOISE_STACK)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.synth.NoiseStack"] })]
 pub mod mc26_noise_stack_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["addToVolume(Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;DDF)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_addStackToVolume(
+    pub fn crema_add_stack_to_volume(
         &self,
         buf: crate::bindings::mixin::Mc26DensityBuffer,
         vol: crate::bindings::mixin::Mc26DensityVolume,
@@ -488,19 +472,18 @@ pub mod mc26_noise_stack_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_SMEARED_NOISE)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.synth.SmearedPerlinNoise"] })]
+#[mocha_class(crate::package::MIXIN_MC26_SMEARED_NOISE)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.synth.SmearedPerlinNoise"] })]
 pub mod mc26_smeared_noise_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["addToVolume(Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;DDF)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_addSmearedToVolume(
+    pub fn crema_add_smeared_to_volume(
         &self,
         buf: crate::bindings::mixin::Mc26DensityBuffer,
         vol: crate::bindings::mixin::Mc26DensityVolume,
@@ -521,19 +504,18 @@ pub mod mc26_smeared_noise_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_NOISE)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.synth.PerlinNoise"] })]
+#[mocha_class(crate::package::MIXIN_MC26_NOISE)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.synth.PerlinNoise"] })]
 pub mod mc26_noise_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["addToVolume(Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;DDF)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_addToVolume(
+    pub fn crema_add_to_volume(
         &self,
         buf: crate::bindings::mixin::Mc26DensityBuffer,
         vol: crate::bindings::mixin::Mc26DensityVolume,
@@ -554,19 +536,18 @@ pub mod mc26_noise_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_PALETTED_COUNT)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+#[mocha_class(crate::package::MIXIN_MC26_PALETTED_COUNT)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mc26_paletted_count_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["count(Lnet/minecraft/world/level/chunk/PalettedContainer$CountConsumer;)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_countPaletted(
+    pub fn crema_count_paletted(
         &self,
         consumer: crate::bindings::mixin::MojmapCountConsumer,
         ci: crate::bindings::mixin::CallbackInfo,
@@ -581,19 +562,18 @@ pub mod mc26_paletted_count_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_INTERPOLATED_SAMPLER)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.densityfunction.op.InterpolatedFunction$Sampler"] })]
+#[mocha_class(crate::package::MIXIN_MC26_INTERPOLATED_SAMPLER)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.levelgen.densityfunction.op.InterpolatedFunction$Sampler"] })]
 pub mod mc26_interpolated_sampler_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["sampleWithBlockStep(Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_sampleWithBlockStep(
+    pub fn crema_sample_with_block_step(
         &self,
         s_ctx: crate::bindings::mixin::Mc26SamplerContext,
         buf: crate::bindings::mixin::Mc26DensityBuffer,
@@ -610,19 +590,18 @@ pub mod mc26_interpolated_sampler_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_PALETTED_REENCODE)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+#[mocha_class(crate::package::MIXIN_MC26_PALETTED_REENCODE)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mc26_paletted_reencode_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["reencodeContents(Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;Lnet/minecraft/world/level/chunk/Palette;)[I"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_reencodeContents(
+    pub fn crema_reencode_contents(
         storage: crate::bindings::mixin::MojmapBitStorage,
         old_palette: crate::bindings::mixin::MojmapPalette,
         new_palette: crate::bindings::mixin::MojmapPalette,
@@ -647,19 +626,18 @@ pub mod mc26_paletted_reencode_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_LIGHT_SCAN)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
+#[mocha_class(crate::package::MIXIN_MC26_LIGHT_SCAN)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
 pub mod mc26_light_scan_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["findBlockLightSources(Ljava/util/function/BiConsumer;)V"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_findLightSources(
+    pub fn crema_find_light_sources(
         &self,
         consumer: crate::bindings::mixin::JavaBiConsumer,
         ci: crate::bindings::mixin::CallbackInfo,
@@ -674,19 +652,18 @@ pub mod mc26_light_scan_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_ENTITY_COLLISION)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.entity.EntitySection"] })]
+#[mocha_class(crate::package::MIXIN_MC26_ENTITY_COLLISION)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.entity.EntitySection"] })]
 pub mod mc26_entity_collision_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["getEntities(Lnet/minecraft/world/phys/AABB;Lnet/minecraft/util/AbortableIterationConsumer;)Lnet/minecraft/util/Continuation;"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_filterEntitySection(
+    pub fn crema_filter_entity_section(
         &self,
         aabb: crate::bindings::mixin::MojmapAabb,
         consumer: crate::bindings::mixin::MojmapAbortableConsumer,
@@ -706,19 +683,18 @@ pub mod mc26_entity_collision_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_VIS_GRAPH)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
+#[mocha_class(crate::package::MIXIN_MC26_VIS_GRAPH)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
 pub mod mc26_vis_graph_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["resolve()Lnet/minecraft/client/renderer/chunk/VisibilitySet;"],
         at: vec![crate::bindings::mixin::At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_resolveVisGraph(
+    pub fn crema_resolve_vis_graph(
         &self,
         cir: crate::bindings::mixin::CallbackInfoReturnable,
     ) {
@@ -734,19 +710,18 @@ pub mod mc26_vis_graph_mixin {
     }
 }
 
-#[mocha_jvm_class(crate::package::MIXIN_MC26_HUD_OVERLAY)]
-#[jvm(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.gui.Hud"] })]
+#[mocha_class(crate::package::MIXIN_MC26_HUD_OVERLAY)]
+#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.gui.Hud"] })]
 pub mod mc26_hud_overlay_mixin {
     pub fn new() {}
 
-    #[jvm(crate::bindings::mixin::Inject {
+    #[annotate(crate::bindings::mixin::Inject {
         method: &["extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V"],
         at: vec![crate::bindings::mixin::At("TAIL")],
         cancellable: false,
         require: 0,
     })]
-    #[allow(non_snake_case)]
-    pub fn crema_renderHud26(
+    pub fn crema_render_hud_26(
         &self,
         graphics: crate::bindings::mc_gui::Mc26GuiGraphicsExtractor,
         _delta: crate::bindings::mc_gui::MojmapDeltaTracker,
