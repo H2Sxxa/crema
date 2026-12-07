@@ -33,6 +33,8 @@ use crate::stats;
 thread_local! {
     static COMP_IN_SCRATCH: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(65536));
     static COMP_OUT_SCRATCH: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(65536));
+    static ZLIB_COMPRESS_FAST: RefCell<Compress> = RefCell::new(Compress::new(Compression::fast(), true));
+    static ZLIB_DECOMPRESS: RefCell<Decompress> = RefCell::new(Decompress::new(true));
 }
 
 /// Compresses `input` using Zlib at `level` (0..=9) into `output`.
@@ -249,14 +251,17 @@ fn write_varint(buf: &mut Vec<u8>, mut value: i32) {
 
 /// Decompresses Zlib stream `input` directly into `output` (zero intermediate allocation).
 pub fn zlib_decompress_exact(input: &[u8], output: &mut [u8]) -> Result<usize, String> {
-    let mut dec = Decompress::new(true);
-    let status = dec
-        .decompress(input, output, FlushDecompress::Finish)
-        .map_err(|e| format!("zlib decompress failed: {e}"))?;
-    match status {
-        Status::StreamEnd | Status::Ok => Ok(dec.total_out() as usize),
-        Status::BufError => Err("zlib output buffer too small".to_string()),
-    }
+    ZLIB_DECOMPRESS.with(|cell| {
+        let mut dec = cell.borrow_mut();
+        dec.reset(true);
+        let status = dec
+            .decompress(input, output, FlushDecompress::Finish)
+            .map_err(|e| format!("zlib decompress failed: {e}"))?;
+        match status {
+            Status::StreamEnd | Status::Ok => Ok(dec.total_out() as usize),
+            Status::BufError => Err("zlib output buffer too small".to_string()),
+        }
+    })
 }
 
 /// Decodes a Minecraft VarInt from `bytes`, returning `(value, bytes_consumed)`.
@@ -313,14 +318,17 @@ pub fn compress_netty_direct_raw(in_addr: i64, in_len: i32, out_addr: i64, out_c
     }
     output[..vlen].copy_from_slice(&vbuf[..vlen]);
 
-    let mut comp = Compress::new(Compression::fast(), true);
-    match comp.compress(input, &mut output[vlen..], FlushCompress::Finish) {
-        Ok(Status::StreamEnd) => {
-            stats::record_compression();
-            (vlen + comp.total_out() as usize) as i32
+    ZLIB_COMPRESS_FAST.with(|cell| {
+        let mut comp = cell.borrow_mut();
+        comp.reset();
+        match comp.compress(input, &mut output[vlen..], FlushCompress::Finish) {
+            Ok(Status::StreamEnd) => {
+                stats::record_compression();
+                (vlen + comp.total_out() as usize) as i32
+            }
+            _ => -1,
         }
-        _ => -1,
-    }
+    })
 }
 
 /// Zero-JNI Panama FFM (`critical(true)`) VarInt peek on direct off-heap Netty memory.
