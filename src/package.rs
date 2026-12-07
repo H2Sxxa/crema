@@ -71,6 +71,7 @@ pub const ENGINE_COMPRESSION: &str = pkg!("engine/CompressionNative");
 pub const ENGINE_DEFLATE_STREAM: &str = pkg!("engine/CremaDeflateOutputStream");
 pub const ENGINE_BITSTORAGE: &str = pkg!("engine/BitStorageNative");
 pub const ENGINE_MESHING: &str = pkg!("engine/MeshingNative");
+pub const ENGINE_OCCLUSION_HELPER: &str = pkg!("engine/CremaOcclusionHelper");
 
 // ---------------------------------------------------------------------------
 // Version-partitioned declarative Mixin classes

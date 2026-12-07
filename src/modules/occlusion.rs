@@ -443,7 +443,7 @@ pub fn cull_sections_hiz_raw(
     culled as i32
 }
 
-#[mocha_bind("dev/crema/mixin/mc26/SectionOcclusionGraphMixin")]
+#[mocha_bind("dev/crema/engine/CremaOcclusionHelper")]
 trait OcclusionScratchFields {
     #[field("cremaMat16")]
     fn mat16() -> mocha_jvm::Array<f32>;
