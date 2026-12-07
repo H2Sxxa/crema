@@ -71,32 +71,36 @@ pub mod mc26_buffer_builder_mixin {
 
     #[rename("crema$reserveEntity")]
     pub fn crema_reserve_entity(&self, num_verts: i32) -> i64 {
-        if crate::bindings::mc::McBufferBuilder::entity_format(self) {
-            if crate::bindings::mc::McBufferBuilder::vertex_size(self) == 36 {
-                if crate::bindings::mc::McBufferBuilder::building(self) {
-                    if crate::bindings::mc::McBufferBuilder::elements_to_fill(self) == 0 {
-                        let cur_verts: i32 = crate::bindings::mc::McBufferBuilder::vertices(self);
-                        let next_verts: i32 = cur_verts + num_verts;
-                        if next_verts < 16777215 {
-                            let ptr: i64 = crate::bindings::mc::McByteBufferBuilder::reserve(
-                                crate::bindings::mc::McBufferBuilder::buffer(self),
-                                num_verts * 36,
-                            );
-                            if ptr != 0i64 {
-                                crate::bindings::mc::McBufferBuilder::set_vertices(
-                                    self, next_verts,
-                                );
-                                crate::bindings::mc::McBufferBuilder::set_vertex_pointer(
-                                    self, ptr,
-                                );
-                                return ptr;
-                            }
-                        }
-                    }
-                }
-            }
+        if !crate::bindings::mc::McBufferBuilder::entity_format(self) {
+            return 0i64;
         }
-        0i64
+        if crate::bindings::mc::McBufferBuilder::vertex_size(self) != 36 {
+            return 0i64;
+        }
+        if !crate::bindings::mc::McBufferBuilder::building(self) {
+            return 0i64;
+        }
+        if crate::bindings::mc::McBufferBuilder::elements_to_fill(self) != 0 {
+            return 0i64;
+        }
+        let cur_verts: i32 = crate::bindings::mc::McBufferBuilder::vertices(self);
+        let next_verts: i32 = cur_verts + num_verts;
+        if next_verts >= 16777215 {
+            return 0i64;
+        }
+        let ptr: i64 = crate::bindings::mc::McByteBufferBuilder::reserve(
+            crate::bindings::mc::McBufferBuilder::buffer(self),
+            num_verts * 36,
+        );
+        if ptr == 0i64 {
+            return 0i64;
+        }
+        crate::bindings::mc::McBufferBuilder::set_vertices(self, next_verts);
+        crate::bindings::mc::McBufferBuilder::set_vertex_pointer(
+            self,
+            ptr + ((num_verts - 1) as i64) * 36i64,
+        );
+        ptr
     }
 }
 
