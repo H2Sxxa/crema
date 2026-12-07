@@ -10,14 +10,16 @@ All numbers below are **strictly 1-thread vs. 1-thread (`RAYON_NUM_THREADS=1`)**
 
 | Workload (1 thread vs. 1 thread) | Java 25 C2 | Crema Rust (FFM) | Speedup |
 |---|---:|---:|---:|
-| **PerlinNoise Volume** (`16×384×16`, 1 octave) | `917.10 µs` | **`37.63 µs`** | **`24.37x`** |
-| **Trilinear Interp** (`5×49×5 → 16×384×16`) | `251.06 µs` | **`46.68 µs`** | **`5.38x`** |
-| **BitStorage Unpack** (`4,096 × 5-bit`) | `2.12 µs` | **`0.73 µs`** | **`2.92x`** |
-| **Section Light Relax** (`4,096` voxels, 2 sources, AVX2 vs. BFS) | `21.07 µs` | **`9.73 µs`** | **`2.17x`** |
-| **Netty Direct Zlib Deflate** (16 KiB, level 1 vs. level 1) | `54.66 µs` | **`27.73 µs`** | **`1.97x`** |
-| **Netty Direct Zlib Inflate** (16 KiB, pooled `zlib-rs`) | `21.86 µs` | **`21.34 µs`** | **`1.02x`** |
+| **Netty Zlib Deflate** (`44.9 KiB` Overworld chunk packet, L1 vs. L1) | `82.02 µs` | **`38.87 µs`** | **`2.11x`** |
+| **Netty Zlib Inflate** (`6.4 → 44.9 KiB` chunk packet, pooled `zlib-rs`) | `35.10 µs` | **`31.44 µs`** | **`1.12x`** |
+| **BitStorage Unpack** (`4,096 × 5-bit`) | `2.34 µs` | **`0.76 µs`** | **`3.10x`** |
+| **Trilinear Interp** (`5×49×5 → 16×384×16`) | `266.72 µs` | **`51.57 µs`** | **`5.17x`** |
+| **PerlinNoise Low-Freq** (`16×384×16`, `scale=0.015`) | `930.75 µs` | **`39.27 µs`** | **`23.70x`** |
+| **PerlinNoise High-Freq** (`16×384×16`, `scale=0.500`) | `933.95 µs` | **`385.52 µs`** | **`2.42x`** |
+| **Section Light Open** (`4,096` vox, 2 sources, AVX2 vs. BFS) | `21.81 µs` | **`9.93 µs`** | **`2.20x`** |
+| **Section Light Cave** (`4,096` vox, 60% solid stone walls, 2 sources) | `11.04 µs` | **`8.78 µs`** | **`1.26x`** |
 
-> Note: Java's `Deflater`/`Inflater` already call native C `zlib` via JNI; Crema's `zlib-rs` SIMD + `thread_local!` state reuse + 0-JNI direct `ByteBuf` FFM beats JDK `Deflater(1)` by **~2×** and matches/edges out `Inflater` with zero heap copies or GC pressure.
+> Note: The chunk packet payload models a 24-section Overworld `ClientboundLevelChunkWithLightPacket` (deepslate/bedrock/ores, stone+caves, surface terrain, 14 empty sky sections, biome palettes, heightmaps, and 8 lit `DataLayer` arrays: `44.9 KiB` raw → `6.4 KiB` compressed). Both low- and high-frequency Perlin octaves and both open and obstructed cave lighting are reported so best- and worst-case behavior are visible.
 
 ---
 

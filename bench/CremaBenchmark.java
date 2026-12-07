@@ -37,21 +37,24 @@ public class CremaBenchmark {
         benchZlibDirectDecode();
         benchBitStorageUnpack();
         benchTrilinearInterp();
-        benchPerlinVolume();
-        benchLightRelaxation();
+        benchPerlinVolume(0.015, "PerlinNoise Low-Freq  (scale=0.015)");
+        benchPerlinVolume(0.5,   "PerlinNoise High-Freq (scale=0.500)");
+        benchLightRelaxation(false, "Section Light Open  (4k vox, 2 src)");
+        benchLightRelaxation(true,  "Section Light Cave  (60% solid wall)");
     }
 
     // -----------------------------------------------------------------------
-    // 1. Netty Direct Zlib Deflate (16 KiB chunk packet, level 1 = fast)
+    // 1. Netty Direct Zlib Deflate (Realistic 24-section Overworld chunk packet, L1)
     // -----------------------------------------------------------------------
     private static void benchZlibDirectEncode() {
-        byte[] payload = makeChunkLikePayload(16_384);
-        byte[] javaOut = new byte[32_768];
+        byte[] payload = makeRealisticOverworldChunkPacket();
+        int cap = payload.length + 1024;
+        byte[] javaOut = new byte[cap];
         Deflater def = new Deflater(Deflater.BEST_SPEED);
 
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment inSeg = arena.allocate(payload.length);
-            MemorySegment outSeg = arena.allocate(32_768);
+            MemorySegment outSeg = arena.allocate(cap);
             MemorySegment.copy(payload, 0, inSeg, ValueLayout.JAVA_BYTE, 0, payload.length);
             long inAddr = inSeg.address();
             long outAddr = outSeg.address();
@@ -64,10 +67,10 @@ public class CremaBenchmark {
                 def.setInput(payload);
                 def.finish();
                 sink ^= def.deflate(javaOut);
-                sink ^= CompressionNative.compress_netty_direct_raw(inAddr, payload.length, outAddr, 32_768);
+                sink ^= CompressionNative.compress_netty_direct_raw(inAddr, payload.length, outAddr, cap);
             }
 
-            int iters = 2000;
+            int iters = 1500;
             long t0 = System.nanoTime();
             for (int i = 0; i < iters; i++) {
                 def.reset();
@@ -79,25 +82,26 @@ public class CremaBenchmark {
 
             long t1 = System.nanoTime();
             for (int i = 0; i < iters; i++) {
-                sink ^= CompressionNative.compress_netty_direct_raw(inAddr, payload.length, outAddr, 32_768);
+                sink ^= CompressionNative.compress_netty_direct_raw(inAddr, payload.length, outAddr, cap);
             }
             double rustUs = (System.nanoTime() - t1) / 1e3 / iters;
             if (sink == 0x7fffffff) System.out.print("");
-            printRow("Netty Direct Zlib Deflate (16 KiB L1)", javaUs, rustUs);
+            printRow(String.format("Netty Zlib Deflate (%.1f KiB chunk, L1)", payload.length / 1024.0), javaUs, rustUs);
         } finally {
             def.end();
         }
     }
 
     // -----------------------------------------------------------------------
-    // 2. Netty Direct Zlib Inflate (16 KiB chunk packet)
+    // 2. Netty Direct Zlib Inflate (Realistic 24-section Overworld chunk packet)
     // -----------------------------------------------------------------------
     private static void benchZlibDirectDecode() throws Exception {
-        byte[] payload = makeChunkLikePayload(16_384);
+        byte[] payload = makeRealisticOverworldChunkPacket();
+        int cap = payload.length + 1024;
         Deflater def = new Deflater(Deflater.BEST_SPEED);
         def.setInput(payload);
         def.finish();
-        byte[] tmp = new byte[32_768];
+        byte[] tmp = new byte[cap];
         int clen = def.deflate(tmp);
         def.end();
         byte[] compressed = Arrays.copyOf(tmp, clen);
@@ -131,7 +135,7 @@ public class CremaBenchmark {
                 sink ^= CompressionNative.decompress_netty_direct_raw(inAddr, clen, outAddr, payload.length);
             }
 
-            int iters = 4000;
+            int iters = 3000;
             long t0 = System.nanoTime();
             for (int i = 0; i < iters; i++) {
                 inf.reset();
@@ -146,7 +150,7 @@ public class CremaBenchmark {
             }
             double rustUs = (System.nanoTime() - t1) / 1e3 / iters;
             if (sink == 0x7fffffff) System.out.print("");
-            printRow("Netty Direct Zlib Inflate (16 KiB)", javaUs, rustUs);
+            printRow(String.format("Netty Zlib Inflate (%.1f->%.1f KiB)", clen / 1024.0, payload.length / 1024.0), javaUs, rustUs);
         } finally {
             inf.end();
         }
@@ -296,7 +300,7 @@ public class CremaBenchmark {
     // -----------------------------------------------------------------------
     // 5. 3D Perlin Volume (16x384x16 = 98,304 voxels, 1 octave)
     // -----------------------------------------------------------------------
-    private static void benchPerlinVolume() {
+    private static void benchPerlinVolume(double scale, String label) {
         int sx = 16, sy = 384, sz = 16, total = sx * sy * sz;
         byte[] perms = new byte[256];
         for (int i = 0; i < 256; i++) perms[i] = (byte) ((i * 73 + 19) & 255);
@@ -310,10 +314,10 @@ public class CremaBenchmark {
         float sink = 0f;
         while (System.nanoTime() < warmEnd) {
             Arrays.fill(javaOut, 0f);
-            javaPerlinVolume(p512, javaOut, sx, sy, sz, 0.015, 0.015);
+            javaPerlinVolume(p512, javaOut, sx, sy, sz, scale, scale);
             Arrays.fill(rustOut, 0f);
             NoiseNative.add_perlin_to_volume_raw(
-                    perms, 0.0, 0.0, 0.0, rustOut, sx, sy, sz, 0, 0, 0, 1, 1, 1, 0.015, 0.015, 1.0f);
+                    perms, 0.0, 0.0, 0.0, rustOut, sx, sy, sz, 0, 0, 0, 1, 1, 1, scale, scale, 1.0f);
             sink += javaOut[0] + rustOut[0];
         }
 
@@ -321,7 +325,7 @@ public class CremaBenchmark {
         long t0 = System.nanoTime();
         for (int i = 0; i < iters; i++) {
             Arrays.fill(javaOut, 0f);
-            javaPerlinVolume(p512, javaOut, sx, sy, sz, 0.015, 0.015);
+            javaPerlinVolume(p512, javaOut, sx, sy, sz, scale, scale);
             sink += javaOut[i];
         }
         double javaUs = (System.nanoTime() - t0) / 1e3 / iters;
@@ -330,12 +334,12 @@ public class CremaBenchmark {
         for (int i = 0; i < iters; i++) {
             Arrays.fill(rustOut, 0f);
             NoiseNative.add_perlin_to_volume_raw(
-                    perms, 0.0, 0.0, 0.0, rustOut, sx, sy, sz, 0, 0, 0, 1, 1, 1, 0.015, 0.015, 1.0f);
+                    perms, 0.0, 0.0, 0.0, rustOut, sx, sy, sz, 0, 0, 0, 1, 1, 1, scale, scale, 1.0f);
             sink += rustOut[i];
         }
         double rustUs = (System.nanoTime() - t1) / 1e3 / iters;
         if (sink == Float.NaN) System.out.print("");
-        printRow("PerlinNoise Volume (16x384x16, 1 oct)", javaUs, rustUs);
+        printRow(label, javaUs, rustUs);
     }
 
     private static void javaPerlinVolume(int[] p, float[] out, int sx, int sy, int sz, double xzScale, double yScale) {
@@ -387,12 +391,26 @@ public class CremaBenchmark {
     // -----------------------------------------------------------------------
     // 6. Block Light Section Propagation (16x16x16 = 4,096 voxels, AVX2 Relax vs Java BFS)
     // -----------------------------------------------------------------------
-    private static void benchLightRelaxation() {
+    private static void benchLightRelaxation(boolean caveWalls, String label) {
         byte[] opacity = new byte[4096];
         Arrays.fill(opacity, (byte) 1);
+        if (caveWalls) {
+            // Realistic underground cave: ~60% solid stone (opacity=15), winding air tunnel in center.
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        int dx = x - 8, dy = y - 8, dz = z - 8;
+                        boolean tunnel = (dx * dx + dy * dy <= 20) || (dz * dz + dy * dy <= 16);
+                        if (!tunnel) {
+                            opacity[(y << 8) | (z << 4) | x] = 15;
+                        }
+                    }
+                }
+            }
+        }
         byte[] emission = new byte[4096];
         emission[(8 << 8) | (8 << 4) | 8] = 15;
-        emission[(3 << 8) | (12 << 4) | 4] = 14;
+        emission[(8 << 8) | (12 << 4) | 8] = 14;
         byte[] javaData = new byte[2048];
         byte[] rustData = new byte[2048];
         int[] queue = new int[8192];
@@ -400,7 +418,7 @@ public class CremaBenchmark {
         javaLightBfs(opacity, emission, javaData, queue);
         LightingNative.propagate_section_light_raw(opacity, emission, rustData);
         if (!Arrays.equals(javaData, rustData)) {
-            throw new AssertionError("Light relaxation mismatch vs Java BFS");
+            throw new AssertionError("Light relaxation mismatch vs Java BFS (" + label + ")");
         }
 
         long warmEnd = System.nanoTime() + 500_000_000L;
@@ -428,7 +446,7 @@ public class CremaBenchmark {
         }
         double rustUs = (System.nanoTime() - t1) / 1e3 / iters;
         if (sink == 0x7fffffff) System.out.print("");
-        printRow("Section Light Relax (4,096 vox, 2 src)", javaUs, rustUs);
+        printRow(label, javaUs, rustUs);
     }
 
     private static void javaLightBfs(byte[] opacity, byte[] emission, byte[] data, int[] q) {
@@ -473,14 +491,90 @@ public class CremaBenchmark {
         data[idx >> 1] = (byte) ((idx & 1) == 0 ? ((b & 0xF0) | (v & 0xF)) : ((b & 0x0F) | ((v & 0xF) << 4)));
     }
 
-    private static byte[] makeChunkLikePayload(int size) {
-        byte[] out = new byte[size];
-        Random rng = new Random(99L);
-        // Mix of repeated block palette runs + noise (representative of MC chunk packets)
-        for (int i = 0; i < size; i++) {
-            out[i] = (i % 16 < 10) ? (byte) ((i / 64) & 7) : (byte) rng.nextInt(256);
+    /**
+     * Synthesizes a structurally faithful MC Overworld `ClientboundLevelChunkWithLightPacket`
+     * payload: 24 sections (bedrock/deepslate/stone+caves/surface/air sky), packed 4/5/6-bit
+     * `SimpleBitStorage` arrays, biome palettes, heightmaps, and sky/block light nibble arrays.
+     */
+    private static byte[] makeRealisticOverworldChunkPacket() {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(49_152);
+        Random rng = new Random(2603L);
+        // Header + heightmap longs (2 heightmaps x 37 longs = 592 bytes)
+        for (int i = 0; i < 608; i++) out.write((i * 13) & 0xFF);
+
+        // 24 chunk sections (y = -64 .. 319):
+        //   0..4:  deepslate + bedrock + ores + small caves (5-bit packed = 342 longs)
+        //   4..8:  stone + granite/diorite/ores + caves     (5-bit packed = 342 longs)
+        //   8..10: surface terrain (grass/dirt/water/trees) (6-bit packed = 410 longs)
+        //  10..24: empty air sky sections                   (single-value palette = ~10 bytes)
+        for (int sec = 0; sec < 24; sec++) {
+            if (sec >= 10) {
+                // Non-empty count = 0, single-value palette (air=0), biome single-value
+                out.write(0); out.write(0); out.write(0); out.write(0);
+                out.write(0); out.write(1); out.write(0); out.write(0);
+                continue;
+            }
+            int bits = (sec >= 8) ? 6 : 5;
+            int perWord = 64 / bits;
+            int words = (4096 + perWord - 1) / perWord;
+            int[] blocks = new int[4096];
+            for (int y = 0; y < 16; y++) {
+                int worldY = (sec - 4) * 16 + y;
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        int idx = (y << 8) | (z << 4) | x;
+                        if (worldY <= -60 && rng.nextInt(5) == 0) {
+                            blocks[idx] = 1; // bedrock
+                        } else if (worldY < 0) {
+                            int r = rng.nextInt(32);
+                            blocks[idx] = (r == 0) ? 3 : (r == 1 ? 4 : 2); // deepslate + ore veins
+                        } else if (worldY < 62) {
+                            // Stone with cave air pocket + ore clusters
+                            boolean cave = ((x - 7) * (x - 7) + (z - 9) * (z - 9) + (y - 6) * (y - 6)) < 22;
+                            if (cave) blocks[idx] = 0;
+                            else {
+                                int r = rng.nextInt(24);
+                                blocks[idx] = (r < 2) ? (5 + r) : 2;
+                            }
+                        } else if (worldY == 62) {
+                            blocks[idx] = 8; // dirt
+                        } else if (worldY == 63) {
+                            blocks[idx] = (x + z > 20) ? 10 : 9; // grass / sand
+                        } else if (worldY < 70 && x == 5 && z == 5) {
+                            blocks[idx] = 11; // tree trunk
+                        } else {
+                            blocks[idx] = 0; // air
+                        }
+                    }
+                }
+            }
+            // Write section header + palette + packed longs (big-endian like MC FriendlyByteBuf)
+            out.write(0x10); out.write(0x00); // nonEmptyBlockCount
+            out.write(bits);                  // bitsPerEntry
+            out.write(16);                    // palette len
+            for (int p = 0; p < 16; p++) out.write(p);
+            for (int w = 0; w < words; w++) {
+                long word = 0L;
+                for (int k = 0; k < perWord; k++) {
+                    int idx = w * perWord + k;
+                    if (idx < 4096) {
+                        word |= ((long) blocks[idx]) << (k * bits);
+                    }
+                }
+                for (int b = 56; b >= 0; b -= 8) out.write((int) (word >>> b));
+            }
+            // Biome container (2-bit packed = 64 entries = 2 longs)
+            out.write(2); out.write(4); out.write(1); out.write(2); out.write(3); out.write(4);
+            for (int b = 0; b < 16; b++) out.write(0x55);
         }
-        return out;
+
+        // Light section nibble arrays: 8 lit sections x 2048 bytes (sky + block light)
+        for (int s = 0; s < 8; s++) {
+            for (int i = 0; i < 2048; i++) {
+                out.write((s >= 5) ? 0xFF : ((i & 31) == 0 ? 0x77 : 0x00));
+            }
+        }
+        return out.toByteArray();
     }
 
     private static void printRow(String name, double javaUs, double rustUs) {
