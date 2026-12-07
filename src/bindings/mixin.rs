@@ -106,3 +106,15 @@ pub trait MojmapAabb {}
 /// Mojmap `net.minecraft.util.AbortableIterationConsumer`.
 #[mocha_bind(interface = "net/minecraft/util/AbortableIterationConsumer")]
 pub trait MojmapAbortableConsumer {}
+
+/// MC 26.x `net.minecraft.world.level.redstone.Orientation`.
+#[mocha_bind("net/minecraft/world/level/redstone/Orientation")]
+pub trait McRedstoneOrientation {}
+
+/// MC 26.x `com.mojang.blaze3d.vertex.VertexSorting`.
+#[mocha_bind(interface = "com/mojang/blaze3d/vertex/VertexSorting")]
+pub trait McVertexSorting {}
+
+/// MC 26.x `net.minecraft.client.renderer.SectionBufferBuilderPack`.
+#[mocha_bind("net/minecraft/client/renderer/SectionBufferBuilderPack")]
+pub trait McSectionBufferBuilderPack {}

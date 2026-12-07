@@ -361,10 +361,14 @@ pub fn update_wire_power_object(
 
     match handled {
         Ok(v) => Ok(v),
-        Err(_) => {
+        Err(err) => {
             IN_REDSTONE_SOLVE.with(|g| g.set(false));
             if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
+            }
+            static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("[crema] redstone solver fallback: {}", err.message());
             }
             Ok(false)
         }

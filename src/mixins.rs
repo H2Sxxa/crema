@@ -465,8 +465,8 @@ pub mod mc26_density_dag_mixin {
     })]
     pub fn crema_eval_density_dag(
         &self,
-        buffer: mocha_jvm::Object,
-        volume: mocha_jvm::Object,
+        buffer: crate::bindings::mixin::Mc26DensityBuffer,
+        volume: crate::bindings::mixin::Mc26DensityVolume,
         ci: crate::bindings::mixin::CallbackInfo,
     ) {
         if crate::config::CremaConfig::master_enabled() {
@@ -679,8 +679,8 @@ pub mod mc26_heightmap_prime_mixin {
         require: 0,
     })]
     fn crema_prime_heightmaps(
-        chunk: mocha_jvm::Object,
-        types: mocha_jvm::Object,
+        chunk: crate::bindings::mc::McChunkAccess,
+        types: crate::bindings::mixin::JavaSet,
         ci: crate::bindings::mixin::CallbackInfo,
     ) {
         if crate::config::CremaConfig::master_enabled() {
@@ -734,7 +734,7 @@ pub mod mc26_sky_light_sources_mixin {
     })]
     pub fn crema_fill_sky_light_sources(
         &self,
-        chunk: mocha_jvm::Object,
+        chunk: crate::bindings::mc::McChunkAccess,
         ci: crate::bindings::mixin::CallbackInfo,
     ) {
         if crate::config::CremaConfig::master_enabled() {
@@ -845,7 +845,7 @@ pub mod mc26_block_light_propagate_mixin {
     })]
     pub fn crema_propagate_block_light_sources(
         &self,
-        chunk_pos: mocha_jvm::Object,
+        chunk_pos: crate::bindings::mc::McChunkPos,
         ci: crate::bindings::mixin::CallbackInfo,
     ) {
         if crate::config::CremaConfig::master_enabled() {
@@ -873,10 +873,10 @@ pub mod mc26_redstone_wire_mixin {
     })]
     pub fn crema_update_power_strength(
         &self,
-        level: mocha_jvm::Object,
-        pos: mocha_jvm::Object,
-        state: mocha_jvm::Object,
-        _orientation: mocha_jvm::Object,
+        level: crate::bindings::mc::McLevel,
+        pos: crate::bindings::mc::McBlockPos,
+        state: crate::bindings::mc::McBlockState,
+        _orientation: crate::bindings::mixin::McRedstoneOrientation,
         _added: bool,
         ci: crate::bindings::mixin::CallbackInfo,
     ) {
@@ -905,10 +905,10 @@ pub mod mc26_section_compiler_mixin {
     })]
     pub fn crema_compile_section(
         &self,
-        _section_pos: mocha_jvm::Object,
-        region: mocha_jvm::Object,
-        _sorting: mocha_jvm::Object,
-        _pack: mocha_jvm::Object,
+        _section_pos: crate::bindings::mc::McSectionPos,
+        region: crate::bindings::mc::McRenderSectionRegion,
+        _sorting: crate::bindings::mixin::McVertexSorting,
+        _pack: crate::bindings::mixin::McSectionBufferBuilderPack,
         cir: crate::bindings::mixin::CallbackInfoReturnable,
     ) {
         if crate::config::CremaConfig::master_enabled() {
@@ -938,8 +938,8 @@ pub mod mc26_chunk_do_fill_mixin {
     })]
     pub fn crema_do_fill(
         &self,
-        noise_chunk: mocha_jvm::Object,
-        chunk: mocha_jvm::Object,
+        noise_chunk: crate::bindings::mc::McNoiseChunk,
+        chunk: crate::bindings::mc::McChunkAccess,
         ci: crate::bindings::mixin::CallbackInfo,
     ) {
         if crate::config::CremaConfig::master_enabled() {

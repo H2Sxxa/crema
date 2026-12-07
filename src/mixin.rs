@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use mocha_jvm::jni::objects::JValue;
 use mocha_jvm::{NativeContext, NativeError, mocha_class, mocha_native};
 
-use crate::config::{CremaConfig, CremaModule, default_config_path, load_or_create_config};
+use crate::config::{CremaConfig, default_config_path, load_or_create_config};
 use crate::versions;
 
 /// Runtime Mixin namespace selected without loading any Minecraft classes.
@@ -132,38 +132,6 @@ fn namespace_for_mixin_class(mixin_class: &str) -> Option<MixinNamespace> {
     }
 }
 
-fn module_for_mixin_class(mixin_class: &str) -> Option<CremaModule> {
-    let lower = mixin_class.to_ascii_lowercase();
-    if lower.contains("noise")
-        || lower.contains("interpolat")
-        || lower.contains("density")
-        || lower.contains("dofill")
-    {
-        Some(CremaModule::Noise)
-    } else if lower.contains("light") {
-        Some(CremaModule::Lighting)
-    } else if lower.contains("collision") || lower.contains("entity") {
-        Some(CremaModule::Collision)
-    } else if lower.contains("compress") || lower.contains("zlib") || lower.contains("region") {
-        Some(CremaModule::Compression)
-    } else if lower.contains("bitstorage") || lower.contains("palette") || lower.contains("heightmap") {
-        Some(CremaModule::BitStorage)
-    } else if lower.contains("mesh")
-        || lower.contains("vulkan")
-        || lower.contains("visgraph")
-        || lower.contains("sectioncompiler")
-    {
-        Some(CremaModule::Meshing)
-    } else if lower.contains("redstone") {
-        Some(CremaModule::Redstone)
-    } else {
-        // `HudOverlayMixin` is intentionally not gated at classload time: it defaults to OFF
-        // at startup and checks `CremaConfig::hud_overlay_enabled()` in zero-JNI bytecode so
-        // toggling it in the in-game Config Screen takes effect immediately without restart.
-        None
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Declarative `IMixinConfigPlugin` (`dev.crema.core.CremaMixinPlugin`)
 // ---------------------------------------------------------------------------
@@ -246,8 +214,11 @@ pub fn on_mixin_plugin_load(ctx: &mut NativeContext, mixin_package: String) {
 
 /// Dynamic Mixin gate for `IMixinConfigPlugin.shouldApplyMixin(target, mixin)`.
 ///
-/// Enforces both version-namespace isolation (`mc26` vs `intermediary` vs
-/// `mojmap121`) and per-module `CremaConfig` toggles.
+/// Enforces version-namespace isolation (`mc26` vs `intermediary` vs `mojmap121`)
+/// and the `dynamic_mixin_enabled` master weaving toggle. Individual module toggles
+/// (including `master_enabled`) are NOT gated at classload time because every woven
+/// Mixin checks `CremaConfig::master_enabled() && CremaConfig::<mod>_enabled()` in
+/// ~1 ns zero-JNI off-heap bytecode, allowing live OFF → ON toggling without restart.
 #[mocha_native(class = crate::package::CORE_TRANSFORMER)]
 pub fn should_apply_mixin(
     ctx: &mut NativeContext,
@@ -255,7 +226,7 @@ pub fn should_apply_mixin(
     mixin_class: String,
 ) -> bool {
     ensure_early_config();
-    if !CremaModule::DynamicMixin.is_enabled() {
+    if !CremaConfig::dynamic_mixin_enabled() {
         return false;
     }
     if let Some(required_ns) = namespace_for_mixin_class(&mixin_class) {
@@ -264,17 +235,14 @@ pub fn should_apply_mixin(
             return false;
         }
     }
-    match module_for_mixin_class(&mixin_class) {
-        Some(module) => module.is_enabled(),
-        None => true,
-    }
+    true
 }
 
 /// Returns `true` if `class_name` is targeted by any enabled optimization hook
 /// in the currently active [`crate::versions::VersionProfile`].
 #[mocha_native(class = crate::package::CORE_TRANSFORMER)]
 pub fn is_target_class(class_name: String) -> bool {
-    if !CremaModule::DynamicMixin.is_enabled() {
+    if !CremaConfig::dynamic_mixin_enabled() {
         return false;
     }
     versions::is_class_targeted(&class_name)
