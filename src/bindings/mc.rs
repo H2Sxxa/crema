@@ -317,6 +317,9 @@ pub trait McRegionFileVersion {
 pub trait McDensityBuffer {
     #[field("values")]
     fn values(&self) -> Array<f32>;
+
+    #[rename("crema$values")]
+    fn crema_values(&self) -> Array<f32>;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/DensityVolume")]
@@ -352,6 +355,25 @@ pub trait McDensityVolume {
     fn step_y(&self) -> i32;
     #[field("stepBlockZ")]
     fn step_z(&self) -> i32;
+
+    #[rename("sizeX")]
+    fn get_size_x(&self) -> i32;
+    #[rename("sizeY")]
+    fn get_size_y(&self) -> i32;
+    #[rename("sizeZ")]
+    fn get_size_z(&self) -> i32;
+    #[rename("minBlockX")]
+    fn get_min_x(&self) -> i32;
+    #[rename("minBlockY")]
+    fn get_min_y(&self) -> i32;
+    #[rename("minBlockZ")]
+    fn get_min_z(&self) -> i32;
+    #[rename("stepBlockX")]
+    fn get_step_x(&self) -> i32;
+    #[rename("stepBlockY")]
+    fn get_step_y(&self) -> i32;
+    #[rename("stepBlockZ")]
+    fn get_step_z(&self) -> i32;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/synth/PerlinNoise")]

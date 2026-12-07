@@ -20,6 +20,7 @@
     "mc26.CompressionMixin",
     "mc26.RegionDecompressMixin",
     "mc26.RegionCompressMixin",
+    "mc26.DensityBufferMixin",
     "mc26.DensityDagMixin",
     "mc26.ChunkDoFillMixin",
     "mc26.NoiseStackMixin",

@@ -95,6 +95,7 @@ pub const MIXIN_MC26_HEIGHTMAP_PRIME: &str = pkg!("mixin/mc26/HeightmapPrimeMixi
 pub const MIXIN_MC26_COMPRESSION: &str = pkg!("mixin/mc26/CompressionMixin");
 pub const MIXIN_MC26_REGION_DECOMPRESS: &str = pkg!("mixin/mc26/RegionDecompressMixin");
 pub const MIXIN_MC26_REGION_COMPRESS: &str = pkg!("mixin/mc26/RegionCompressMixin");
+pub const MIXIN_MC26_DENSITY_BUFFER: &str = pkg!("mixin/mc26/DensityBufferMixin");
 pub const MIXIN_MC26_NOISE: &str = pkg!("mixin/mc26/NoiseMixin");
 pub const MIXIN_MC26_DENSITY_DAG: &str = pkg!("mixin/mc26/DensityDagMixin");
 pub const MIXIN_MC26_CHUNK_DO_FILL: &str = pkg!("mixin/mc26/ChunkDoFillMixin");

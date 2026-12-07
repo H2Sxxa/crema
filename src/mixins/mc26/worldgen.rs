@@ -2,6 +2,19 @@
 
 use mocha_jvm::mocha_class;
 
+#[mocha_class(crate::package::MIXIN_MC26_DENSITY_BUFFER)]
+#[annotate(crate::bindings::mixin::Mixin {
+    targets: &["net.minecraft.world.level.levelgen.densityfunction.DensityBuffer"],
+})]
+pub mod mc26_density_buffer_mixin {
+    pub fn new() {}
+
+    #[rename("crema$values")]
+    pub fn crema_values(&self) -> mocha_jvm::Array<f32> {
+        crate::bindings::mc::McDensityBuffer::values(self)
+    }
+}
+
 #[mocha_class(crate::package::MIXIN_MC26_DENSITY_DAG)]
 #[annotate(crate::bindings::mixin::Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensitySampler$Bound"],
@@ -114,8 +127,25 @@ pub mod mc26_smeared_noise_mixin {
     ) {
         if crate::config::CremaConfig::master_enabled() {
             if crate::config::CremaConfig::noise_enabled() {
-                if crate::modules::noise::add_smeared_perlin_to_volume_object(
-                    self, buf, vol, xz_scale, y_scale, amplitude,
+                if crate::modules::noise::add_smeared_perlin_to_volume_raw(
+                    crate::bindings::mc::McPerlinNoise::perms(self),
+                    crate::bindings::mc::McPerlinNoise::offset_x(self),
+                    crate::bindings::mc::McPerlinNoise::offset_y(self),
+                    crate::bindings::mc::McPerlinNoise::offset_z(self),
+                    crate::bindings::mc::McSmearedPerlinNoise::fudge_y_scale(self),
+                    crate::bindings::mc::McDensityBuffer::crema_values(buf),
+                    crate::bindings::mc::McDensityVolume::get_size_x(vol),
+                    crate::bindings::mc::McDensityVolume::get_size_y(vol),
+                    crate::bindings::mc::McDensityVolume::get_size_z(vol),
+                    crate::bindings::mc::McDensityVolume::get_min_x(vol),
+                    crate::bindings::mc::McDensityVolume::get_min_y(vol),
+                    crate::bindings::mc::McDensityVolume::get_min_z(vol),
+                    crate::bindings::mc::McDensityVolume::get_step_x(vol),
+                    crate::bindings::mc::McDensityVolume::get_step_y(vol),
+                    crate::bindings::mc::McDensityVolume::get_step_z(vol),
+                    xz_scale,
+                    y_scale,
+                    amplitude,
                 ) {
                     crate::bindings::mixin::CallbackInfo::cancel(ci);
                 }
@@ -146,8 +176,24 @@ pub mod mc26_noise_mixin {
     ) {
         if crate::config::CremaConfig::master_enabled() {
             if crate::config::CremaConfig::noise_enabled() {
-                if crate::modules::noise::add_perlin_to_volume_object(
-                    self, buf, vol, xz_scale, y_scale, amplitude,
+                if crate::modules::noise::add_perlin_to_volume_raw(
+                    crate::bindings::mc::McPerlinNoise::perms(self),
+                    crate::bindings::mc::McPerlinNoise::offset_x(self),
+                    crate::bindings::mc::McPerlinNoise::offset_y(self),
+                    crate::bindings::mc::McPerlinNoise::offset_z(self),
+                    crate::bindings::mc::McDensityBuffer::crema_values(buf),
+                    crate::bindings::mc::McDensityVolume::get_size_x(vol),
+                    crate::bindings::mc::McDensityVolume::get_size_y(vol),
+                    crate::bindings::mc::McDensityVolume::get_size_z(vol),
+                    crate::bindings::mc::McDensityVolume::get_min_x(vol),
+                    crate::bindings::mc::McDensityVolume::get_min_y(vol),
+                    crate::bindings::mc::McDensityVolume::get_min_z(vol),
+                    crate::bindings::mc::McDensityVolume::get_step_x(vol),
+                    crate::bindings::mc::McDensityVolume::get_step_y(vol),
+                    crate::bindings::mc::McDensityVolume::get_step_z(vol),
+                    xz_scale,
+                    y_scale,
+                    amplitude,
                 ) {
                     crate::bindings::mixin::CallbackInfo::cancel(ci);
                 }

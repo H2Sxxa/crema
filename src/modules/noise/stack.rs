@@ -445,6 +445,110 @@ pub fn add_perlin_to_volume_f32(
     add_noise_stack_to_volume_f32(&[spec], values, grid, scale);
 }
 
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) `PerlinNoise#addToVolume`.
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = crate::package::ENGINE_NOISE)]
+pub fn add_perlin_to_volume_raw(
+    perms: &[i8],
+    offset_x: f64,
+    offset_y: f64,
+    offset_z: f64,
+    values: &mut [f32],
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    step_x: i32,
+    step_y: i32,
+    step_z: i32,
+    xz_scale: f64,
+    y_scale: f64,
+    amplitude: f32,
+) -> bool {
+    if !CremaModule::Noise.is_enabled()
+        || perms.len() < 256
+        || size_x <= 0
+        || size_y <= 0
+        || size_z <= 0
+    {
+        return false;
+    }
+    let mut perms_u8 = [0u8; 256];
+    for i in 0..256 {
+        perms_u8[i] = perms[i] as u8;
+    }
+    let grid = VolumeGrid::new(
+        Vec3::new(size_x as usize, size_y as usize, size_z as usize),
+        Vec3::new(min_x, min_y, min_z),
+        Vec3::new(step_x, step_y, step_z),
+    );
+    add_perlin_to_volume_f32(
+        &perms_u8,
+        Vec3::new(offset_x, offset_y, offset_z),
+        values,
+        grid,
+        NoiseScale::new(xz_scale, y_scale, amplitude),
+    );
+    stats::record_noise();
+    true
+}
+
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) `SmearedPerlinNoise#addToVolume`.
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = crate::package::ENGINE_NOISE)]
+pub fn add_smeared_perlin_to_volume_raw(
+    perms: &[i8],
+    offset_x: f64,
+    offset_y: f64,
+    offset_z: f64,
+    fudge_y_scale: f64,
+    values: &mut [f32],
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    step_x: i32,
+    step_y: i32,
+    step_z: i32,
+    xz_scale: f64,
+    y_scale: f64,
+    amplitude: f32,
+) -> bool {
+    if !CremaModule::Noise.is_enabled()
+        || perms.len() < 256
+        || size_x <= 0
+        || size_y <= 0
+        || size_z <= 0
+    {
+        return false;
+    }
+    let mut perms_u8 = [0u8; 256];
+    for i in 0..256 {
+        perms_u8[i] = perms[i] as u8;
+    }
+    let spec = NoiseLayerSpec::from_perms_256(
+        &perms_u8,
+        offset_x,
+        offset_y,
+        offset_z,
+        1.0,
+        1.0,
+        Some(fudge_y_scale),
+    );
+    let grid = VolumeGrid::new(
+        Vec3::new(size_x as usize, size_y as usize, size_z as usize),
+        Vec3::new(min_x, min_y, min_z),
+        Vec3::new(step_x, step_y, step_z),
+    );
+    add_noise_stack_to_volume_f32(&[spec], values, grid, NoiseScale::new(xz_scale, y_scale, amplitude));
+    stats::record_noise();
+    true
+}
+
 /// Real MC 26.3 Mixin entrypoint for `PerlinNoise#addToVolume(DensityBuffer, DensityVolume, double, double, float)`.
 ///
 /// Uses declarative `#[mocha_bind]` cached JNI bindings, `GetPrimitiveArrayCritical`
