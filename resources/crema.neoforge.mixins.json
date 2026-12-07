@@ -30,7 +30,6 @@
     "mc26.SkyLightSourcesMixin",
     "mc26.BlockLightPropagateMixin",
     "mc26.RedstoneWireMixin",
-    "mc26.EntitySectionCollisionMixin",
     "mc26.VisGraphMixin",
     "mc26.SectionCompilerMixin",
     "mc26.HudOverlayMixin"

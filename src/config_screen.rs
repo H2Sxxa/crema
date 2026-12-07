@@ -660,10 +660,77 @@ pub fn on_screen_render(
 
 static HUD_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+struct HudRenderCache {
+    gui_kind: i32,
+    last_refresh: std::time::Instant,
+    font: GlobalRef,
+    header: GlobalRef,
+    rows: Vec<GlobalRef>,
+}
+
+static HUD_CACHE: OnceLock<Mutex<Option<HudRenderCache>>> = OnceLock::new();
+
+fn hud_cache() -> &'static Mutex<Option<HudRenderCache>> {
+    HUD_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn build_hud_cache(
+    env: &mut JNIEnv<'_>,
+    gui: &GuiMapping,
+    gui_kind: i32,
+) -> Result<Option<HudRenderCache>, NativeError> {
+    let font_local = gui.client_font(env)?;
+    if font_local.is_null() {
+        return Ok(None);
+    }
+    let font = env.new_global_ref(&font_local)?;
+
+    let ver_str = versions::active_version()
+        .map(|v| v.version.raw.as_str())
+        .unwrap_or("MC");
+    let ver_obj: JObject<'_> = env.new_string(ver_str)?.into();
+    let total_obj: JObject<'_> = env
+        .new_string(stats::format_compact(stats::total_native_calls()))?
+        .into();
+    let hdr_local = gui.translatable_args(env, "crema.hud.title", &[&ver_obj, &total_obj])?;
+    let header = env.new_global_ref(&hdr_local)?;
+
+    let mut rows = Vec::with_capacity(7);
+    let bs_ent: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
+    let bs_calls: JObject<'_> = env
+        .new_string(stats::format_compact(stats::bitstorage_calls()))?
+        .into();
+    let r0 = gui.translatable_args(env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
+    rows.push(env.new_global_ref(&r0)?);
+
+    let row_specs: [(&str, i64); 6] = [
+        ("crema.hud.row.noise", stats::noise_calls()),
+        ("crema.hud.row.lighting", stats::lighting_calls()),
+        ("crema.hud.row.collision", stats::collision_calls()),
+        ("crema.hud.row.compression", stats::compression_calls()),
+        ("crema.hud.row.meshing", stats::meshing_calls()),
+        ("crema.hud.row.redstone", stats::redstone_calls()),
+    ];
+    for (key, count) in row_specs {
+        let val: JObject<'_> = env.new_string(stats::format_compact(count))?.into();
+        let line = gui.translatable_args(env, key, &[&val])?;
+        rows.push(env.new_global_ref(&line)?);
+    }
+
+    Ok(Some(HudRenderCache {
+        gui_kind,
+        last_refresh: std::time::Instant::now(),
+        font,
+        header,
+        rows,
+    }))
+}
+
 /// Renders the compact vertical live performance HUD card in the top-left corner.
 ///
-/// Disabled by default (`hud_overlay_enabled = false`); all numbers are formatted
-/// with `K`/`M`/`B`/`T` suffixes so the narrow card never overflows.
+/// Disabled by default (`hud_overlay_enabled = false`). Text `Component`s and `Font`
+/// are cached as `GlobalRef`s and refreshed once per second (1 Hz) so steady-state
+/// rendering performs zero Java `String` / `Component` allocations per frame.
 #[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn on_hud_render(
     ctx: &mut NativeContext,
@@ -679,52 +746,38 @@ pub fn on_hud_render(
         if graphics.is_null() {
             return Ok::<_, NativeError>(());
         }
-        let font = gui.client_font(&mut env)?;
-        if font.is_null() {
-            return Ok(());
-        }
 
         if !HUD_LOGGED.swap(true, Ordering::Relaxed) {
             eprintln!("[crema] HUD overlay rendering active (gui_kind={gui_kind})");
         }
 
+        let mut guard = match hud_cache().lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let needs_refresh = match guard.as_ref() {
+            Some(c) => {
+                c.gui_kind != gui_kind
+                    || c.last_refresh.elapsed() >= std::time::Duration::from_secs(1)
+            }
+            None => true,
+        };
+        if needs_refresh {
+            *guard = build_hud_cache(&mut env, gui, gui_kind)?;
+        }
+        let Some(cache) = guard.as_ref() else {
+            return Ok(());
+        };
+
         let (x1, y1, x2, y2) = (6, 6, 138, 98);
         gui.fill_rect(&mut env, graphics, x1, y1, x2, y2, 0xC410_131A)?;
         gui.fill_rect(&mut env, graphics, x1, y1, x1 + 2, y2, 0xFFF9_7316)?;
-        gui.fill_rect(&mut env, graphics, x1 + 2, y1, x2, y1 + 1, 0x5533_4155)?;
-        gui.fill_rect(&mut env, graphics, x1 + 2, y2 - 1, x2, y2, 0x5533_4155)?;
-        gui.fill_rect(&mut env, graphics, x1 + 5, y1 + 15, x2 - 4, y1 + 16, 0x4447_5569)?;
 
-        let ver_str = versions::active_version()
-            .map(|v| v.version.raw.as_str())
-            .unwrap_or("MC");
-        let ver_obj: JObject<'_> = env.new_string(ver_str)?.into();
-        let total_obj: JObject<'_> = env
-            .new_string(stats::format_compact(stats::total_native_calls()))?
-            .into();
-        let hdr = gui.translatable_args(&mut env, "crema.hud.title", &[&ver_obj, &total_obj])?;
-        gui.draw_left_text(&mut env, graphics, &font, &hdr, x1 + 6, y1 + 4, 0xFFFF_FFFF)?;
-
-        let bs_ent: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
-        let bs_calls: JObject<'_> = env
-            .new_string(stats::format_compact(stats::bitstorage_calls()))?
-            .into();
-        let r0 = gui.translatable_args(&mut env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
-        gui.draw_left_text(&mut env, graphics, &font, &r0, x1 + 6, y1 + 19, 0xFFCB_D5E1)?;
-
-        let rows: [(&str, i64); 6] = [
-            ("crema.hud.row.noise", stats::noise_calls()),
-            ("crema.hud.row.lighting", stats::lighting_calls()),
-            ("crema.hud.row.collision", stats::collision_calls()),
-            ("crema.hud.row.compression", stats::compression_calls()),
-            ("crema.hud.row.meshing", stats::meshing_calls()),
-            ("crema.hud.row.redstone", stats::redstone_calls()),
-        ];
-        for (idx, (key, count)) in rows.iter().enumerate() {
-            let val: JObject<'_> = env.new_string(stats::format_compact(*count))?.into();
-            let line = gui.translatable_args(&mut env, key, &[&val])?;
-            let ry = y1 + 29 + (idx as i32) * 10;
-            gui.draw_left_text(&mut env, graphics, &font, &line, x1 + 6, ry, 0xFFCB_D5E1)?;
+        let font = cache.font.as_obj();
+        gui.draw_left_text(&mut env, graphics, font, cache.header.as_obj(), x1 + 6, y1 + 4, 0xFFFF_FFFF)?;
+        for (idx, line) in cache.rows.iter().enumerate() {
+            let ry = y1 + 19 + (idx as i32) * 10;
+            gui.draw_left_text(&mut env, graphics, font, line.as_obj(), x1 + 6, ry, 0xFFCB_D5E1)?;
         }
 
         Ok(())
