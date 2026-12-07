@@ -33,6 +33,8 @@
     "mc26.RedstoneWireMixin",
     "mc26.VisGraphMixin",
     "mc26.SectionCompilerMixin",
+    "mc26.BufferBuilderMixin",
+    "mc26.PoseMixin",
     "mc26.ModelPartCompileMixin",
     "mc26.HudOverlayMixin"
   ],

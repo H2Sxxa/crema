@@ -411,6 +411,132 @@ fn get_or_compile_model_part(
     Ok(Some(compiled))
 }
 
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) cache lookup for a compiled `ModelPart`.
+///
+/// Returns vertex count (`>= 0`) if already cached, or `-1` on first-frame miss.
+#[mocha_native(class = crate::package::ENGINE_MESHING)]
+pub fn get_model_vert_count_raw(id_hash: i32) -> i32 {
+    if !CremaModule::Meshing.is_enabled() {
+        return -1;
+    }
+    if let Ok(guard) = model_cache().read() {
+        for entry in guard.iter() {
+            if entry.hash == id_hash {
+                return (entry.compiled.quads.len() * 4) as i32;
+            }
+        }
+    }
+    -1
+}
+
+/// One-time JNI registration on the first render of an unseen `ModelPart`.
+///
+/// Extracts immutable cube/polygon/vertex geometry into `MODEL_PART_CACHE` and returns
+/// the total vertex count (`>= 0`), or `-1` if unsupported.
+#[mocha_native(class = crate::package::ENGINE_MESHING)]
+pub fn register_model_part_object(
+    ctx: &mut NativeContext,
+    part_obj: JvmObject,
+) -> Result<i32, NativeError> {
+    if !CremaModule::Meshing.is_enabled() {
+        return Ok(-1);
+    }
+    let mut env = ctx.env()?;
+    let res = part_obj.with_jobject(|part| {
+        if part.is_null() {
+            return Ok::<_, NativeError>(-1);
+        }
+        match get_or_compile_model_part(&mut env, part)? {
+            Some(c) => Ok((c.quads.len() * 4) as i32),
+            None => Ok(-1),
+        }
+    });
+    match res {
+        Ok(v) => Ok(v),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(-1)
+        }
+    }
+}
+
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) direct off-heap `ModelPart` vertex writer.
+///
+/// Transforms all cached quads of `id_hash` with FMA and writes exact 36-byte `entityFormat`
+/// vertices straight into the LWJGL off-heap pointer `dst_ptr` reserved by `BufferBuilder.crema$reserveEntity`.
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = crate::package::ENGINE_MESHING)]
+pub fn write_model_part_raw(
+    id_hash: i32,
+    m00: f32,
+    m01: f32,
+    m02: f32,
+    m10: f32,
+    m11: f32,
+    m12: f32,
+    m20: f32,
+    m21: f32,
+    m22: f32,
+    m30: f32,
+    m31: f32,
+    m32: f32,
+    n00: f32,
+    n01: f32,
+    n02: f32,
+    n10: f32,
+    n11: f32,
+    n12: f32,
+    n20: f32,
+    n21: f32,
+    n22: f32,
+    trusted_normals: bool,
+    light: i32,
+    overlay: i32,
+    color: i32,
+    dst_ptr: i64,
+) -> bool {
+    if !CremaModule::Meshing.is_enabled() || dst_ptr == 0 {
+        return false;
+    }
+    let compiled = {
+        let Ok(guard) = model_cache().read() else {
+            return false;
+        };
+        guard
+            .iter()
+            .find(|e| e.hash == id_hash)
+            .map(|e| Arc::clone(&e.compiled))
+    };
+    let Some(compiled) = compiled else {
+        return false;
+    };
+    let byte_len = compiled.quads.len() * 4 * ENTITY_VERTEX_SIZE;
+    if byte_len == 0 {
+        return true;
+    }
+
+    let pose_mat = [m00, m01, m02, m10, m11, m12, m20, m21, m22, m30, m31, m32];
+    let norm_mat = [n00, n01, n02, n10, n11, n12, n20, n21, n22];
+
+    // SAFETY: `dst_ptr` was reserved for `compiled.quads.len() * 4 * 36` bytes by
+    // `BufferBuilder.crema$reserveEntity` on the render thread.
+    let dst_slice = unsafe { std::slice::from_raw_parts_mut(dst_ptr as *mut u8, byte_len) };
+    write_model_quads_entity_format(
+        &compiled.quads,
+        &pose_mat,
+        &norm_mat,
+        trusted_normals,
+        light,
+        overlay,
+        color,
+        dst_slice,
+    );
+    stats::record_meshing();
+    true
+}
+
 /// Real MC 26.3 Mixin entrypoint for `ModelPart#compile(PoseStack$Pose, VertexConsumer, int, int, int)`.
 ///
 /// When `consumer` is a `BufferBuilder` in 36-byte `entityFormat`, reserves the exact

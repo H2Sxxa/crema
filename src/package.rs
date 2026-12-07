@@ -109,5 +109,7 @@ pub const MIXIN_MC26_REDSTONE_WIRE: &str = pkg!("mixin/mc26/RedstoneWireMixin");
 pub const MIXIN_MC26_ENTITY_COLLISION: &str = pkg!("mixin/mc26/EntitySectionCollisionMixin");
 pub const MIXIN_MC26_VIS_GRAPH: &str = pkg!("mixin/mc26/VisGraphMixin");
 pub const MIXIN_MC26_SECTION_COMPILER: &str = pkg!("mixin/mc26/SectionCompilerMixin");
+pub const MIXIN_MC26_BUFFER_BUILDER: &str = pkg!("mixin/mc26/BufferBuilderMixin");
+pub const MIXIN_MC26_POSE: &str = pkg!("mixin/mc26/PoseMixin");
 pub const MIXIN_MC26_MODEL_PART: &str = pkg!("mixin/mc26/ModelPartCompileMixin");
 pub const MIXIN_MC26_HUD_OVERLAY: &str = pkg!("mixin/mc26/HudOverlayMixin");

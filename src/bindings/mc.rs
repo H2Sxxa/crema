@@ -717,6 +717,9 @@ pub trait McPose {
 
     #[field("trustedNormals")]
     fn trusted_normals(&self) -> bool;
+
+    #[rename("crema$trustedNormals")]
+    fn crema_trusted_normals(&self) -> bool;
 }
 
 #[mocha_bind("com/mojang/blaze3d/vertex/ByteBufferBuilder")]
@@ -743,6 +746,17 @@ pub trait McBufferBuilder {
 
     #[field("vertices")]
     fn vertices(&self) -> i32;
+
+    #[field("vertices")]
+    #[setter]
+    fn set_vertices(&self, val: i32);
+
+    #[field("vertexPointer")]
+    #[setter]
+    fn set_vertex_pointer(&self, val: i64);
+
+    #[rename("crema$reserveEntity")]
+    fn crema_reserve_entity(&self, num_verts: i32) -> i64;
 }
 
 #[mocha_bind("net/minecraft/client/model/geom/ModelPart$Vertex")]
