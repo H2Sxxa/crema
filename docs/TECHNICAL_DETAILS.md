@@ -19,9 +19,13 @@ Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native 
 ### 2.1 DensityDAG VM, Interval Pruning & x86-64 AVX2 JIT (`src/modules/density_vm/`)
 - **Hooks**: `DensityBufferMixin` (exposes backing `float[]`), `DensityDagMixin` → 0-JNI FFM `eval_density_dag_raw`.
 - **SSA Compiler (`compile.rs`)**: Lowers MC 26.3 `DensitySampler` trees (`Const`, `Noise`, `ShiftedNoise`, `Binary`, `Unary`, `Clamp`, `Lerp`, `RangeChoice`, `IntervalSelect`, `Pow`, `GradientClamped`, `Spline`, `Interpolated`, `Slice`) into a flat SSA IR (`CompiledDag`) with 2D-invariant hoisting. Unknown modded nodes fall back to vanilla.
-- **Interval Arithmetic Pruning (`interval.rs`)**: Propagates conservative `[lo, hi]` bounds over the current `VolumeGrid` before sampling. Provably constant volumes fill in O(1); backward liveness prunes unreachable `RangeChoice`/`SingleThreshold`/`IntervalSelect` subtrees (including nested 3D `Interpolated` sub-volumes) with 100% vanilla equivalence.
-- **Zero-Dep x86-64 AVX2+FMA JIT (`jit.rs`)**: Emits W^X (`RW` → `RX`) 8-wide AVX2+FMA machine code for contiguous 3D arithmetic runs (including `vbroadcastss` of hoisted 2D scalars) using only volatile registers (`rax`, `rcx`, `rdx`, `r8`–`r11`, `ymm0`–`ymm5`), eliminating interpreter dispatch without LLVM/Cranelift bloat.
-- **Column Executor (`exec.rs`)**: Runs live columns in parallel on Rayon with L1-hot `thread_local!` register files.
+- **Hierarchical Interval Subdivision (`interval.rs`, `exec.rs`)**: Propagates conservative `[lo, hi]` bounds per 32-voxel Y-slab (`libfive`-style). Provably constant slabs (e.g. upper sky bands) collapse to O(1) fill; backward liveness prunes unreachable `RangeChoice`/`SingleThreshold`/`IntervalSelect` subtrees per slab with 100% vanilla equivalence.
+- **Two-Stage 8-Lane Packet Executor (`exec.rs`)**: Stage 2D evaluates `y_invariant` ops once per column; Stage 3D streams Y in L1-locked `slots: [[f32; 8]; N]` with coordinate-clamping tail padding (`size_y = 1/17/33/49/384`), on-the-fly `PreparedInterpolated` trilinear sampling, and `PreparedNoiseStack::eval_packet8` (zero 384 KB full-volume intermediate allocations).
+- **Register-Resident x86-64 AVX2+FMA Micro-JIT (`jit.rs`)**: Emits loop-free W^X (`RW` → `RX`) 8-wide machine code (`fn(slots, scalars, consts)`) with direct `[rcx + r*32]` addressing and `ymm0`–`ymm5` volatile register allocation (100% Win64 & SysV ABI safe), flushing only live-out slots.
+
+### 2.2 6D Biome Flat SoA SIMD BVH (`src/modules/biome.rs`)
+- **Hook**: `MultiNoiseBiomeSourceMixin` intercepts `createResolverForChunk` at the coarse chunk boundary (1,536 biome cells per call).
+- **Flat SoA BVH (`FlatBiomeBvh`)**: Compiles MC 26.3's `Climate$RTree` once into a contiguous 8-wide SoA 7D BVH (`child_min[7][8]`, `child_max[7][8]`) paired with a compact `Holder<Biome>[]` palette. Computes exact 64-bit squared distances for all children in parallel via AVX2 `_mm256_mul_epi32` with stack-local `last_leaf` temporal coherence, returning a pure-JVM `CremaChunkBiomeResolver` (O(1) array lookup, zero `TargetPoint` allocations, zero per-query JNI).
 
 ### 2.2 Noise & Trilinear Interpolation (`src/modules/noise/`)
 - **Hooks**: `NoiseStackMixin`, `SmearedPerlinNoiseMixin`, `NoiseMixin`, `InterpolatedSamplerMixin` (0-JNI FFM).
@@ -35,4 +39,4 @@ Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native 
 ### 2.4 Meshing, BitStorage & Compression
 - **Meshing (`meshing.rs`)**: 64-bit bitwise `VisGraph#resolve()` and $O(\text{palette})$ empty/buried `SectionCompiler` fast-path.
 - **BitStorage (`bitstorage.rs`)**: Specialized 4/5/6/8-bit SWAR unpack (`unpack_bit_storage_raw`), zero-GC histogram count, and fused multi-heightmap priming (`HeightmapPrimeMixin`).
-- **Compression (`compression.rs`)**: Pure-Rust `zlib-rs` SIMD deflate/inflate (`RegionDecompressMixin`, `RegionCompressMixin`, `CompressionMixin`).
+- **Compression (`compression.rs`)**: Pure-Rust `zlib-rs` SIMD deflate/inflate with zero-copy off-heap Netty direct `ByteBuf` paths (`CompressionMixin`, `CompressionDecoderMixin`) and region storage (`RegionDecompressMixin`, `RegionCompressMixin`).

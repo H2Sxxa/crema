@@ -64,6 +64,8 @@ pub const MC26_CONFIG_SCREEN: &str = pkg!("mc26/CremaMc26ConfigScreen");
 // Native Rust acceleration engine bridges
 // ---------------------------------------------------------------------------
 pub const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
+pub const ENGINE_BIOME: &str = pkg!("engine/BiomeNative");
+pub const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
 pub const ENGINE_LIGHTING: &str = pkg!("engine/LightingNative");
 pub const ENGINE_COMPRESSION: &str = pkg!("engine/CompressionNative");
 pub const ENGINE_DEFLATE_STREAM: &str = pkg!("engine/CremaDeflateOutputStream");
@@ -90,6 +92,7 @@ pub const MIXIN_MC26_BITSTORAGE: &str = pkg!("mixin/mc26/BitStorageMixin");
 pub const MIXIN_MC26_PALETTED_COUNT: &str = pkg!("mixin/mc26/PalettedContainerCountMixin");
 pub const MIXIN_MC26_HEIGHTMAP_PRIME: &str = pkg!("mixin/mc26/HeightmapPrimeMixin");
 pub const MIXIN_MC26_COMPRESSION: &str = pkg!("mixin/mc26/CompressionMixin");
+pub const MIXIN_MC26_COMPRESSION_DECODER: &str = pkg!("mixin/mc26/CompressionDecoderMixin");
 pub const MIXIN_MC26_REGION_DECOMPRESS: &str = pkg!("mixin/mc26/RegionDecompressMixin");
 pub const MIXIN_MC26_REGION_COMPRESS: &str = pkg!("mixin/mc26/RegionCompressMixin");
 pub const MIXIN_MC26_DENSITY_BUFFER: &str = pkg!("mixin/mc26/DensityBufferMixin");
@@ -98,6 +101,7 @@ pub const MIXIN_MC26_DENSITY_DAG: &str = pkg!("mixin/mc26/DensityDagMixin");
 pub const MIXIN_MC26_NOISE_STACK: &str = pkg!("mixin/mc26/NoiseStackMixin");
 pub const MIXIN_MC26_SMEARED_NOISE: &str = pkg!("mixin/mc26/SmearedPerlinNoiseMixin");
 pub const MIXIN_MC26_INTERPOLATED_SAMPLER: &str = pkg!("mixin/mc26/InterpolatedSamplerMixin");
+pub const MIXIN_MC26_BIOME_SOURCE: &str = pkg!("mixin/mc26/MultiNoiseBiomeSourceMixin");
 pub const MIXIN_MC26_LIGHT_SCAN: &str = pkg!("mixin/mc26/LightSourceScanMixin");
 pub const MIXIN_MC26_SKY_LIGHT_SOURCES: &str = pkg!("mixin/mc26/SkyLightSourcesMixin");
 pub const MIXIN_MC26_BLOCK_LIGHT_PROPAGATE: &str = pkg!("mixin/mc26/BlockLightPropagateMixin");

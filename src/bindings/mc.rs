@@ -258,6 +258,9 @@ pub trait McDensityBuffer {
 
     #[rename("crema$values")]
     fn crema_values(&self) -> Array<f32>;
+
+    #[rename("createUnpooled")]
+    fn create_unpooled(size: i32) -> McDensityBuffer;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/DensityVolume")]
@@ -554,6 +557,66 @@ pub trait McDensitySamplerBound {
 
     #[rename("sampleVolume")]
     fn sample_volume_scoped(&self, vol: McDensityVolume) -> McScopedDensityBuffer;
+
+    #[rename("sampleVolume")]
+    fn sample_volume(&self, buf: McDensityBuffer, vol: McDensityVolume);
+}
+
+// ---------------------------------------------------------------------------
+// MC 26.3 MultiNoiseBiomeSource / Climate$RTree (6D Biome SIMD BVH)
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("net/minecraft/world/level/biome/Climate$Parameter")]
+pub trait McClimateParameter {
+    #[field("min")]
+    fn min(&self) -> i64;
+    #[field("max")]
+    fn max(&self) -> i64;
+}
+
+#[mocha_bind("net/minecraft/world/level/biome/Climate$RTree$Node")]
+pub trait McClimateRTreeNode {
+    #[field("parameterSpace", descriptor = "[Lnet/minecraft/world/level/biome/Climate$Parameter;")]
+    fn parameter_space(&self) -> Array<Object>;
+}
+
+#[mocha_bind("net/minecraft/world/level/biome/Climate$RTree$SubTree")]
+pub trait McClimateRTreeSubTree {
+    #[field("children", descriptor = "[Lnet/minecraft/world/level/biome/Climate$RTree$Node;")]
+    fn children(&self) -> Array<Object>;
+}
+
+#[mocha_bind("net/minecraft/world/level/biome/Climate$RTree$Leaf")]
+pub trait McClimateRTreeLeaf {
+    #[field("value", descriptor = "Ljava/lang/Object;")]
+    fn value(&self) -> Object;
+}
+
+#[mocha_bind("net/minecraft/world/level/biome/Climate$RTree")]
+pub trait McClimateRTree {
+    #[field("root", descriptor = "Lnet/minecraft/world/level/biome/Climate$RTree$Node;")]
+    fn root(&self) -> McClimateRTreeNode;
+}
+
+#[mocha_bind("net/minecraft/world/level/biome/Climate$ParameterList")]
+pub trait McClimateParameterList {
+    #[field("index")]
+    fn index(&self) -> McClimateRTree;
+}
+
+#[mocha_bind("net/minecraft/world/level/biome/Climate$Sampler")]
+pub trait McClimateSampler {
+    fn temperature(&self) -> McDensitySamplerBound;
+    fn humidity(&self) -> McDensitySamplerBound;
+    fn continentalness(&self) -> McDensitySamplerBound;
+    fn erosion(&self) -> McDensitySamplerBound;
+    fn depth(&self) -> McDensitySamplerBound;
+    fn weirdness(&self) -> McDensitySamplerBound;
+}
+
+#[mocha_bind("net/minecraft/world/level/biome/MultiNoiseBiomeSource")]
+pub trait McMultiNoiseBiomeSource {
+    fn parameters(&self) -> McClimateParameterList;
 }
 
 #[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/DensitySamplerSet")]

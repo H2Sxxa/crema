@@ -92,7 +92,8 @@ pub mod mc26_heightmap_prime_mixin {
 #[annotate(Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
 pub mod mc26_compression_mixin {
     use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, Mixin, NettyByteBuf, NettyChannelHandlerContext,
+        At, CallbackInfo, Inject, McCompressionEncoder, Mixin, NettyByteBuf,
+        NettyChannelHandlerContext,
     };
     use crate::config::CremaConfig;
     use crate::modules::compression;
@@ -114,8 +115,114 @@ pub mod mc26_compression_mixin {
     ) {
         if CremaConfig::master_enabled() {
             if CremaConfig::compression_enabled() {
-                if compression::encode_netty_packet(self, msg, out) {
-                    CallbackInfo::cancel(ci);
+                let readable: i32 = NettyByteBuf::readable_bytes(msg);
+                let threshold: i32 = McCompressionEncoder::get_threshold(self);
+                if readable >= threshold {
+                    if NettyByteBuf::has_memory_address(msg) {
+                        if NettyByteBuf::has_memory_address(out) {
+                            let max_out: i32 = readable + (readable >> 10) + 64;
+                            NettyByteBuf::ensure_writable(out, max_out);
+                            let in_addr: i64 = NettyByteBuf::memory_address(msg)
+                                + (NettyByteBuf::reader_index(msg) as i64);
+                            let w_idx: i32 = NettyByteBuf::writer_index(out);
+                            let out_cap: i32 = NettyByteBuf::writable_bytes(out);
+                            let out_addr: i64 = NettyByteBuf::memory_address(out) + (w_idx as i64);
+                            let written: i32 = compression::compress_netty_direct_raw(
+                                in_addr, readable, out_addr, out_cap,
+                            );
+                            if written > 0 {
+                                NettyByteBuf::skip_bytes(msg, readable);
+                                NettyByteBuf::set_writer_index(out, w_idx + written);
+                                CallbackInfo::cancel(ci);
+                                return;
+                            }
+                        }
+                    }
+                    if compression::encode_netty_packet(self, msg, out) {
+                        CallbackInfo::cancel(ci);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[mocha_class(crate::package::MIXIN_MC26_COMPRESSION_DECODER)]
+#[annotate(Mixin { targets: &["net.minecraft.network.CompressionDecoder"] })]
+pub mod mc26_compression_decoder_mixin {
+    use crate::bindings::mixin::{
+        At, CallbackInfo, Inject, JavaList, McCompressionDecoder, Mixin, NettyByteBuf,
+        NettyByteBufAllocator, NettyChannelHandlerContext,
+    };
+    use crate::config::CremaConfig;
+    use crate::modules::compression;
+
+    pub fn new() {}
+
+    #[annotate(Inject {
+        method: &["decode(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Ljava/util/List;)V"],
+        at: vec![At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_decode_packet(
+        &self,
+        ctx: NettyChannelHandlerContext,
+        in_buf: NettyByteBuf,
+        out_list: JavaList,
+        ci: CallbackInfo,
+    ) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::compression_enabled() {
+                let readable: i32 = NettyByteBuf::readable_bytes(in_buf);
+                if readable >= 2 {
+                    if NettyByteBuf::has_memory_address(in_buf) {
+                        let in_addr: i64 = NettyByteBuf::memory_address(in_buf)
+                            + (NettyByteBuf::reader_index(in_buf) as i64);
+                        let packed: i64 = compression::peek_varint_direct_raw(in_addr, readable);
+                        if packed >= 0i64 {
+                            let ulen: i32 = packed as i32;
+                            let vlen: i32 = (packed / 4294967296i64) as i32;
+                            if ulen > 0 {
+                                if ulen <= 8388608 {
+                                    let mut valid: bool = true;
+                                    if McCompressionDecoder::validate_decompressed(self) {
+                                        if ulen < McCompressionDecoder::threshold(self) {
+                                            valid = false;
+                                        }
+                                    }
+                                    if valid {
+                                        let comp_len: i32 = readable - vlen;
+                                        if comp_len > 0 {
+                                            let alloc: NettyByteBufAllocator =
+                                                NettyChannelHandlerContext::alloc(ctx);
+                                            let out_buf: NettyByteBuf =
+                                                NettyByteBufAllocator::direct_buffer(alloc, ulen);
+                                            if NettyByteBuf::has_memory_address(out_buf) {
+                                                let out_addr: i64 =
+                                                    NettyByteBuf::memory_address(out_buf);
+                                                let written: i32 =
+                                                    compression::decompress_netty_direct_raw(
+                                                        in_addr + (vlen as i64),
+                                                        comp_len,
+                                                        out_addr,
+                                                        ulen,
+                                                    );
+                                                if written == ulen {
+                                                    NettyByteBuf::skip_bytes(in_buf, readable);
+                                                    NettyByteBuf::set_writer_index(out_buf, ulen);
+                                                    JavaList::add(out_list, out_buf);
+                                                    CallbackInfo::cancel(ci);
+                                                    return;
+                                                }
+                                            }
+                                            NettyByteBuf::release(out_buf);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

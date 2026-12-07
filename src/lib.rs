@@ -99,6 +99,11 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
 
 #[cfg(test)]
 mod frontier_smoke {
+    use crate::modules::biome::{BiomeLeaf, FlatBiomeBvh, FlatBvhNode};
+    use crate::modules::compression::{
+        compress_netty_direct_raw, decompress_netty_direct_raw, peek_varint_direct_raw,
+        read_varint, zlib_compress_into, zlib_decompress_exact,
+    };
     use crate::modules::density_vm::eval_compiled_dag;
     use crate::modules::density_vm::interval::analyze_dag_intervals;
     use crate::modules::density_vm::ir::{BinaryOp, CompiledDag, DagInst, DagOp, UnaryOp};
@@ -299,5 +304,170 @@ mod frontier_smoke {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hierarchical_interval_subdivision_collapses_sky_slabs() {
+        // 16×128×16 volume where y >= 64 forces RangeChoice out_range (-1.0) in O(1).
+        let insts = vec![
+            DagInst {
+                op: DagOp::GradientClamped {
+                    axis: 1,
+                    from_coord: 0,
+                    min_coord: 0,
+                    max_coord: 127,
+                    from_val: 0.0,
+                    factor: 1.0,
+                },
+                y_invariant: false,
+            }, // r0 = y
+            DagInst { op: DagOp::BinaryConst { op: BinaryOp::Mul, src: 0, c: 0.01 }, y_invariant: false }, // r1
+            DagInst { op: DagOp::Const(-1.0), y_invariant: true }, // r2
+            DagInst {
+                op: DagOp::RangeChoice {
+                    input: 0,
+                    min_inc: 0.0,
+                    max_exc: 64.0,
+                    in_range: 1,
+                    out_range: 2,
+                },
+                y_invariant: false,
+            }, // r3
+        ];
+        let jit_kernels = compile_dag_kernels(&insts, 3);
+        let dag = CompiledDag {
+            insts,
+            root: 3,
+            has_blend_density: false,
+            hoisted_2d_count: 1,
+            interp_count: 0,
+            jit_kernels,
+        };
+        let grid = VolumeGrid::new(Vec3::new(4, 128, 4), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
+        let mut dst = vec![0.0f32; grid.total()];
+        eval_compiled_dag(&dag, &mut dst, grid);
+        for col in 0..16 {
+            for y in 0..128 {
+                let expected = if y < 64 { (y as f32) * 0.01 } else { -1.0 };
+                let got = dst[col * 128 + y];
+                assert!((got - expected).abs() < 1e-5, "col {col} y {y}: got={got}, expected={expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn biome_bvh_avx2_matches_brute_force_7d() {
+        let mut leaves = Vec::new();
+        let mut child_min = [[0i32; 8]; 7];
+        let mut child_max = [[0i32; 8]; 7];
+        let mut child_ref = [0i32; 8];
+        for k in 0..6usize {
+            let base = (k as i32 - 3) * 3000;
+            let mn = [base, base - 500, -1000, -500, 0, -2000, (k as i32) * 100];
+            let mx = [base + 2000, base + 1500, 1000, 500, 1000, 2000, (k as i32) * 100];
+            leaves.push(BiomeLeaf {
+                min: mn,
+                max: mx,
+                palette_idx: k as i32,
+            });
+            child_ref[k] = !(k as i32);
+            for d in 0..7 {
+                child_min[d][k] = mn[d];
+                child_max[d][k] = mx[d];
+            }
+        }
+        let bvh = FlatBiomeBvh {
+            nodes: vec![FlatBvhNode {
+                child_min,
+                child_max,
+                child_ref,
+                count: 6,
+            }],
+            leaves: leaves.clone(),
+            root: 0,
+        };
+
+        let n = 128usize;
+        let mut t = vec![0.0f32; n];
+        let mut h = vec![0.0f32; n];
+        let mut c = vec![0.0f32; n];
+        let mut e = vec![0.0f32; n];
+        let mut d = vec![0.0f32; n];
+        let mut w = vec![0.0f32; n];
+        for i in 0..n {
+            t[i] = (i as f32 / n as f32) * 2.0 - 1.0;
+            h[i] = ((i * 7) % n) as f32 / n as f32 * 2.0 - 1.0;
+            c[i] = 0.0;
+            e[i] = 0.1;
+            d[i] = 0.05;
+            w[i] = -0.1;
+        }
+        let mut out = vec![-1i32; n];
+        bvh.resolve_batch(&t, &h, &c, &e, &d, &w, &mut out);
+
+        for i in 0..n {
+            let q = [
+                (t[i] * 10000.0) as i64,
+                (h[i] * 10000.0) as i64,
+                (c[i] * 10000.0) as i64,
+                (e[i] * 10000.0) as i64,
+                (d[i] * 10000.0) as i64,
+                (w[i] * 10000.0) as i64,
+                0i64,
+            ];
+            let mut best_d = i64::MAX;
+            let mut best_p = 0i32;
+            for leaf in &leaves {
+                let mut dist = 0i64;
+                for dim in 0..7 {
+                    let ax = (q[dim] - leaf.max[dim] as i64)
+                        .max(leaf.min[dim] as i64 - q[dim])
+                        .max(0);
+                    dist += ax * ax;
+                }
+                if dist < best_d {
+                    best_d = dist;
+                    best_p = leaf.palette_idx;
+                }
+            }
+            assert_eq!(out[i], best_p, "sample {i}: got={}, expected={best_p}", out[i]);
+        }
+    }
+
+    #[test]
+    fn netty_varint_and_zlib_roundtrip() {
+        let payload: Vec<u8> = (0..4096).map(|i| ((i * 31) ^ (i >> 3)) as u8).collect();
+        let mut comp = vec![0u8; 8192];
+        let clen = zlib_compress_into(&payload, 1, &mut comp).unwrap();
+        let mut decomp = vec![0u8; payload.len()];
+        let dlen = zlib_decompress_exact(&comp[..clen], &mut decomp).unwrap();
+        assert_eq!(dlen, payload.len());
+        assert_eq!(decomp, payload);
+        assert_eq!(read_varint(&[0x80, 0x02]), Some((256, 2)));
+        assert_eq!(read_varint(&[0x00]), Some((0, 1)));
+
+        // Verify 0-JNI direct-pointer FFM roundtrip (encode -> peek varint -> decode).
+        crate::config::apply_defaults();
+        let mut framed = vec![0u8; 8192];
+        let written = compress_netty_direct_raw(
+            payload.as_ptr() as i64,
+            payload.len() as i32,
+            framed.as_mut_ptr() as i64,
+            framed.len() as i32,
+        );
+        assert!(written > 0);
+        let packed = peek_varint_direct_raw(framed.as_ptr() as i64, written);
+        let ulen = (packed & 0xFFFF_FFFF) as i32;
+        let vlen = (packed >> 32) as i32;
+        assert_eq!(ulen, payload.len() as i32);
+        let mut restored = vec![0u8; payload.len()];
+        let dec = decompress_netty_direct_raw(
+            unsafe { framed.as_ptr().add(vlen as usize) } as i64,
+            written - vlen,
+            restored.as_mut_ptr() as i64,
+            ulen,
+        );
+        assert_eq!(dec, ulen);
+        assert_eq!(restored, payload);
     }
 }

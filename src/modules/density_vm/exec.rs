@@ -15,7 +15,7 @@ use crate::modules::noise::{
     NoiseScale, PreparedNoiseStack, Vec3, VolumeGrid, eval_noise_layers_point, lerp_f32,
 };
 
-use super::interval::analyze_dag_intervals;
+use super::interval::{IntervalPlan, analyze_dag_intervals};
 use super::ir::{BinaryOp, CompiledDag, DagOp, UnaryOp};
 
 thread_local! {
@@ -205,19 +205,64 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
         return;
     }
 
-    // 0. Conservative Interval Arithmetic pruning: constant-collapse in O(1) and
-    //    prune mathematically dead `RangeChoice` / `SingleThreshold` / `IntervalSelect` subtrees.
-    let plan = analyze_dag_intervals(dag, grid);
-    if let Some(c) = plan.const_root {
+    // 0. Hierarchical Interval Arithmetic pruning (`libfive`-style Y-slab subdivision):
+    //    First check the whole volume; if non-constant and `size_y >= 64`, subdivide into
+    //    32-voxel Y slabs so constant sky/deep bands collapse in O(1) and per-slab dead
+    //    `RangeChoice`/`SingleThreshold`/`IntervalSelect` branches are pruned without
+    //    re-evaluating Stage 2D.
+    let root_plan = analyze_dag_intervals(dag, grid);
+    if let Some(c) = root_plan.const_root {
         dst[..total].fill(c);
         return;
     }
 
-    // 1. Prepare compact L1-friendly descriptors for live `Interpolated`, `Slice`, and 3D `Noise` nodes.
     let num_insts = dag.insts.len();
+    const SLAB_Y: usize = 32;
+    let slabs: Vec<(usize, usize, IntervalPlan)> = if size_y >= 64 {
+        let mut out = Vec::with_capacity(size_y.div_ceil(SLAB_Y));
+        let mut y0 = 0usize;
+        while y0 < size_y {
+            let y1 = (y0 + SLAB_Y).min(size_y);
+            let slab_grid = VolumeGrid::new(
+                Vec3::new(size_x, y1 - y0, size_z),
+                Vec3::new(min_x, min_y + (y0 as i32) * step_y, min_z),
+                grid.step,
+            );
+            out.push((y0, y1, analyze_dag_intervals(dag, slab_grid)));
+            y0 = y1;
+        }
+        out
+    } else {
+        vec![(0, size_y, root_plan)]
+    };
+
+    // Fast path: if every Y-slab independently collapsed to a constant, fill in O(1).
+    if slabs.iter().all(|(_, _, p)| p.const_root.is_some()) {
+        for col_out in dst[..total].chunks_exact_mut(size_y) {
+            for &(y0, y1, ref p) in &slabs {
+                if let Some(c) = p.const_root {
+                    col_out[y0..y1].fill(c);
+                }
+            }
+        }
+        return;
+    }
+
+    // Union of liveness across all non-constant slabs (gates Stage 2D & precomputed buffers).
+    let mut union_live = vec![false; num_insts];
+    for (_, _, p) in &slabs {
+        if p.const_root.is_some() {
+            continue;
+        }
+        for (u, &l) in union_live.iter_mut().zip(p.live.iter()) {
+            *u |= l;
+        }
+    }
+
+    // 1. Prepare compact L1-friendly descriptors for live `Interpolated`, `Slice`, and 3D `Noise` nodes.
     let mut prepared: Vec<PreparedNode<'_>> = Vec::with_capacity(num_insts);
     for (idx, inst) in dag.insts.iter().enumerate() {
-        if !plan.live[idx] {
+        if !union_live[idx] {
             prepared.push(PreparedNode::None);
             continue;
         }
@@ -334,7 +379,7 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
 
                 // --- Stage 2D: evaluate all live `y_invariant` instructions once per column ---
                 for r in 0..num_insts {
-                    if !plan.live[r] || !dag.insts[r].y_invariant {
+                    if !union_live[r] || !dag.insts[r].y_invariant {
                         continue;
                     }
                     let val = match &dag.insts[r].op {
@@ -525,39 +570,44 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                     return;
                 }
 
-                // --- Stage 3D: stream Y in fixed 8-lane L1-resident packets ---
-                let mut iy0 = 0usize;
-                while iy0 < size_y {
-                    let mut jit_idx = 0usize;
-                    let mut r = 0usize;
-                    while r < num_insts {
-                        if can_jit {
-                            while jit_idx < dag.jit_kernels.len()
-                                && dag.jit_kernels[jit_idx].end_inst <= r
-                            {
-                                jit_idx += 1;
-                            }
-                            if jit_idx < dag.jit_kernels.len()
-                                && dag.jit_kernels[jit_idx].start_inst == r
-                            {
-                                let kernel = &dag.jit_kernels[jit_idx];
-                                if plan.live[kernel.start_inst..kernel.end_inst]
-                                    .iter()
-                                    .all(|&l| l)
+                // --- Stage 3D: stream Y per slab in fixed 8-lane L1-resident packets ---
+                for &(slab_y0, slab_y1, ref slab_plan) in &slabs {
+                    if let Some(c) = slab_plan.const_root {
+                        col_out[slab_y0..slab_y1].fill(c);
+                        continue;
+                    }
+                    let mut iy0 = slab_y0;
+                    while iy0 < slab_y1 {
+                        let mut jit_idx = 0usize;
+                        let mut r = 0usize;
+                        while r < num_insts {
+                            if can_jit {
+                                while jit_idx < dag.jit_kernels.len()
+                                    && dag.jit_kernels[jit_idx].end_inst <= r
                                 {
-                                    kernel.execute_packet8(&mut slots, &scalars);
-                                    r = kernel.end_inst;
                                     jit_idx += 1;
-                                    continue;
                                 }
-                                jit_idx += 1;
+                                if jit_idx < dag.jit_kernels.len()
+                                    && dag.jit_kernels[jit_idx].start_inst == r
+                                {
+                                    let kernel = &dag.jit_kernels[jit_idx];
+                                    if slab_plan.live[kernel.start_inst..kernel.end_inst]
+                                        .iter()
+                                        .all(|&l| l)
+                                    {
+                                        kernel.execute_packet8(&mut slots, &scalars);
+                                        r = kernel.end_inst;
+                                        jit_idx += 1;
+                                        continue;
+                                    }
+                                    jit_idx += 1;
+                                }
                             }
-                        }
 
-                        if !plan.live[r] || dag.insts[r].y_invariant {
-                            r += 1;
-                            continue;
-                        }
+                            if !slab_plan.live[r] || dag.insts[r].y_invariant {
+                                r += 1;
+                                continue;
+                            }
 
                         let out_pkt: [f32; 8] = match &dag.insts[r].op {
                             DagOp::Interpolated { .. } => match &prepared[r] {
@@ -866,9 +916,10 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                         r += 1;
                     }
 
-                    let rem = (size_y - iy0).min(8);
+                    let rem = (slab_y1 - iy0).min(8);
                     col_out[iy0..iy0 + rem].copy_from_slice(&slots[root][..rem]);
                     iy0 += 8;
+                }
                 }
             });
         });

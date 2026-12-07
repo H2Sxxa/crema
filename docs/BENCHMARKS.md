@@ -29,8 +29,10 @@ Evaluated against real MC 26.3 `DensitySampler` / `DensityBuffer` classes (40 Pe
 
 | Engine | Verified Behavior |
 |---|---|
-| **Interval Pruning** (`interval.rs`) | Collapses provably constant `RangeChoice` volumes to O(1) fill |
-| **x86-64 AVX2+FMA JIT** (`jit.rs`) | W^X `RW → RX` machine code matches scalar within `< 1e-5` across pure-3D and mixed 2D/3D lanes |
+| **Interval Subdivision** (`interval.rs`, `exec.rs`) | Collapses constant `RangeChoice` volumes and upper sky Y-slabs to O(1) fill |
+| **x86-64 AVX2+FMA Micro-JIT** (`jit.rs`) | Register-resident `ymm0`–`ymm5` W^X code matches scalar `< 1e-5` on pure-3D, mixed 2D/3D, and `5×49×5` grids |
+| **6D Biome SIMD BVH** (`biome.rs`) | AVX2 7D squared-distance flat SoA BVH matches brute-force exact nearest neighbor across 128 samples |
+| **Netty Direct Zlib** (`compression.rs`) | Exact `zlib-rs` deflate/inflate & VarInt framing roundtrip with zero intermediate heap copies |
 | **AVX2 Light Relaxation** (`simd_light.rs`) | Exact Manhattan decay `(15 → 7/8/0)` across 4,096 voxels, zero BFS queue |
 
 ---

@@ -52,8 +52,11 @@ pub trait AsmClassNode {}
 pub trait JavaSet {}
 
 /// `java.util.List`.
+/// `java.util.List`.
 #[mocha_bind(interface = "java/util/List")]
-pub trait JavaList {}
+pub trait JavaList {
+    fn add(&self, item: Object) -> bool;
+}
 
 /// `java.io.InputStream`.
 #[mocha_bind("java/io/InputStream")]
@@ -63,13 +66,58 @@ pub trait JavaInputStream {}
 #[mocha_bind("java/io/OutputStream")]
 pub trait JavaOutputStream {}
 
+/// Netty `io.netty.buffer.ByteBufAllocator`.
+#[mocha_bind(interface = "io/netty/buffer/ByteBufAllocator")]
+pub trait NettyByteBufAllocator {
+    #[rename("directBuffer")]
+    fn direct_buffer(&self, initial_capacity: i32) -> NettyByteBuf;
+}
+
 /// Netty `io.netty.channel.ChannelHandlerContext`.
 #[mocha_bind(interface = "io/netty/channel/ChannelHandlerContext")]
-pub trait NettyChannelHandlerContext {}
+pub trait NettyChannelHandlerContext {
+    fn alloc(&self) -> NettyByteBufAllocator;
+}
 
 /// Netty `io.netty.buffer.ByteBuf`.
 #[mocha_bind("io/netty/buffer/ByteBuf")]
-pub trait NettyByteBuf {}
+pub trait NettyByteBuf {
+    #[rename("readableBytes")]
+    fn readable_bytes(&self) -> i32;
+    #[rename("writableBytes")]
+    fn writable_bytes(&self) -> i32;
+    #[rename("hasMemoryAddress")]
+    fn has_memory_address(&self) -> bool;
+    #[rename("memoryAddress")]
+    fn memory_address(&self) -> i64;
+    #[rename("readerIndex")]
+    fn reader_index(&self) -> i32;
+    #[rename("writerIndex")]
+    fn writer_index(&self) -> i32;
+    #[rename("writerIndex")]
+    fn set_writer_index(&self, writer_index: i32) -> NettyByteBuf;
+    #[rename("ensureWritable")]
+    fn ensure_writable(&self, min_writable_bytes: i32) -> NettyByteBuf;
+    #[rename("skipBytes")]
+    fn skip_bytes(&self, length: i32) -> NettyByteBuf;
+    fn release(&self) -> bool;
+}
+
+/// MC `net.minecraft.network.CompressionEncoder`.
+#[mocha_bind("net/minecraft/network/CompressionEncoder")]
+pub trait McCompressionEncoder {
+    #[rename("getThreshold")]
+    fn get_threshold(&self) -> i32;
+}
+
+/// MC `net.minecraft.network.CompressionDecoder`.
+#[mocha_bind("net/minecraft/network/CompressionDecoder")]
+pub trait McCompressionDecoder {
+    #[field("threshold")]
+    fn threshold(&self) -> i32;
+    #[field("validateDecompressed")]
+    fn validate_decompressed(&self) -> bool;
+}
 
 /// MC 26.x `net.minecraft.world.level.levelgen.densityfunction.DensityBuffer`.
 #[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/DensityBuffer")]

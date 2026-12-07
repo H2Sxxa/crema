@@ -355,3 +355,44 @@ pub mod mc26_interpolated_sampler_mixin {
         }
     }
 }
+
+#[mocha_class(crate::package::MIXIN_MC26_BIOME_SOURCE)]
+#[annotate(Mixin { targets: &["net.minecraft.world.level.biome.MultiNoiseBiomeSource"] })]
+pub mod mc26_biome_source_mixin {
+    use mocha_jvm::Object;
+    use crate::bindings::mc::McClimateSampler;
+    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, Mixin};
+    use crate::config::CremaConfig;
+    use crate::modules::biome;
+
+    pub fn new() {}
+
+    #[annotate(Inject {
+        method: &["createResolverForChunk(Lnet/minecraft/world/level/biome/Climate$Sampler;IIIIII)Lnet/minecraft/world/level/biome/BiomeResolver;"],
+        at: vec![At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_create_resolver_for_chunk(
+        &self,
+        sampler: McClimateSampler,
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        size_x: i32,
+        size_y: i32,
+        size_z: i32,
+        cir: CallbackInfoReturnable,
+    ) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::noise_enabled() {
+                let resolver: Object = biome::create_chunk_biome_resolver_object(
+                    self, sampler, min_x, min_y, min_z, size_x, size_y, size_z,
+                );
+                if resolver != null {
+                    CallbackInfoReturnable::set_return_value(cir, resolver);
+                }
+            }
+        }
+    }
+}
