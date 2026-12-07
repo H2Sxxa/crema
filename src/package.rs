@@ -67,6 +67,7 @@ pub const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 pub const ENGINE_BIOME: &str = pkg!("engine/BiomeNative");
 pub const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
 pub const ENGINE_LIGHTING: &str = pkg!("engine/LightingNative");
+pub const ENGINE_SKY_LIGHT_HELPER: &str = pkg!("engine/CremaSkyLightHelper");
 pub const ENGINE_COMPRESSION: &str = pkg!("engine/CompressionNative");
 pub const ENGINE_DEFLATE_STREAM: &str = pkg!("engine/CremaDeflateOutputStream");
 pub const ENGINE_BITSTORAGE: &str = pkg!("engine/BitStorageNative");

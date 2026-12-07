@@ -228,7 +228,7 @@ impl VoxelHiZ {
             return 0;
         }
 
-        self.clear();
+        self.occ_scratch.clear();
         let (cam_x, cam_y, cam_z) = cam;
 
         // 1. Collect solid occluders within `[24..256]` blocks in front of the camera.
@@ -268,6 +268,9 @@ impl VoxelHiZ {
         if proj_sx <= 1e-6 || proj_sy <= 1e-6 {
             return 0;
         }
+
+        // Lazy clear: only touch the 36 KiB Hi-Z depth buffer once we have enough occluders.
+        self.l0.fill(f32::INFINITY);
 
         let mut stamped = 0usize;
         let n_occ = self.occ_scratch.len();
@@ -315,6 +318,144 @@ impl VoxelHiZ {
         self.build_pyramid();
 
         // 2. Test all candidate sections with conservatively expanded AABB `[-0.5, 16.5]`.
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+        {
+            return unsafe { self.test_candidates_avx2(m, cam, sec_nodes, out_visible, count) };
+        }
+
+        self.test_candidates_scalar(m, cam, sec_nodes, out_visible, count)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2", enable = "fma")]
+    unsafe fn test_candidates_avx2(
+        &self,
+        m: &[f32; 16],
+        cam: (f64, f64, f64),
+        sec_nodes: &[i64],
+        out_visible: &mut [i8],
+        count: usize,
+    ) -> usize {
+        use std::arch::x86_64::*;
+
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        unsafe fn hmin_ps(v: __m256) -> f32 {
+            let lo = _mm256_castps256_ps128(v);
+            let hi = _mm256_extractf128_ps(v, 1);
+            let m4 = _mm_min_ps(lo, hi);
+            let m2 = _mm_min_ps(m4, _mm_movehl_ps(m4, m4));
+            let m1 = _mm_min_ss(m2, _mm_shuffle_ps(m2, m2, 1));
+            _mm_cvtss_f32(m1)
+        }
+
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        unsafe fn hmax_ps(v: __m256) -> f32 {
+            let lo = _mm256_castps256_ps128(v);
+            let hi = _mm256_extractf128_ps(v, 1);
+            let m4 = _mm_max_ps(lo, hi);
+            let m2 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+            let m1 = _mm_max_ss(m2, _mm_shuffle_ps(m2, m2, 1));
+            _mm_cvtss_f32(m1)
+        }
+
+        let (cam_x, cam_y, cam_z) = cam;
+        let vm0 = _mm256_set1_ps(m[0]);
+        let vm4 = _mm256_set1_ps(m[4]);
+        let vm8 = _mm256_set1_ps(m[8]);
+        let vm12 = _mm256_set1_ps(m[12]);
+
+        let vm1 = _mm256_set1_ps(m[1]);
+        let vm5 = _mm256_set1_ps(m[5]);
+        let vm9 = _mm256_set1_ps(m[9]);
+        let vm13 = _mm256_set1_ps(m[13]);
+
+        let vm3 = _mm256_set1_ps(m[3]);
+        let vm7 = _mm256_set1_ps(m[7]);
+        let vm11 = _mm256_set1_ps(m[11]);
+        let vm15 = _mm256_set1_ps(m[15]);
+        let v_one = _mm256_set1_ps(1.0);
+
+        let mut culled = 0usize;
+        for i in 0..count {
+            let (sx, sy, sz) = unpack_section_pos(sec_nodes[i]);
+            let bx0 = ((sx as f64) * 16.0 - 0.5 - cam_x) as f32;
+            let by0 = ((sy as f64) * 16.0 - 0.5 - cam_y) as f32;
+            let bz0 = ((sz as f64) * 16.0 - 0.5 - cam_z) as f32;
+            let cx_c = bx0 + 8.5;
+            let cy_c = by0 + 8.5;
+            let cz_c = bz0 + 8.5;
+            if cx_c * cx_c + cy_c * cy_c + cz_c * cz_c < MIN_TEST_DIST_SQ {
+                continue;
+            }
+            let bx1 = bx0 + 17.0;
+            let by1 = by0 + 17.0;
+            let bz1 = bz0 + 17.0;
+
+            let vx = _mm256_setr_ps(bx0, bx1, bx0, bx1, bx0, bx1, bx0, bx1);
+            let vy = _mm256_setr_ps(by0, by0, by1, by1, by0, by0, by1, by1);
+            let vz = _mm256_setr_ps(bz0, bz0, bz0, bz0, bz1, bz1, bz1, bz1);
+
+            let cw = _mm256_fmadd_ps(
+                vm3,
+                vx,
+                _mm256_fmadd_ps(vm7, vy, _mm256_fmadd_ps(vm11, vz, vm15)),
+            );
+            if _mm256_movemask_ps(_mm256_cmp_ps(cw, v_one, _CMP_LE_OQ)) != 0 {
+                continue;
+            }
+            let inv_w = _mm256_div_ps(v_one, cw);
+            let cx = _mm256_fmadd_ps(
+                vm0,
+                vx,
+                _mm256_fmadd_ps(vm4, vy, _mm256_fmadd_ps(vm8, vz, vm12)),
+            );
+            let cy = _mm256_fmadd_ps(
+                vm1,
+                vx,
+                _mm256_fmadd_ps(vm5, vy, _mm256_fmadd_ps(vm9, vz, vm13)),
+            );
+            let nx = _mm256_mul_ps(cx, inv_w);
+            let ny = _mm256_mul_ps(cy, inv_w);
+
+            let min_nx = unsafe { hmin_ps(nx) };
+            let max_nx = unsafe { hmax_ps(nx) };
+            let min_ny = unsafe { hmin_ps(ny) };
+            let max_ny = unsafe { hmax_ps(ny) };
+            if max_nx < -1.0 || min_nx > 1.0 || max_ny < -1.0 || min_ny > 1.0 {
+                continue;
+            }
+            let min_w = unsafe { hmin_ps(cw) };
+
+            let px0 = (((min_nx.max(-1.0) * 0.5 + 0.5) * W0 as f32).floor() as isize)
+                .clamp(0, W0 as isize - 1) as usize;
+            let px1 = (((max_nx.min(1.0) * 0.5 + 0.5) * W0 as f32).ceil() as isize)
+                .clamp(0, W0 as isize - 1) as usize;
+            let py0 = (((min_ny.max(-1.0) * 0.5 + 0.5) * H0 as f32).floor() as isize)
+                .clamp(0, H0 as isize - 1) as usize;
+            let py1 = (((max_ny.min(1.0) * 0.5 + 0.5) * H0 as f32).ceil() as isize)
+                .clamp(0, H0 as isize - 1) as usize;
+
+            if self.is_occluded(px0, px1, py0, py1, min_w) {
+                out_visible[i] = 0;
+                culled += 1;
+            }
+        }
+        culled
+    }
+
+    fn test_candidates_scalar(
+        &self,
+        m: &[f32; 16],
+        cam: (f64, f64, f64),
+        sec_nodes: &[i64],
+        out_visible: &mut [i8],
+        count: usize,
+    ) -> usize {
+        let (cam_x, cam_y, cam_z) = cam;
         let mut culled = 0usize;
         for i in 0..count {
             let (sx, sy, sz) = unpack_section_pos(sec_nodes[i]);

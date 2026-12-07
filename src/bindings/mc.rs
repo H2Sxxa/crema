@@ -36,6 +36,18 @@ pub trait McVisibilitySet {
 // PalettedContainer / SimpleBitStorage / Palette (BitStorage & Lighting)
 // ---------------------------------------------------------------------------
 
+#[mocha_bind(interface = "net/minecraft/util/BitStorage")]
+pub trait McBitStorage {
+    #[rename("getRaw")]
+    fn get_raw(&self) -> Array<i64>;
+
+    #[rename("getBits")]
+    fn get_bits(&self) -> i32;
+
+    #[rename("getSize")]
+    fn get_size(&self) -> i32;
+}
+
 #[mocha_bind("net/minecraft/util/SimpleBitStorage")]
 pub trait McSimpleBitStorage {
     #[field("data")]
@@ -88,6 +100,12 @@ pub trait McPalettedContainerData {
 pub trait McPalettedContainer {
     #[field("data")]
     fn data(&self) -> McPalettedContainerData;
+
+    #[rename("crema$palette")]
+    fn crema_palette(&self) -> McPalette;
+
+    #[rename("crema$storage")]
+    fn crema_storage(&self) -> McBitStorage;
 }
 
 #[mocha_bind(interface = "net/minecraft/world/level/chunk/PalettedContainer$CountConsumer")]
@@ -113,6 +131,9 @@ pub trait McLevelChunkSection {
     #[field("states")]
     fn states(&self) -> McPalettedContainer;
 
+    #[rename("getStates")]
+    fn get_states(&self) -> McPalettedContainer;
+
     #[rename("hasOnlyAir")]
     fn has_only_air(&self) -> bool;
 
@@ -137,6 +158,12 @@ pub trait McSingleValuePalette {}
 pub trait McChunkAccess {
     #[field("sections", descriptor = "[Lnet/minecraft/world/level/chunk/LevelChunkSection;")]
     fn sections(&self) -> Array<Object>;
+
+    #[rename("getSection")]
+    fn get_section(&self, index: i32) -> McLevelChunkSection;
+
+    #[rename("getSectionsCount")]
+    fn get_sections_count(&self) -> i32;
 
     #[field("chunkPos")]
     fn chunk_pos(&self) -> McChunkPos;

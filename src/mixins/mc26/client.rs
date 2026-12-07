@@ -99,6 +99,26 @@ pub mod mc26_occlusion_helper {
     pub static mut CREMA_VIS: Array<i8> = null;
     #[rename("cremaCap")]
     pub static mut CREMA_CAP: i32 = 0;
+    #[rename("lastCamX")]
+    pub static mut LAST_CAM_X: f64 = 0.0;
+    #[rename("lastCamY")]
+    pub static mut LAST_CAM_Y: f64 = 0.0;
+    #[rename("lastCamZ")]
+    pub static mut LAST_CAM_Z: f64 = 0.0;
+    #[rename("lastM0")]
+    pub static mut LAST_M0: f32 = 0.0;
+    #[rename("lastM5")]
+    pub static mut LAST_M5: f32 = 0.0;
+    #[rename("lastM10")]
+    pub static mut LAST_M10: f32 = 0.0;
+    #[rename("lastM14")]
+    pub static mut LAST_M14: f32 = 0.0;
+    #[rename("lastN")]
+    pub static mut LAST_N: i32 = -1;
+    #[rename("lastCulled")]
+    pub static mut LAST_CULLED: i32 = 0;
+    #[rename("cacheAge")]
+    pub static mut CACHE_AGE: i32 = 0;
 
     pub fn cull_frustum(frustum: McFrustum, out_sections: JavaList) {
         let n: i32 = JavaList::size(out_sections);
@@ -106,47 +126,92 @@ pub mod mc26_occlusion_helper {
             if n <= 262144 {
                 if n > CREMA_CAP {
                     occlusion::init_occlusion_scratch(n);
+                    LAST_N = -1;
                 }
                 if n <= CREMA_CAP {
-                    let mat16: Array<f32> = CREMA_MAT16;
-                    if mat16 != null {
+                    if CREMA_MAT16 != null {
                         let vp: JomlMatrix4f = McFrustum::crema_matrix(frustum);
-                        JomlMatrix4f::get(vp, mat16);
-                        let up: McDirection = McDirection::up();
-                        let down: McDirection = McDirection::down();
-                        let north: McDirection = McDirection::north();
-                        let south: McDirection = McDirection::south();
-                        let east: McDirection = McDirection::east();
-                        let west: McDirection = McDirection::west();
-                        let mut i: i32 = 0;
-                        while i < n {
-                            let sec: McRenderSection =
-                                JavaList::get(out_sections, i) as McRenderSection;
-                            CREMA_NODES[i] = McRenderSection::get_section_node(sec);
-                            let mesh: McSectionMesh = McRenderSection::get_section_mesh(sec);
-                            let mut solid: i32 = 0;
-                            if McSectionMesh::has_renderable_layers(mesh) {
-                                if !McSectionMesh::faces_can_see_eachother(mesh, up, down) {
-                                    if !McSectionMesh::faces_can_see_eachother(mesh, north, south) {
-                                        if !McSectionMesh::faces_can_see_eachother(mesh, east, west) {
-                                            solid = 1;
+                        JomlMatrix4f::get(vp, CREMA_MAT16);
+                        let cam_x: f64 = McFrustum::get_cam_x(frustum);
+                        let cam_y: f64 = McFrustum::get_cam_y(frustum);
+                        let cam_z: f64 = McFrustum::get_cam_z(frustum);
+                        let m0: f32 = CREMA_MAT16[0];
+                        let m5: f32 = CREMA_MAT16[5];
+                        let m10: f32 = CREMA_MAT16[10];
+                        let m14: f32 = CREMA_MAT16[14];
+
+                        let mut cache_hit: bool = false;
+                        if n == LAST_N {
+                            if CACHE_AGE < 30 {
+                                if cam_x == LAST_CAM_X {
+                                    if cam_y == LAST_CAM_Y {
+                                        if cam_z == LAST_CAM_Z {
+                                            if m0 == LAST_M0 {
+                                                if m5 == LAST_M5 {
+                                                    if m10 == LAST_M10 {
+                                                        if m14 == LAST_M14 {
+                                                            cache_hit = true;
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                            CREMA_SOLID[i] = solid;
-                            i = i + 1;
                         }
-                        let culled: i32 = occlusion::cull_sections_hiz_raw(
-                            CREMA_MAT16,
-                            McFrustum::get_cam_x(frustum),
-                            McFrustum::get_cam_y(frustum),
-                            McFrustum::get_cam_z(frustum),
-                            CREMA_NODES,
-                            CREMA_SOLID,
-                            n,
-                            CREMA_VIS,
-                        );
+
+                        let mut culled: i32 = LAST_CULLED;
+                        if cache_hit {
+                            CACHE_AGE = CACHE_AGE + 1;
+                        } else {
+                            let up: McDirection = McDirection::up();
+                            let down: McDirection = McDirection::down();
+                            let north: McDirection = McDirection::north();
+                            let south: McDirection = McDirection::south();
+                            let east: McDirection = McDirection::east();
+                            let west: McDirection = McDirection::west();
+                            let mut i: i32 = 0;
+                            while i < n {
+                                let sec: McRenderSection =
+                                    JavaList::get(out_sections, i) as McRenderSection;
+                                CREMA_NODES[i] = McRenderSection::get_section_node(sec);
+                                let mesh: McSectionMesh = McRenderSection::get_section_mesh(sec);
+                                let mut solid: i32 = 0;
+                                if McSectionMesh::has_renderable_layers(mesh) {
+                                    if !McSectionMesh::faces_can_see_eachother(mesh, up, down) {
+                                        if !McSectionMesh::faces_can_see_eachother(mesh, north, south) {
+                                            if !McSectionMesh::faces_can_see_eachother(mesh, east, west) {
+                                                solid = 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                CREMA_SOLID[i] = solid;
+                                i = i + 1;
+                            }
+                            culled = occlusion::cull_sections_hiz_raw(
+                                CREMA_MAT16,
+                                cam_x,
+                                cam_y,
+                                cam_z,
+                                CREMA_NODES,
+                                CREMA_SOLID,
+                                n,
+                                CREMA_VIS,
+                            );
+                            LAST_CAM_X = cam_x;
+                            LAST_CAM_Y = cam_y;
+                            LAST_CAM_Z = cam_z;
+                            LAST_M0 = m0;
+                            LAST_M5 = m5;
+                            LAST_M10 = m10;
+                            LAST_M14 = m14;
+                            LAST_N = n;
+                            LAST_CULLED = culled;
+                            CACHE_AGE = 0;
+                        }
+
                         if culled > 0 {
                             let mut write: i32 = 0;
                             let mut read: i32 = 0;

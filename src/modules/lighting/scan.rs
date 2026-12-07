@@ -592,3 +592,123 @@ pub fn fill_sky_light_sources_object(
         }
     }
 }
+
+struct SkyLightScratch {
+    heights: [i32; 256],
+    resolved: [bool; 256],
+    remaining: usize,
+    unpacked: [i32; 4096],
+}
+
+impl SkyLightScratch {
+    fn new() -> Self {
+        Self {
+            heights: [0; 256],
+            resolved: [false; 256],
+            remaining: 256,
+            unpacked: [0; 4096],
+        }
+    }
+}
+
+thread_local! {
+    static SKY_LIGHT_SCRATCH: RefCell<SkyLightScratch> = RefCell::new(SkyLightScratch::new());
+}
+
+/// Resets the thread-local 256-column sky-light scratch before a chunk scan (0-JNI FFM).
+#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+pub fn sky_light_begin_raw(min_y: i32) {
+    SKY_LIGHT_SCRATCH.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.heights.fill(min_y);
+        s.resolved.fill(false);
+        s.remaining = 256;
+    });
+}
+
+/// Marks all remaining unresolved columns at `top_y` for a uniform opaque section (0-JNI FFM).
+#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+pub fn sky_light_fill_solid_raw(top_y: i32) -> i32 {
+    SKY_LIGHT_SCRATCH.with(|cell| {
+        let mut s = cell.borrow_mut();
+        for col in 0..256 {
+            if !s.resolved[col] {
+                s.heights[col] = top_y;
+                s.resolved[col] = true;
+            }
+        }
+        s.remaining = 0;
+        0
+    })
+}
+
+/// Unpacks a `SimpleBitStorage` section (`long[]`) and scans top-down against the 256-bit
+/// `blocks_sky` bitmask (`m0..m3`) via 0-JNI Panama FFM (`critical(true)`).
+#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+pub fn sky_light_scan_section_raw(
+    raw: &[i64],
+    bits: i32,
+    base_y: i32,
+    m0: i64,
+    m1: i64,
+    m2: i64,
+    m3: i64,
+) -> i32 {
+    if !(1..=8).contains(&bits) {
+        return SKY_LIGHT_SCRATCH.with(|c| c.borrow().remaining as i32);
+    }
+    let words: &[u64] = unsafe { std::slice::from_raw_parts(raw.as_ptr() as *const u64, raw.len()) };
+    let masks = [m0 as u64, m1 as u64, m2 as u64, m3 as u64];
+    SKY_LIGHT_SCRATCH.with(|cell| {
+        let mut s = cell.borrow_mut();
+        if s.remaining == 0 {
+            return 0;
+        }
+        let s = &mut *s;
+        unpack_bit_storage(words, bits as u32, 4096, &mut s.unpacked);
+        for y in (0..16).rev() {
+            let y_off = y << 8;
+            let hit_y = base_y + (y as i32) + 1;
+            for col in 0..256 {
+                if !s.resolved[col] {
+                    let pid = (s.unpacked[y_off | col] as usize) & 255;
+                    if ((masks[pid >> 6] >> (pid & 63)) & 1) != 0 {
+                        s.heights[col] = hit_y;
+                        s.resolved[col] = true;
+                        s.remaining -= 1;
+                    }
+                }
+            }
+            if s.remaining == 0 {
+                break;
+            }
+        }
+        s.remaining as i32
+    })
+}
+
+/// Packs the 256 resolved sky-light heights directly into `heightmap.data` (`long[]`) via 0-JNI FFM.
+#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+pub fn sky_light_finish_raw(hm_raw: &mut [i64], hm_bits: i32, min_y: i32) -> bool {
+    if !(1..=16).contains(&hm_bits) {
+        return false;
+    }
+    let words: &mut [u64] =
+        unsafe { std::slice::from_raw_parts_mut(hm_raw.as_mut_ptr() as *mut u64, hm_raw.len()) };
+    let per_word = (64 / hm_bits) as usize;
+    let mask = (1u64 << hm_bits) - 1;
+    SKY_LIGHT_SCRATCH.with(|cell| {
+        let s = cell.borrow();
+        words.fill(0);
+        for (col, &h) in s.heights.iter().enumerate() {
+            let stored = ((h - min_y).max(0) as u64) & mask;
+            let w = col / per_word;
+            let shift = (col % per_word) * (hm_bits as usize);
+            if w < words.len() {
+                words[w] |= stored << shift;
+            }
+        }
+    });
+    stats::record_lighting();
+    true
+}

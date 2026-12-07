@@ -38,11 +38,24 @@ pub mod mc26_bitstorage_mixin {
 #[mocha_class(crate::package::MIXIN_MC26_PALETTED_COUNT)]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mc26_paletted_count_mixin {
+    use crate::bindings::mc::{
+        McBitStorage, McPalette, McPalettedContainer, McPalettedContainerData,
+    };
     use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin, MojmapCountConsumer};
     use crate::config::CremaConfig;
     use crate::modules::bitstorage;
 
     pub fn new() {}
+
+    #[rename("crema$palette")]
+    pub fn crema_palette(&self) -> McPalette {
+        McPalettedContainerData::palette(McPalettedContainer::data(self))
+    }
+
+    #[rename("crema$storage")]
+    pub fn crema_storage(&self) -> McBitStorage {
+        McPalettedContainerData::storage(McPalettedContainer::data(self)) as McBitStorage
+    }
 
     #[annotate(Inject {
         method: &["count(Lnet/minecraft/world/level/chunk/PalettedContainer$CountConsumer;)V"],
