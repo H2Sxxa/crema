@@ -647,3 +647,109 @@ pub trait McNoiseBasedChunkGenerator {
     #[field("settings", descriptor = "Lnet/minecraft/core/Holder;")]
     fn settings(&self) -> McHolder;
 }
+
+// ---------------------------------------------------------------------------
+// MC 26.3 Client Rendering: ModelPart / BufferBuilder / ByteBufferBuilder / JOML
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("org/joml/Matrix4f")]
+pub trait JomlMatrix4f {
+    fn m00(&self) -> f32;
+    fn m01(&self) -> f32;
+    fn m02(&self) -> f32;
+    fn m10(&self) -> f32;
+    fn m11(&self) -> f32;
+    fn m12(&self) -> f32;
+    fn m20(&self) -> f32;
+    fn m21(&self) -> f32;
+    fn m22(&self) -> f32;
+    fn m30(&self) -> f32;
+    fn m31(&self) -> f32;
+    fn m32(&self) -> f32;
+}
+
+#[mocha_bind("org/joml/Matrix3f")]
+pub trait JomlMatrix3f {
+    fn m00(&self) -> f32;
+    fn m01(&self) -> f32;
+    fn m02(&self) -> f32;
+    fn m10(&self) -> f32;
+    fn m11(&self) -> f32;
+    fn m12(&self) -> f32;
+    fn m20(&self) -> f32;
+    fn m21(&self) -> f32;
+    fn m22(&self) -> f32;
+}
+
+#[mocha_bind(interface = "org/joml/Vector3fc")]
+pub trait JomlVector3fc {
+    fn x(&self) -> f32;
+    fn y(&self) -> f32;
+    fn z(&self) -> f32;
+}
+
+#[mocha_bind("com/mojang/blaze3d/vertex/PoseStack$Pose")]
+pub trait McPose {
+    fn pose(&self) -> JomlMatrix4f;
+    fn normal(&self) -> JomlMatrix3f;
+
+    #[field("trustedNormals")]
+    fn trusted_normals(&self) -> bool;
+}
+
+#[mocha_bind("com/mojang/blaze3d/vertex/ByteBufferBuilder")]
+pub trait McByteBufferBuilder {
+    fn reserve(&self, bytes: i32) -> i64;
+}
+
+#[mocha_bind("com/mojang/blaze3d/vertex/BufferBuilder")]
+pub trait McBufferBuilder {
+    #[field("buffer")]
+    fn buffer(&self) -> McByteBufferBuilder;
+
+    #[field("entityFormat")]
+    fn entity_format(&self) -> bool;
+
+    #[field("vertexSize")]
+    fn vertex_size(&self) -> i32;
+
+    #[field("building")]
+    fn building(&self) -> bool;
+
+    #[field("elementsToFill")]
+    fn elements_to_fill(&self) -> i32;
+
+    #[field("vertices")]
+    fn vertices(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/client/model/geom/ModelPart$Vertex")]
+pub trait McModelVertex {
+    #[rename("worldX")]
+    fn world_x(&self) -> f32;
+    #[rename("worldY")]
+    fn world_y(&self) -> f32;
+    #[rename("worldZ")]
+    fn world_z(&self) -> f32;
+    fn u(&self) -> f32;
+    fn v(&self) -> f32;
+}
+
+#[mocha_bind("net/minecraft/client/model/geom/ModelPart$Polygon")]
+pub trait McModelPolygon {
+    #[field("vertices", descriptor = "[Lnet/minecraft/client/model/geom/ModelPart$Vertex;")]
+    fn vertices(&self) -> Array<Object>;
+    fn normal(&self) -> JomlVector3fc;
+}
+
+#[mocha_bind("net/minecraft/client/model/geom/ModelPart$Cube")]
+pub trait McModelCube {
+    #[field("polygons", descriptor = "[Lnet/minecraft/client/model/geom/ModelPart$Polygon;")]
+    fn polygons(&self) -> Array<Object>;
+}
+
+#[mocha_bind("net/minecraft/client/model/geom/ModelPart")]
+pub trait McModelPart {
+    #[field("cubes", descriptor = "Ljava/util/List;")]
+    fn cubes(&self) -> Object;
+}

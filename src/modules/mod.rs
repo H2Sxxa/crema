@@ -12,3 +12,4 @@ pub mod meshing;
 pub mod noise;
 pub mod pathfinder;
 pub mod redstone;
+pub mod render;

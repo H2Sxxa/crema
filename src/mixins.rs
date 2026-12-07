@@ -951,3 +951,37 @@ pub mod mc26_chunk_do_fill_mixin {
         }
     }
 }
+
+#[mocha_class(crate::package::MIXIN_MC26_MODEL_PART)]
+#[annotate(crate::bindings::mixin::Mixin {
+    targets: &["net.minecraft.client.model.geom.ModelPart"]
+})]
+pub mod mc26_model_part_compile_mixin {
+    pub fn new() {}
+
+    #[annotate(crate::bindings::mixin::Inject {
+        method: &["compile(Lcom/mojang/blaze3d/vertex/PoseStack$Pose;Lcom/mojang/blaze3d/vertex/VertexConsumer;III)V"],
+        at: vec![crate::bindings::mixin::At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_compile_model_part(
+        &self,
+        pose: crate::bindings::mixin::McPoseStackPose,
+        consumer: crate::bindings::mixin::McVertexConsumer,
+        light: i32,
+        overlay: i32,
+        color: i32,
+        ci: crate::bindings::mixin::CallbackInfo,
+    ) {
+        if crate::config::CremaConfig::master_enabled() {
+            if crate::config::CremaConfig::meshing_enabled() {
+                if crate::modules::render::compile_model_part_object(
+                    self, pose, consumer, light, overlay, color,
+                ) {
+                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}

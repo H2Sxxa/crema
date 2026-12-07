@@ -118,3 +118,11 @@ pub trait McVertexSorting {}
 /// MC 26.x `net.minecraft.client.renderer.SectionBufferBuilderPack`.
 #[mocha_bind("net/minecraft/client/renderer/SectionBufferBuilderPack")]
 pub trait McSectionBufferBuilderPack {}
+
+/// MC 26.x `com.mojang.blaze3d.vertex.PoseStack$Pose`.
+#[mocha_bind("com/mojang/blaze3d/vertex/PoseStack$Pose")]
+pub trait McPoseStackPose {}
+
+/// MC 26.x `com.mojang.blaze3d.vertex.VertexConsumer`.
+#[mocha_bind(interface = "com/mojang/blaze3d/vertex/VertexConsumer")]
+pub trait McVertexConsumer {}
