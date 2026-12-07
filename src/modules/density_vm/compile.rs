@@ -698,6 +698,36 @@ fn dag_cache() -> &'static RwLock<Vec<CachedDag>> {
     DAG_CACHE.get_or_init(|| RwLock::new(Vec::with_capacity(64)))
 }
 
+/// Fast lock-read lookup by `identityHashCode` for 0-JNI Panama FFM dispatch.
+///
+/// Returns:
+/// - `>= 0`: cached DAG slot index (ready for 0-JNI `eval_density_dag_raw`, no blend check needed)
+/// - `-1`: cache miss (caller should invoke one-time `register_density_dag_object`)
+/// - `-2`: cached unsupported DAG (skip cleanly, 0 JNI)
+/// - `-3`: cached DAG with `BlendDensityFunction` (fall back to `eval_bound_density_dag_object`)
+pub(super) fn lookup_dag_slot_by_hash(id_hash: i32) -> i32 {
+    let cache = dag_cache().read().unwrap_or_else(|e| e.into_inner());
+    for (idx, entry) in cache.iter().enumerate() {
+        if entry.id_hash == id_hash {
+            return match &entry.dag {
+                Some(dag) if dag.has_blend_density => -3,
+                Some(_) => idx as i32,
+                None => -2,
+            };
+        }
+    }
+    -1
+}
+
+/// Fetches a compiled DAG by its slot index returned by [`lookup_dag_slot_by_hash`].
+pub(super) fn get_dag_by_slot(slot: i32) -> Option<Arc<CompiledDag>> {
+    if slot < 0 {
+        return None;
+    }
+    let cache = dag_cache().read().unwrap_or_else(|e| e.into_inner());
+    cache.get(slot as usize).and_then(|e| e.dag.clone())
+}
+
 pub(super) fn get_or_compile_dag<'a>(
     env: &mut JNIEnv<'a>,
     sampler: &JObject<'a>,

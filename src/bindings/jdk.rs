@@ -97,6 +97,15 @@ pub trait JavaBoolean {
     fn value_of(val: bool) -> JavaBoolean;
 }
 
+#[mocha_bind("java/lang/Math")]
+pub trait JavaMath {
+    #[rename("floorDiv")]
+    fn floor_div(x: i32, y: i32) -> i32;
+
+    #[rename("floorMod")]
+    fn floor_mod(x: i32, y: i32) -> i32;
+}
+
 /// Creates a `java.lang.reflect.Proxy` implementing `interface_binary_name`
 /// (e.g. `"com.terraformersmc.modmenu.api.ConfigScreenFactory"`) backed by a
 /// zero-arg `InvocationHandler` class (`handler_internal_name`).

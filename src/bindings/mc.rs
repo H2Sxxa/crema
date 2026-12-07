@@ -435,6 +435,13 @@ pub trait McInterpolatedSampler {
     fn cell_size_xz(&self) -> i32;
     #[field("cellSizeY")]
     fn cell_size_y(&self) -> i32;
+
+    #[rename("input")]
+    fn get_input(&self) -> McDensitySampler;
+    #[rename("cellSizeXz")]
+    fn get_cell_size_xz(&self) -> i32;
+    #[rename("cellSizeY")]
+    fn get_cell_size_y(&self) -> i32;
 }
 
 // ---------------------------------------------------------------------------
@@ -631,6 +638,8 @@ pub trait McNoiseGeneratorSettings {
 
 #[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound")]
 pub trait McDensitySamplerBound {
+    fn sampler(&self) -> McDensitySampler;
+
     #[rename("sampleVolume")]
     fn sample_volume_scoped(&self, vol: McDensityVolume) -> McScopedDensityBuffer;
 }

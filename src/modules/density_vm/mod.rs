@@ -20,7 +20,85 @@ use crate::config::CremaModule;
 use crate::modules::noise::{Vec3, VolumeGrid};
 use crate::stats;
 
-use compile::{DS_DESC, get_obj_field, get_or_compile_dag};
+use compile::{
+    DS_DESC, get_dag_by_slot, get_obj_field, get_or_compile_dag, lookup_dag_slot_by_hash,
+};
+
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) DAG cache lookup.
+///
+/// Returns `>= 0` (ready slot), `-1` (miss), `-2` (unsupported), or `-3` (needs blend check).
+#[mocha_native(class = crate::package::ENGINE_NOISE)]
+pub fn get_density_dag_slot_raw(id_hash: i32) -> i32 {
+    if !CremaModule::Noise.is_enabled() {
+        return -2;
+    }
+    lookup_dag_slot_by_hash(id_hash)
+}
+
+/// One-time JNI registration on the first chunk using an unseen `DensitySampler` DAG.
+#[mocha_native(class = crate::package::ENGINE_NOISE)]
+pub fn register_density_dag_object(
+    ctx: &mut NativeContext,
+    sampler_obj: JvmObject,
+) -> Result<i32, NativeError> {
+    if !CremaModule::Noise.is_enabled() {
+        return Ok(-2);
+    }
+    let mut env = ctx.env()?;
+    let res = sampler_obj.with_jobject(|sampler| {
+        if sampler.is_null() {
+            return Ok::<_, NativeError>(-2);
+        }
+        let sampler_local = env.new_local_ref(sampler)?;
+        let id_hash = crate::bindings::jdk::JavaSystem::identity_hash_code(&mut env, &sampler_local)?;
+        let _ = get_or_compile_dag(&mut env, &sampler_local)?;
+        Ok(lookup_dag_slot_by_hash(id_hash))
+    });
+    match res {
+        Ok(slot) => Ok(slot),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(-2)
+        }
+    }
+}
+
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) whole-DAG volume evaluator.
+///
+/// Evaluates the precompiled SSA `CompiledDag` directly into `dst` (`DensityBuffer.values`)
+/// with 2D-hoisting, AVX2+FMA, and Rayon column parallelism — 0 JNI, 0 GC.
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = crate::package::ENGINE_NOISE)]
+pub fn eval_density_dag_raw(
+    slot: i32,
+    dst: &mut [f32],
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    step_x: i32,
+    step_y: i32,
+    step_z: i32,
+) -> bool {
+    if !CremaModule::Noise.is_enabled() || size_x <= 0 || size_y <= 0 || size_z <= 0 {
+        return false;
+    }
+    let Some(dag) = get_dag_by_slot(slot) else {
+        return false;
+    };
+    let grid = VolumeGrid::new(
+        Vec3::new(size_x as usize, size_y as usize, size_z as usize),
+        Vec3::new(min_x, min_y, min_z),
+        Vec3::new(step_x, step_y, step_z),
+    );
+    eval_compiled_dag(&dag, dst, grid);
+    stats::record_noise();
+    true
+}
 
 /// Real MC 26.3 Mixin entrypoint for `DensitySampler$Bound#sampleVolume(DensityBuffer, DensityVolume)`.
 ///
