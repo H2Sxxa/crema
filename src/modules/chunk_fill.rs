@@ -11,7 +11,7 @@
 
 use std::cell::RefCell;
 
-use mocha_jvm::jni::objects::{JObjectArray, JValue};
+use mocha_jvm::jni::objects::{JObject, JObjectArray, JValue};
 use mocha_jvm::{
     JvmObject, NativeContext, NativeError, mocha_native, with_array_critical,
     with_array_critical_mut,
@@ -22,8 +22,8 @@ use crate::bindings::mc::{
     McAquifer, McBlockPos, McBlockState, McChunkAccess, McDensityBuffer, McDensitySamplerBound,
     McDensitySamplerSet, McDensityVolume, McFluidState, McHeightmap, McHeightmapTypes, McHolder,
     McLevelChunkSection, McNoiseBasedAquifer, McNoiseBasedChunkGenerator, McNoiseChunk,
-    McNoiseGeneratorSettings, McNoiseRouter, McPalettedContainer, McPalettedContainerData,
-    McScopedDensityBuffer, McSimpleBitStorage, McSingleValuePalette,
+    McNoiseGeneratorSettings, McNoiseRouter, McPalette, McPaletteResize, McPalettedContainer,
+    McPalettedContainerData, McScopedDensityBuffer, McSimpleBitStorage, McSingleValuePalette,
 };
 use crate::config::CremaModule;
 use crate::stats;
@@ -289,8 +289,19 @@ pub fn fused_chunk_do_fill_object(
                         }
 
                         // Fast-Path 3: Mixed surface/cave section.
-                        // Bypass `aquifer.computeSubstance` for all `density > 0.0` voxels
-                        // and all sky voxels above `skip_above_y`.
+                        // Accumulate all 4,096 blocks into a stack-local `[u8; 4096]` ID grid
+                        // (0 = air, 1 = defaultBlock, 2+ = extra aquifer states), then bulk-pack
+                        // directly into `SimpleBitStorage.data` in ONE `with_array_critical_mut`
+                        // pass instead of 2,000+ per-block `setBlockState` JNI calls!
+                        let mut block_ids = [0u8; 4096];
+                        let mut extra_states: Vec<JObject<'_>> = Vec::with_capacity(4);
+                        let mut extra_hits_ocean: Vec<bool> = Vec::with_capacity(4);
+                        let mut extra_hits_surface: Vec<bool> = Vec::with_capacity(4);
+                        let mut fluid_postprocess: Vec<(i32, i32, i32)> = Vec::new();
+                        let mut has_default = false;
+                        let mut has_any_non_air = false;
+                        let mut air_sample: Option<JObject<'_>> = None;
+
                         for iz in 0..16usize {
                             let bz = min_z + iz as i32;
                             for ix in 0..16usize {
@@ -301,18 +312,13 @@ pub fn fused_chunk_do_fill_object(
                                 for ly in (0..16usize).rev() {
                                     let d = dens[col_base + ly];
                                     let by = sec_world_min_y + ly as i32;
+                                    let cell_idx = (ly << 8) | (iz << 4) | ix;
 
                                     if d > 0.0 {
                                         if !default_is_air {
-                                            let _ = McLevelChunkSection::set_block_state(
-                                                &mut env,
-                                                &section,
-                                                ix as i32,
-                                                ly as i32,
-                                                iz as i32,
-                                                &default_block,
-                                                false,
-                                            )?;
+                                            block_ids[cell_idx] = 1;
+                                            has_default = true;
+                                            has_any_non_air = true;
                                             let y1 = by + 1;
                                             if default_hits_ocean && y1 > ocean_heights[col_idx] {
                                                 ocean_heights[col_idx] = y1;
@@ -336,45 +342,212 @@ pub fn fused_chunk_do_fill_object(
                                         bz,
                                         d as f64,
                                     )?;
-                                    let state = if st.is_null() { &default_block } else { &st };
-                                    if McBlockState::is_air(&mut env, state)? {
+                                    if st.is_null() {
+                                        if !default_is_air {
+                                            block_ids[cell_idx] = 1;
+                                            has_default = true;
+                                            has_any_non_air = true;
+                                            let y1 = by + 1;
+                                            if default_hits_ocean && y1 > ocean_heights[col_idx] {
+                                                ocean_heights[col_idx] = y1;
+                                            }
+                                            if default_hits_surface && y1 > surface_heights[col_idx] {
+                                                surface_heights[col_idx] = y1;
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    if McBlockState::is_air(&mut env, &st)? {
+                                        if air_sample.is_none() {
+                                            air_sample = Some(st);
+                                        }
                                         continue;
                                     }
 
-                                    let _ = McLevelChunkSection::set_block_state(
-                                        &mut env,
-                                        &section,
-                                        ix as i32,
-                                        ly as i32,
-                                        iz as i32,
-                                        state,
-                                        false,
-                                    )?;
-                                    let y1 = by + 1;
-                                    if y1 > ocean_heights[col_idx]
-                                        && !ocean_pred.is_null()
-                                        && JavaPredicate::test(&mut env, &ocean_pred, state)?
-                                    {
-                                        ocean_heights[col_idx] = y1;
+                                    if env.is_same_object(&st, &default_block)? {
+                                        block_ids[cell_idx] = 1;
+                                        has_default = true;
+                                        has_any_non_air = true;
+                                        let y1 = by + 1;
+                                        if default_hits_ocean && y1 > ocean_heights[col_idx] {
+                                            ocean_heights[col_idx] = y1;
+                                        }
+                                        if default_hits_surface && y1 > surface_heights[col_idx] {
+                                            surface_heights[col_idx] = y1;
+                                        }
+                                        continue;
                                     }
-                                    if y1 > surface_heights[col_idx]
-                                        && !surface_pred.is_null()
-                                        && JavaPredicate::test(&mut env, &surface_pred, state)?
-                                    {
-                                        surface_heights[col_idx] = y1;
+
+                                    // Deduplicate non-default aquifer states (usually WATER / LAVA).
+                                    let mut extra_idx = None;
+                                    for (k, existing) in extra_states.iter().enumerate() {
+                                        if env.is_same_object(existing, &st)? {
+                                            extra_idx = Some(k);
+                                            break;
+                                        }
+                                    }
+                                    let k = match extra_idx {
+                                        Some(k) => k,
+                                        None => {
+                                            let hits_o = !ocean_pred.is_null()
+                                                && JavaPredicate::test(&mut env, &ocean_pred, &st)?;
+                                            let hits_s = !surface_pred.is_null()
+                                                && JavaPredicate::test(&mut env, &surface_pred, &st)?;
+                                            let k = extra_states.len();
+                                            extra_states.push(st);
+                                            extra_hits_ocean.push(hits_o);
+                                            extra_hits_surface.push(hits_s);
+                                            k
+                                        }
+                                    };
+                                    if k + 2 < 255 {
+                                        block_ids[cell_idx] = (k + 2) as u8;
+                                        has_any_non_air = true;
+                                        let y1 = by + 1;
+                                        if extra_hits_ocean[k] && y1 > ocean_heights[col_idx] {
+                                            ocean_heights[col_idx] = y1;
+                                        }
+                                        if extra_hits_surface[k] && y1 > surface_heights[col_idx] {
+                                            surface_heights[col_idx] = y1;
+                                        }
                                     }
 
                                     if McAquifer::should_schedule_fluid_update(&mut env, &aquifer)? {
-                                        let fl = McBlockState::get_fluid_state(&mut env, state)?;
+                                        let fl = McBlockState::get_fluid_state(&mut env, &extra_states[k])?;
                                         if !fl.is_null() && !McFluidState::is_empty(&mut env, &fl)? {
-                                            let bpos = McBlockPos::new(&mut env, bx, by, bz)?;
-                                            McChunkAccess::mark_pos_for_postprocessing(
-                                                &mut env, chunk, &bpos,
-                                            )?;
+                                            fluid_postprocess.push((bx, by, bz));
                                         }
                                     }
                                 }
                             }
+                        }
+
+                        if !has_any_non_air {
+                            continue;
+                        }
+
+                        // Bulk-pack all 4,096 blocks directly into `SimpleBitStorage.data`!
+                        let mut bulk_packed = false;
+                        if McLevelChunkSection::has_only_air(&mut env, &section)? {
+                            // Capture air BlockState from the fresh empty section's palette[0].
+                            let init_states = McLevelChunkSection::states(&mut env, &section)?;
+                            let init_data = McPalettedContainer::data(&mut env, &init_states)?;
+                            let init_pal = McPalettedContainerData::palette(&mut env, &init_data)?;
+                            let air_bs = if !init_pal.is_null() {
+                                McPalette::value_for(&mut env, &init_pal, 0)?
+                            } else if let Some(ref a) = air_sample {
+                                env.new_local_ref(a)?
+                            } else {
+                                JObject::null()
+                            };
+
+                            if !air_bs.is_null() {
+                                // Register each unique non-air state once so MC upgrades
+                                // `ZeroBitStorage` -> `4-bit SimpleBitStorage` with exact palette.
+                                if has_default {
+                                    let _ = McLevelChunkSection::set_block_state(
+                                        &mut env,
+                                        &section,
+                                        0,
+                                        0,
+                                        0,
+                                        &default_block,
+                                        false,
+                                    )?;
+                                }
+                                for st in &extra_states {
+                                    let _ = McLevelChunkSection::set_block_state(
+                                        &mut env, &section, 0, 0, 0, st, false,
+                                    )?;
+                                }
+
+                                let states = McLevelChunkSection::states(&mut env, &section)?;
+                                let data = McPalettedContainer::data(&mut env, &states)?;
+                                let storage = McPalettedContainerData::storage(&mut env, &data)?;
+                                let pal = McPalettedContainerData::palette(&mut env, &data)?;
+                                if !storage.is_null()
+                                    && !pal.is_null()
+                                    && McSimpleBitStorage::is_instance(&mut env, &storage)?
+                                {
+                                    let bits = McSimpleBitStorage::bits(&mut env, &storage)? as usize;
+                                    let size = McSimpleBitStorage::size(&mut env, &storage)? as usize;
+                                    let raw_arr = McSimpleBitStorage::data(&mut env, &storage)?;
+                                    if bits > 0 && bits <= 16 && size == 4096 && !raw_arr.is_null() {
+                                        let no_resize =
+                                            McPaletteResize::no_resize_expected(&mut env)?;
+                                        let mut lut = [0u64; 256];
+                                        lut[0] = McPalette::id_for(&mut env, &pal, &air_bs, &no_resize)? as u64;
+                                        if has_default {
+                                            lut[1] = McPalette::id_for(
+                                                &mut env,
+                                                &pal,
+                                                &default_block,
+                                                &no_resize,
+                                            )? as u64;
+                                        }
+                                        for (k, st) in extra_states.iter().enumerate() {
+                                            if k + 2 < 256 {
+                                                lut[k + 2] = McPalette::id_for(
+                                                    &mut env, &pal, st, &no_resize,
+                                                )? as u64;
+                                            }
+                                        }
+
+                                        let per_word = 64 / bits;
+                                        let mask = (1u64 << bits) - 1;
+                                        with_array_critical_mut::<u64, _>(
+                                            &mut env,
+                                            &raw_arr,
+                                            |words| {
+                                                words.fill(0);
+                                                for (idx, &local_id) in block_ids.iter().enumerate() {
+                                                    let pid = lut[local_id as usize] & mask;
+                                                    let w = idx / per_word;
+                                                    let shift = (idx - w * per_word) * bits;
+                                                    if w < words.len() {
+                                                        words[w] |= pid << shift;
+                                                    }
+                                                }
+                                            },
+                                        )?;
+                                        McLevelChunkSection::recalc_block_counts(&mut env, &section)?;
+                                        bulk_packed = true;
+                                    }
+                                }
+                            }
+                        }
+
+                        if !bulk_packed {
+                            // Safe fallback if section was non-empty or uses a custom BitStorage.
+                            for ly in 0..16usize {
+                                for iz in 0..16usize {
+                                    for ix in 0..16usize {
+                                        let id = block_ids[(ly << 8) | (iz << 4) | ix];
+                                        if id == 0 {
+                                            continue;
+                                        }
+                                        let st = if id == 1 {
+                                            &default_block
+                                        } else {
+                                            &extra_states[(id - 2) as usize]
+                                        };
+                                        let _ = McLevelChunkSection::set_block_state(
+                                            &mut env,
+                                            &section,
+                                            ix as i32,
+                                            ly as i32,
+                                            iz as i32,
+                                            st,
+                                            false,
+                                        )?;
+                                    }
+                                }
+                            }
+                        }
+
+                        for (bx, by, bz) in fluid_postprocess {
+                            let bpos = McBlockPos::new(&mut env, bx, by, bz)?;
+                            McChunkAccess::mark_pos_for_postprocessing(&mut env, chunk, &bpos)?;
                         }
                     }
                     Ok(())
