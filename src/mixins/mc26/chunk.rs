@@ -182,7 +182,7 @@ pub mod mc26_compression_decoder_mixin {
                         let packed: i64 = compression::peek_varint_direct_raw(in_addr, readable);
                         if packed >= 0i64 {
                             let ulen: i32 = packed as i32;
-                            let vlen: i32 = (packed / 4294967296i64) as i32;
+                            let vlen: i32 = (packed >> 32) as i32;
                             if ulen > 0 {
                                 if ulen <= 8388608 {
                                     let mut valid: bool = true;

@@ -12,7 +12,9 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use mocha_jvm::jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JValue};
 use mocha_jvm::jni::JNIEnv;
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical};
+use mocha_jvm::{
+    JvmObject, NativeContext, NativeError, mocha_class, mocha_native, with_array_critical,
+};
 
 use crate::bindings::jdk::JavaSystem;
 use crate::bindings::mc::{
@@ -23,123 +25,52 @@ use crate::bindings::mc::{
 use crate::config::CremaModule;
 use crate::stats;
 
-// Pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])` for O(1) lookup.
-mocha_jvm::__if_pack! {
-mod resolver_class {
-    use mocha_bytecode::{
-        ClassBuilder, CodeBuilder, FieldAccessFlags, FieldSpec, Insn, Instruction,
-        MethodAccessFlags, MethodSpec,
-    };
-    use mocha_jvm::__private::{AutoItem, RegistryNode, submit_registry_node};
+/// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
+/// for O(1) zero-JNI, zero-allocation chunk biome lookup.
+#[mocha_class(crate::package::ENGINE_BIOME_RESOLVER, implements = [McBiomeResolver])]
+pub mod chunk_biome_resolver {
+    use mocha_jvm::Array;
+    use crate::bindings::mc::{McBiomeResolver, McHolder};
 
-    const CLASS_NAME: &str = crate::package::ENGINE_BIOME_RESOLVER;
-    const BIOME_RESOLVER_IFACE: &str = "net/minecraft/world/level/biome/BiomeResolver";
-    const HOLDER_DESC: &str = "Lnet/minecraft/core/Holder;";
-    const HOLDER_ARR_DESC: &str = "[Lnet/minecraft/core/Holder;";
-
-    fn build_chunk_biome_resolver_class() -> ClassBuilder {
-        let mut init_code = CodeBuilder::new();
-        // super.<init>()
-        init_code.aload(0);
-        init_code.invoke_special("java/lang/Object", "<init>", "()V");
-        // this.minX = arg1 .. this.sizeY = arg5; this.palette = arg6; this.indices = arg7
-        for (slot, name, desc) in [
-            (1u16, "minX", "I"),
-            (2u16, "minY", "I"),
-            (3u16, "minZ", "I"),
-            (4u16, "sizeX", "I"),
-            (5u16, "sizeY", "I"),
-        ] {
-            init_code.aload(0);
-            init_code.iload(slot);
-            init_code.put_field(CLASS_NAME, name, desc);
-        }
-        init_code.aload(0);
-        init_code.aload(6);
-        init_code.put_field(CLASS_NAME, "palette", HOLDER_ARR_DESC);
-        init_code.aload(0);
-        init_code.aload(7);
-        init_code.put_field(CLASS_NAME, "indices", "[I");
-        init_code.return_void();
-
-        // getNoiseBiome(int x, int y, int z) -> Holder:
-        //   return palette[indices[((z - minZ) * sizeX + (x - minX)) * sizeY + (y - minY)]];
-        let mut get_code = CodeBuilder::new();
-        get_code.aload(0);
-        get_code.get_field(CLASS_NAME, "palette", HOLDER_ARR_DESC);
-        get_code.aload(0);
-        get_code.get_field(CLASS_NAME, "indices", "[I");
-        // (z - minZ) * sizeX + (x - minX)
-        get_code.iload(3);
-        get_code.aload(0);
-        get_code.get_field(CLASS_NAME, "minZ", "I");
-        get_code.emit(Insn::Raw(Instruction::Isub));
-        get_code.aload(0);
-        get_code.get_field(CLASS_NAME, "sizeX", "I");
-        get_code.emit(Insn::Raw(Instruction::Imul));
-        get_code.iload(1);
-        get_code.aload(0);
-        get_code.get_field(CLASS_NAME, "minX", "I");
-        get_code.emit(Insn::Raw(Instruction::Isub));
-        get_code.emit(Insn::Raw(Instruction::Iadd));
-        // * sizeY + (y - minY)
-        get_code.aload(0);
-        get_code.get_field(CLASS_NAME, "sizeY", "I");
-        get_code.emit(Insn::Raw(Instruction::Imul));
-        get_code.iload(2);
-        get_code.aload(0);
-        get_code.get_field(CLASS_NAME, "minY", "I");
-        get_code.emit(Insn::Raw(Instruction::Isub));
-        get_code.emit(Insn::Raw(Instruction::Iadd));
-        // indices[idx] -> palette[p]
-        get_code.emit(Insn::Raw(Instruction::Iaload));
-        get_code.emit(Insn::Raw(Instruction::Aaload));
-        get_code.return_object();
-
-        ClassBuilder::new(CLASS_NAME)
-            .interface(BIOME_RESOLVER_IFACE)
-            .field(FieldSpec::new("minX", "I", FieldAccessFlags::PRIVATE | FieldAccessFlags::FINAL))
-            .field(FieldSpec::new("minY", "I", FieldAccessFlags::PRIVATE | FieldAccessFlags::FINAL))
-            .field(FieldSpec::new("minZ", "I", FieldAccessFlags::PRIVATE | FieldAccessFlags::FINAL))
-            .field(FieldSpec::new("sizeX", "I", FieldAccessFlags::PRIVATE | FieldAccessFlags::FINAL))
-            .field(FieldSpec::new("sizeY", "I", FieldAccessFlags::PRIVATE | FieldAccessFlags::FINAL))
-            .field(FieldSpec::new("palette", HOLDER_ARR_DESC, FieldAccessFlags::PRIVATE | FieldAccessFlags::FINAL))
-            .field(FieldSpec::new("indices", "[I", FieldAccessFlags::PRIVATE | FieldAccessFlags::FINAL))
-            .method(
-                MethodSpec::new(
-                    "<init>",
-                    "(IIIII[Lnet/minecraft/core/Holder;[I)V",
-                    MethodAccessFlags::PUBLIC,
-                )
-                .code(init_code),
-            )
-            .method(
-                MethodSpec::new(
-                    "getNoiseBiome",
-                    format!("(III){HOLDER_DESC}"),
-                    MethodAccessFlags::PUBLIC,
-                )
-                .code(get_code),
-            )
+    pub struct Fields {
+        #[rename("minX")]
+        min_x: i32,
+        #[rename("minY")]
+        min_y: i32,
+        #[rename("minZ")]
+        min_z: i32,
+        #[rename("sizeX")]
+        size_x: i32,
+        #[rename("sizeY")]
+        size_y: i32,
+        palette: Array<McHolder>,
+        indices: Array<i32>,
     }
 
-    static RESOLVER_NODE: RegistryNode =
-        RegistryNode::new(AutoItem::JvmClass(build_chunk_biome_resolver_class));
+    pub fn new(
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        size_x: i32,
+        size_y: i32,
+        palette: Array<McHolder>,
+        indices: Array<i32>,
+    ) {
+        this.min_x = min_x;
+        this.min_y = min_y;
+        this.min_z = min_z;
+        this.size_x = size_x;
+        this.size_y = size_y;
+        this.palette = palette;
+        this.indices = indices;
+    }
 
-    #[used]
-    #[cfg_attr(target_os = "windows", unsafe(link_section = ".CRT$XCU"))]
-    #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
-    #[cfg_attr(
-        not(any(target_os = "windows", target_os = "macos")),
-        unsafe(link_section = ".init_array")
-    )]
-    static REGISTER_RESOLVER: extern "C" fn() = {
-        extern "C" fn init() {
-            submit_registry_node(&RESOLVER_NODE);
-        }
-        init
-    };
-}
+    #[rename("getNoiseBiome")]
+    pub fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
+        let idx: i32 = ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y
+            + (y - self.min_y);
+        self.palette[self.indices[idx]]
+    }
 }
 
 /// Leaf node storing a 7D quantized climate bounding box and its palette index.

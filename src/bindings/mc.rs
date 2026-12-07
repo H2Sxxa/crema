@@ -614,6 +614,9 @@ pub trait McClimateSampler {
     fn weirdness(&self) -> McDensitySamplerBound;
 }
 
+#[mocha_bind(interface = "net/minecraft/world/level/biome/BiomeResolver")]
+pub trait McBiomeResolver {}
+
 #[mocha_bind("net/minecraft/world/level/biome/MultiNoiseBiomeSource")]
 pub trait McMultiNoiseBiomeSource {
     fn parameters(&self) -> McClimateParameterList;

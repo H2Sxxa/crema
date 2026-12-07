@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JObject};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_bind, mocha_class, mocha_native};
 
 use crate::bindings::jdk;
 use crate::bindings::mc_gui::{
@@ -753,9 +753,26 @@ fn build_hud_cache(
     }))
 }
 
-/// Refreshes the static fields of `dev.crema.config.CremaHudState` for the
-/// zero-JNI-per-frame JVM HUD overlay (`dev.crema.config.CremaHudOverlay`),
-/// invoked at most once per second (1 Hz).
+#[mocha_bind("dev/crema/config/CremaHudOverlay")]
+trait HudOverlayFields {
+    #[field("font", setter)]
+    fn set_font(val: crate::bindings::mc_gui::MojmapFont);
+    #[field("hdr", setter)]
+    fn set_hdr(val: crate::bindings::mc_gui::MojmapComponent);
+    #[field("r0", setter)]
+    fn set_r0(val: crate::bindings::mc_gui::MojmapComponent);
+    #[field("r1", setter)]
+    fn set_r1(val: crate::bindings::mc_gui::MojmapComponent);
+    #[field("r2", setter)]
+    fn set_r2(val: crate::bindings::mc_gui::MojmapComponent);
+    #[field("r3", setter)]
+    fn set_r3(val: crate::bindings::mc_gui::MojmapComponent);
+    #[field("r4", setter)]
+    fn set_r4(val: crate::bindings::mc_gui::MojmapComponent);
+}
+
+/// Refreshes the static fields of `dev.crema.config.CremaHudOverlay` for the
+/// zero-JNI-per-frame JVM HUD overlay, invoked at most once per second (1 Hz).
 #[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
 pub fn refresh_hud_state_object(
     ctx: &mut NativeContext,
@@ -773,18 +790,6 @@ pub fn refresh_hud_state_object(
         eprintln!("[crema] zero-JNI JVM HUD overlay active (gui_kind={gui_kind})");
     }
 
-    let state_cls = env.find_class(crate::package::CONFIG_HUD_OVERLAY)?;
-    let set_static = |env: &mut JNIEnv<'_>,
-                      field: &str,
-                      sig: &str,
-                      val: &JObject<'_>|
-     -> Result<(), NativeError> {
-        let fid = env.get_static_field_id(&state_cls, field, sig)?;
-        env.set_static_field(&state_cls, fid, mocha_jvm::jni::objects::JValue::Object(val))?;
-        Ok(())
-    };
-
-    let comp_sig = "Lnet/minecraft/network/chat/Component;";
     let ver_str = versions::active_version()
         .map(|v| v.version.raw.as_str())
         .unwrap_or("MC");
@@ -793,29 +798,35 @@ pub fn refresh_hud_state_object(
         .new_string(stats::format_compact(stats::total_native_calls()))?
         .into();
     let header = gui.translatable_args(&mut env, "crema.hud.title", &[&ver_obj, &total_obj])?;
-    set_static(&mut env, "hdr", comp_sig, &header)?;
+    HudOverlayFields::set_hdr(&mut env, &header)?;
 
     let bs_ent: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
     let bs_calls: JObject<'_> = env
         .new_string(stats::format_compact(stats::bitstorage_calls()))?
         .into();
     let r0 = gui.translatable_args(&mut env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
-    set_static(&mut env, "r0", comp_sig, &r0)?;
+    HudOverlayFields::set_r0(&mut env, &r0)?;
 
-    let row_specs: [(&str, &str, i64); 4] = [
-        ("r1", "crema.hud.row.noise", stats::noise_calls()),
-        ("r2", "crema.hud.row.lighting", stats::lighting_calls()),
-        ("r3", "crema.hud.row.compression", stats::compression_calls()),
-        ("r4", "crema.hud.row.meshing", stats::meshing_calls()),
-    ];
-    for (field, key, count) in row_specs {
+    fn fmt_row<'a>(
+        env: &mut JNIEnv<'a>,
+        gui: &GuiMapping,
+        key: &str,
+        count: i64,
+    ) -> Result<JObject<'a>, NativeError> {
         let val: JObject<'_> = env.new_string(stats::format_compact(count))?.into();
-        let line = gui.translatable_args(&mut env, key, &[&val])?;
-        set_static(&mut env, field, comp_sig, &line)?;
+        gui.translatable_args(env, key, &[&val])
     }
+    let r1 = fmt_row(&mut env, gui, "crema.hud.row.noise", stats::noise_calls())?;
+    HudOverlayFields::set_r1(&mut env, &r1)?;
+    let r2 = fmt_row(&mut env, gui, "crema.hud.row.lighting", stats::lighting_calls())?;
+    HudOverlayFields::set_r2(&mut env, &r2)?;
+    let r3 = fmt_row(&mut env, gui, "crema.hud.row.compression", stats::compression_calls())?;
+    HudOverlayFields::set_r3(&mut env, &r3)?;
+    let r4 = fmt_row(&mut env, gui, "crema.hud.row.meshing", stats::meshing_calls())?;
+    HudOverlayFields::set_r4(&mut env, &r4)?;
 
     // Publish `font` last so `CremaHudOverlay` never sees null lines when `font != null`.
-    set_static(&mut env, "font", "Lnet/minecraft/client/gui/Font;", &font)?;
+    HudOverlayFields::set_font(&mut env, &font)?;
     Ok(())
 }
 
