@@ -22,7 +22,6 @@ pub struct CremaConfig {
     pub compression_enabled: bool,
     pub bitstorage_enabled: bool,
     pub meshing_enabled: bool,
-    pub redstone_enabled: bool,
     pub dynamic_mixin_enabled: bool,
     pub hud_overlay_enabled: bool,
     pub worker_threads: i32,
@@ -37,7 +36,6 @@ pub enum CremaModule {
     Compression,
     BitStorage,
     Meshing,
-    Redstone,
     DynamicMixin,
     HudOverlay,
 }
@@ -54,7 +52,6 @@ impl CremaModule {
             Self::Compression => CremaConfig::compression_enabled(),
             Self::BitStorage => CremaConfig::bitstorage_enabled(),
             Self::Meshing => CremaConfig::meshing_enabled(),
-            Self::Redstone => CremaConfig::redstone_enabled(),
             Self::DynamicMixin => CremaConfig::dynamic_mixin_enabled(),
             Self::HudOverlay => CremaConfig::hud_overlay_enabled(),
         }
@@ -68,7 +65,6 @@ impl CremaModule {
             "compression" => Some(Self::Compression),
             "bitstorage" => Some(Self::BitStorage),
             "meshing" => Some(Self::Meshing),
-            "redstone" => Some(Self::Redstone),
             "dynamic_mixin" | "mixin" => Some(Self::DynamicMixin),
             "hud_overlay" | "overlay" | "hud" => Some(Self::HudOverlay),
             _ => None,
@@ -86,7 +82,6 @@ collision_enabled = true
 compression_enabled = true
 bitstorage_enabled = true
 meshing_enabled = true
-redstone_enabled = true
 dynamic_mixin_enabled = true
 hud_overlay_enabled = false
 
@@ -113,7 +108,6 @@ pub fn apply_defaults() {
     CremaConfig::set_compression_enabled(true);
     CremaConfig::set_bitstorage_enabled(true);
     CremaConfig::set_meshing_enabled(true);
-    CremaConfig::set_redstone_enabled(true);
     CremaConfig::set_dynamic_mixin_enabled(true);
     CremaConfig::set_hud_overlay_enabled(false);
     CremaConfig::set_worker_threads(0);
@@ -190,11 +184,6 @@ fn parse_and_apply(contents: &str) {
                     CremaConfig::set_meshing_enabled(b);
                 }
             }
-            "redstone_enabled" => {
-                if let Some(b) = parse_bool(val) {
-                    CremaConfig::set_redstone_enabled(b);
-                }
-            }
             "dynamic_mixin_enabled" => {
                 if let Some(b) = parse_bool(val) {
                     CremaConfig::set_dynamic_mixin_enabled(b);
@@ -235,7 +224,6 @@ collision_enabled = {}\n\
 compression_enabled = {}\n\
 bitstorage_enabled = {}\n\
 meshing_enabled = {}\n\
-redstone_enabled = {}\n\
 dynamic_mixin_enabled = {}\n\
 hud_overlay_enabled = {}\n\n\
 # 0 = automatic (use all logical CPU cores for Rayon thread pool)\n\
@@ -247,7 +235,6 @@ worker_threads = {}\n",
         CremaConfig::compression_enabled(),
         CremaConfig::bitstorage_enabled(),
         CremaConfig::meshing_enabled(),
-        CremaConfig::redstone_enabled(),
         CremaConfig::dynamic_mixin_enabled(),
         CremaConfig::hud_overlay_enabled(),
         CremaConfig::worker_threads(),
@@ -306,7 +293,6 @@ pub fn get_module_enabled(module_name: String) -> bool {
             Some(CremaModule::Compression) => CremaConfig::compression_enabled(),
             Some(CremaModule::BitStorage) => CremaConfig::bitstorage_enabled(),
             Some(CremaModule::Meshing) => CremaConfig::meshing_enabled(),
-            Some(CremaModule::Redstone) => CremaConfig::redstone_enabled(),
             Some(CremaModule::DynamicMixin) => CremaConfig::dynamic_mixin_enabled(),
             Some(CremaModule::HudOverlay) => CremaConfig::hud_overlay_enabled(),
             None => false,
@@ -330,7 +316,6 @@ pub fn set_module_enabled(module_name: String, enabled: bool) -> bool {
                 CremaModule::Compression => CremaConfig::set_compression_enabled(enabled),
                 CremaModule::BitStorage => CremaConfig::set_bitstorage_enabled(enabled),
                 CremaModule::Meshing => CremaConfig::set_meshing_enabled(enabled),
-                CremaModule::Redstone => CremaConfig::set_redstone_enabled(enabled),
                 CremaModule::DynamicMixin => CremaConfig::set_dynamic_mixin_enabled(enabled),
                 CremaModule::HudOverlay => CremaConfig::set_hud_overlay_enabled(enabled),
             }

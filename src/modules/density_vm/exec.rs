@@ -9,6 +9,7 @@ use crate::modules::noise::{
     trilinear_interpolate_volume_f32,
 };
 
+use super::interval::analyze_dag_intervals;
 use super::ir::{BinaryOp, CompiledDag, DagOp, UnaryOp};
 
 
@@ -165,10 +166,21 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
         return;
     }
 
-    // 1. Pre-evaluate any `Interpolated` or `Slice` sub-DAGs into compact buffers.
+    // 0. Conservative Interval Arithmetic pruning: constant-collapse in O(1) and
+    //    prune mathematically dead `RangeChoice` / `SingleThreshold` / `IntervalSelect` subtrees.
+    let plan = analyze_dag_intervals(dag, grid);
+    if let Some(c) = plan.const_root {
+        dst[..total].fill(c);
+        return;
+    }
+
+    // 1. Pre-evaluate live `Interpolated` or `Slice` sub-DAGs into compact buffers.
     let num_insts = dag.insts.len();
     let mut precomputed: Vec<Option<Vec<f32>>> = vec![None; num_insts];
     for (idx, inst) in dag.insts.iter().enumerate() {
+        if !plan.live[idx] {
+            continue;
+        }
         match &inst.op {
             DagOp::Interpolated {
                 sub_dag,
@@ -282,6 +294,9 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                 }
 
                 for (r, inst) in dag.insts.iter().enumerate() {
+                    if !plan.live[r] {
+                        continue;
+                    }
                     if inst.y_invariant {
                         let val = match &inst.op {
                             DagOp::Const(c) => *c,

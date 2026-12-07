@@ -455,7 +455,7 @@ pub fn count_bit_storage_histogram(words: &[u64], bits: u32, count: usize, hist:
 ///
 /// Eliminates `Int2IntOpenHashMap` heap allocation and 4,096 virtual
 /// `IntConsumer` calls per chunk section using a stack-allocated SWAR histogram
-/// and declarative `#[mocha_java]` cached JNI bindings.
+/// and declarative `#[mocha_bind]` cached JNI bindings.
 #[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
 pub fn count_paletted_container_object(
     ctx: &mut NativeContext,
@@ -536,7 +536,7 @@ pub fn count_paletted_container_object(
 ///
 /// Replaces vanilla's `storage.unpack(arr)` + up to 4,096 hash-palette lookups
 /// with one SWAR unpack, a deduplicated 256-entry LUT, and declarative
-/// `#[mocha_java]` cached JNI bindings.
+/// `#[mocha_bind]` cached JNI bindings.
 #[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
 pub fn reencode_paletted_contents_object(
     ctx: &mut NativeContext,

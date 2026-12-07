@@ -44,6 +44,7 @@ pub const CONFIG_UI: &str = pkg!("config/CremaConfigUi");
 pub const CONFIG_PROXY_HANDLER: &str = pkg!("config/CremaConfigProxyHandler");
 pub const CONFIG_BUTTON_HANDLER: &str = pkg!("config/CremaButtonPressHandler");
 pub const CONFIG_SCREEN_BRIDGE: &str = pkg!("config/CremaConfigScreenBridge");
+pub const CONFIG_HUD_OVERLAY: &str = pkg!("config/CremaHudOverlay");
 
 // ---------------------------------------------------------------------------
 // Loader entrypoints & version-specific Config Screen subclasses
@@ -69,7 +70,6 @@ pub const ENGINE_COMPRESSION: &str = pkg!("engine/CompressionNative");
 pub const ENGINE_DEFLATE_STREAM: &str = pkg!("engine/CremaDeflateOutputStream");
 pub const ENGINE_BITSTORAGE: &str = pkg!("engine/BitStorageNative");
 pub const ENGINE_MESHING: &str = pkg!("engine/MeshingNative");
-pub const ENGINE_REDSTONE: &str = pkg!("engine/RedstoneNative");
 pub const ENGINE_PATHFINDER: &str = pkg!("engine/PathfinderNative");
 
 // ---------------------------------------------------------------------------
@@ -90,7 +90,6 @@ pub const MIXIN_MOJMAP121_HUD_OVERLAY: &str = pkg!("mixin/mojmap121/HudOverlayMi
 
 pub const MIXIN_MC26_BITSTORAGE: &str = pkg!("mixin/mc26/BitStorageMixin");
 pub const MIXIN_MC26_PALETTED_COUNT: &str = pkg!("mixin/mc26/PalettedContainerCountMixin");
-pub const MIXIN_MC26_PALETTED_REENCODE: &str = pkg!("mixin/mc26/PalettedReencodeMixin");
 pub const MIXIN_MC26_HEIGHTMAP_PRIME: &str = pkg!("mixin/mc26/HeightmapPrimeMixin");
 pub const MIXIN_MC26_COMPRESSION: &str = pkg!("mixin/mc26/CompressionMixin");
 pub const MIXIN_MC26_REGION_DECOMPRESS: &str = pkg!("mixin/mc26/RegionDecompressMixin");
@@ -98,18 +97,13 @@ pub const MIXIN_MC26_REGION_COMPRESS: &str = pkg!("mixin/mc26/RegionCompressMixi
 pub const MIXIN_MC26_DENSITY_BUFFER: &str = pkg!("mixin/mc26/DensityBufferMixin");
 pub const MIXIN_MC26_NOISE: &str = pkg!("mixin/mc26/NoiseMixin");
 pub const MIXIN_MC26_DENSITY_DAG: &str = pkg!("mixin/mc26/DensityDagMixin");
-pub const MIXIN_MC26_CHUNK_DO_FILL: &str = pkg!("mixin/mc26/ChunkDoFillMixin");
 pub const MIXIN_MC26_NOISE_STACK: &str = pkg!("mixin/mc26/NoiseStackMixin");
 pub const MIXIN_MC26_SMEARED_NOISE: &str = pkg!("mixin/mc26/SmearedPerlinNoiseMixin");
 pub const MIXIN_MC26_INTERPOLATED_SAMPLER: &str = pkg!("mixin/mc26/InterpolatedSamplerMixin");
 pub const MIXIN_MC26_LIGHT_SCAN: &str = pkg!("mixin/mc26/LightSourceScanMixin");
 pub const MIXIN_MC26_SKY_LIGHT_SOURCES: &str = pkg!("mixin/mc26/SkyLightSourcesMixin");
 pub const MIXIN_MC26_BLOCK_LIGHT_PROPAGATE: &str = pkg!("mixin/mc26/BlockLightPropagateMixin");
-pub const MIXIN_MC26_REDSTONE_WIRE: &str = pkg!("mixin/mc26/RedstoneWireMixin");
 pub const MIXIN_MC26_ENTITY_COLLISION: &str = pkg!("mixin/mc26/EntitySectionCollisionMixin");
 pub const MIXIN_MC26_VIS_GRAPH: &str = pkg!("mixin/mc26/VisGraphMixin");
 pub const MIXIN_MC26_SECTION_COMPILER: &str = pkg!("mixin/mc26/SectionCompilerMixin");
-pub const MIXIN_MC26_BUFFER_BUILDER: &str = pkg!("mixin/mc26/BufferBuilderMixin");
-pub const MIXIN_MC26_POSE: &str = pkg!("mixin/mc26/PoseMixin");
-pub const MIXIN_MC26_MODEL_PART: &str = pkg!("mixin/mc26/ModelPartCompileMixin");
 pub const MIXIN_MC26_HUD_OVERLAY: &str = pkg!("mixin/mc26/HudOverlayMixin");

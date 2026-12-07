@@ -15,7 +15,6 @@
     "mojmap121.HudOverlayMixin",
     "mc26.BitStorageMixin",
     "mc26.PalettedContainerCountMixin",
-    "mc26.PalettedReencodeMixin",
     "mc26.HeightmapPrimeMixin",
     "mc26.CompressionMixin",
     "mc26.RegionDecompressMixin",
@@ -29,12 +28,9 @@
     "mc26.LightSourceScanMixin",
     "mc26.SkyLightSourcesMixin",
     "mc26.BlockLightPropagateMixin",
-    "mc26.RedstoneWireMixin",
+    "mc26.EntitySectionCollisionMixin",
     "mc26.VisGraphMixin",
     "mc26.SectionCompilerMixin",
-    "mc26.BufferBuilderMixin",
-    "mc26.PoseMixin",
-    "mc26.ModelPartCompileMixin",
     "mc26.HudOverlayMixin"
   ],
   "injectors": {

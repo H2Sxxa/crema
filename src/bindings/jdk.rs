@@ -57,6 +57,9 @@ pub trait JavaCollection {
 pub trait JavaSystem {
     #[rename("identityHashCode")]
     fn identity_hash_code(obj: Object) -> i32;
+
+    #[rename("currentTimeMillis")]
+    fn current_time_millis() -> i64;
 }
 
 #[mocha_bind("java/util/BitSet")]

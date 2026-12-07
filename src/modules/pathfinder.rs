@@ -290,3 +290,146 @@ pub fn astar_grid_3d_raw(
     stats::record_collision();
     len as i32
 }
+
+// ---------------------------------------------------------------------------
+// Shared 3D Flow Field Pathfinding (O(1) per-mob lookup for dense hordes)
+// ---------------------------------------------------------------------------
+
+/// Multi-source 3D Dijkstra flow-field solver over a flat `(y * sz + z) * sx + x` grid.
+///
+/// Writes the optimal next-step direction for every reachable cell into `out_dir`:
+/// - `0 = +X`, `1 = -X`, `2 = +Z`, `3 = -Z`, `4 = +Y`, `5 = -Y`
+/// - `-1 = goal cell or unreachable`
+///
+/// Once computed for a shared target (e.g., player or village bell), any number of mobs
+/// can navigate in `O(1)` per tick instead of running `M` redundant 3D A* searches.
+/// Returns the number of reachable cells populated.
+#[derive(Copy, Clone)]
+struct FlowNode {
+    f: f32,
+    idx: u32,
+}
+
+impl PartialEq for FlowNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.f.to_bits() == other.f.to_bits() && self.idx == other.idx
+    }
+}
+impl Eq for FlowNode {}
+impl PartialOrd for FlowNode {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for FlowNode {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.f.total_cmp(&self.f)
+    }
+}
+
+pub fn compute_flow_field_3d(
+    costs: &[f32],
+    grid: AstarGrid,
+    goals: &[i32],
+    max_dist: f32,
+    out_dir: &mut [i8],
+) -> usize {
+    let total = grid.sx * grid.sy * grid.sz;
+    if total == 0 || costs.len() < total || out_dir.len() < total || goals.is_empty() {
+        return 0;
+    }
+
+    out_dir[..total].fill(-1);
+
+    let mut dist = vec![f32::INFINITY; total];
+    let mut heap: std::collections::BinaryHeap<FlowNode> =
+        std::collections::BinaryHeap::with_capacity(total.min(4096));
+
+    for &g in goals {
+        let gi = g as usize;
+        if g >= 0 && gi < total && costs[gi].is_finite() && costs[gi] > 0.0 {
+            dist[gi] = 0.0;
+            heap.push(FlowNode { f: 0.0, idx: gi as u32 });
+        }
+    }
+
+    let stride_z = grid.sx;
+    let stride_y = grid.sx * grid.sz;
+    let mut reached = 0usize;
+
+    while let Some(FlowNode { f: d, idx }) = heap.pop() {
+        let u = idx as usize;
+        if d > dist[u] || d > max_dist {
+            continue;
+        }
+        reached += 1;
+
+        let x = u % grid.sx;
+        let rem = u / grid.sx;
+        let z = rem % grid.sz;
+        let y = rem / grid.sz;
+
+        // Neighbor offsets paired with the reverse direction a mob at `n` takes to step into `u`.
+        let neighbors: [(bool, usize, i8); 6] = [
+            (x + 1 < grid.sx, u.wrapping_add(1), 1),        // n is +X from u -> mob steps -X (1)
+            (x > 0, u.wrapping_sub(1), 0),                  // n is -X from u -> mob steps +X (0)
+            (z + 1 < grid.sz, u.wrapping_add(stride_z), 3), // n is +Z from u -> mob steps -Z (3)
+            (z > 0, u.wrapping_sub(stride_z), 2),           // n is -Z from u -> mob steps +Z (2)
+            (y + 1 < grid.sy, u.wrapping_add(stride_y), 5), // n is +Y from u -> mob steps -Y (5)
+            (y > 0, u.wrapping_sub(stride_y), 4),           // n is -Y from u -> mob steps +Y (4)
+        ];
+
+        for (valid, n, dir_to_u) in neighbors {
+            if !valid {
+                continue;
+            }
+            let c = costs[n];
+            if !c.is_finite() || c <= 0.0 {
+                continue;
+            }
+            let nd = d + c;
+            if nd < dist[n] && nd <= max_dist {
+                dist[n] = nd;
+                out_dir[n] = dir_to_u;
+                heap.push(FlowNode {
+                    f: nd,
+                    idx: n as u32,
+                });
+            }
+        }
+    }
+
+    reached
+}
+
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) shared 3D flow-field solver.
+///
+/// Returns the number of reachable cells written to `out_dir`, or `-1` if disabled/invalid.
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = crate::package::ENGINE_PATHFINDER)]
+pub fn compute_flow_field_3d_raw(
+    costs: &[f32],
+    sx: i32,
+    sy: i32,
+    sz: i32,
+    goals: &[i32],
+    max_dist: f32,
+    out_dir: &mut [i8],
+) -> i32 {
+    if !CremaModule::Collision.is_enabled() || sx <= 0 || sy <= 0 || sz <= 0 || max_dist <= 0.0 {
+        return -1;
+    }
+    let reached = compute_flow_field_3d(
+        costs,
+        AstarGrid {
+            sx: sx as usize,
+            sy: sy as usize,
+            sz: sz as usize,
+        },
+        goals,
+        max_dist,
+        out_dir,
+    );
+    stats::record_collision();
+    reached as i32
+}

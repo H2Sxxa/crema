@@ -19,42 +19,16 @@ use crate::modules::bitstorage::unpack_bit_storage;
 use crate::stats;
 
 thread_local! {
-    static SEC_BFS_QUEUE: RefCell<Vec<u16>> = RefCell::new(Vec::with_capacity(4096));
     static SEC_OPACITY: RefCell<[u8; 4096]> = const { RefCell::new([1u8; 4096]) };
     static SEC_EMISSION: RefCell<[u8; 4096]> = const { RefCell::new([0u8; 4096]) };
     static SEC_UNPACK: RefCell<Vec<i32>> = RefCell::new(Vec::with_capacity(4096));
     static SEC_BOUNDARY: RefCell<Vec<(u16, u8)>> = RefCell::new(Vec::with_capacity(512));
 }
 
-#[inline(always)]
-fn get_nibble(data: &[i8], idx: usize) -> u8 {
-    let b = data[idx >> 1] as u8;
-    if (idx & 1) == 0 { b & 0x0F } else { b >> 4 }
-}
-
-#[inline(always)]
-fn set_nibble(data: &mut [i8], idx: usize, val: u8) {
-    let slot = &mut data[idx >> 1];
-    let b = *slot as u8;
-    let updated = if (idx & 1) == 0 {
-        (b & 0xF0) | (val & 0x0F)
-    } else {
-        (b & 0x0F) | ((val & 0x0F) << 4)
-    };
-    *slot = updated as i8;
-}
-
-#[inline(always)]
-fn is_section_boundary(idx: usize) -> bool {
-    let x = idx & 15;
-    let z = (idx >> 4) & 15;
-    let y = (idx >> 8) & 15;
-    x == 0 || x == 15 || z == 0 || z == 15 || y == 0 || y == 15
-}
-
-/// Pure-Rust 3D BFS over a single 16×16×16 Minecraft `DataLayer` (`data.len() == 2048`).
+/// Branchless AVX2 Gauss-Seidel SIMD relaxation over a single 16×16×16 Minecraft `DataLayer`
+/// (`data.len() == 2048`).
 ///
-/// - `opacity`: 4096 bytes, each `1..=15` (`max(1, blockState.getLightBlock())`).
+/// - `opacity`: 4096 bytes, each `1..=15` (`max(1, blockState.getLightDampening())`).
 /// - `emission`: 4096 bytes, each `0..=15` (`blockState.getLightEmission()`).
 /// - `data`: 2048 packed nibbles (YZX layout `(y << 8) | (z << 4) | x`), updated in place.
 /// - `boundary_out`: receives `(idx, final_level)` for every boundary voxel whose light
@@ -67,95 +41,7 @@ pub fn propagate_section_nibble_bfs(
     data: &mut [i8],
     boundary_out: &mut Vec<(u16, u8)>,
 ) -> usize {
-    if data.len() < 2048 {
-        return 0;
-    }
-    boundary_out.clear();
-
-    SEC_BFS_QUEUE.with(|q_cell| {
-        let mut queue = q_cell.borrow_mut();
-        queue.clear();
-
-        // Track which boundary voxels actually improved so we only spill dirty borders.
-        let mut boundary_dirty = [false; 4096];
-        let mut updates = 0usize;
-
-        for (idx, &em) in emission.iter().enumerate() {
-            if em > 0 && em > get_nibble(data, idx) {
-                set_nibble(data, idx, em);
-                updates += 1;
-                if em > 1 {
-                    queue.push(idx as u16);
-                    if is_section_boundary(idx) {
-                        boundary_dirty[idx] = true;
-                    }
-                }
-            }
-        }
-
-        let mut head = 0usize;
-        while head < queue.len() {
-            let idx = queue[head] as usize;
-            head += 1;
-
-            let lvl = get_nibble(data, idx);
-            if lvl <= 1 {
-                continue;
-            }
-
-            let x = idx & 15;
-            let z = (idx >> 4) & 15;
-            let y = (idx >> 8) & 15;
-
-            let mut try_neighbor = |nidx: usize| {
-                let atten = opacity[nidx];
-                if lvl <= atten {
-                    return;
-                }
-                let next_lvl = lvl - atten;
-                if next_lvl > get_nibble(data, nidx) {
-                    set_nibble(data, nidx, next_lvl);
-                    updates += 1;
-                    if next_lvl > 1 {
-                        queue.push(nidx as u16);
-                        if is_section_boundary(nidx) {
-                            boundary_dirty[nidx] = true;
-                        }
-                    }
-                }
-            };
-
-            if x > 0 {
-                try_neighbor(idx - 1);
-            }
-            if x < 15 {
-                try_neighbor(idx + 1);
-            }
-            if z > 0 {
-                try_neighbor(idx - 16);
-            }
-            if z < 15 {
-                try_neighbor(idx + 16);
-            }
-            if y > 0 {
-                try_neighbor(idx - 256);
-            }
-            if y < 15 {
-                try_neighbor(idx + 256);
-            }
-        }
-
-        for (idx, &dirty) in boundary_dirty.iter().enumerate() {
-            if dirty {
-                let lvl = get_nibble(data, idx);
-                if lvl > 1 {
-                    boundary_out.push((idx as u16, lvl));
-                }
-            }
-        }
-
-        updates
-    })
+    super::simd_light::propagate_section_simd_relax(opacity, emission, data, boundary_out)
 }
 
 /// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) 16×16×16 `DataLayer` nibble BFS.

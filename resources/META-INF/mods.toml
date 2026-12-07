@@ -6,6 +6,8 @@ license="MIT"
 modId="crema"
 version="0.1.0"
 displayName="Crema"
+logoFile="assets/crema/icon.png"
+logoBlur=false
 description='''
 Universal cross-loader, cross-version Minecraft mod built in Rust with Mocha.
 '''

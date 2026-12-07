@@ -3,30 +3,32 @@
 use mocha_jvm::mocha_class;
 
 #[mocha_class(crate::package::MIXIN_MOJMAP121_BITSTORAGE)]
-#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
+#[annotate(Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
 pub mod mojmap121_bitstorage_mixin {
+    use mocha_jvm::Array;
+    use crate::bindings::mc::McSimpleBitStorage;
+    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
+    use crate::config::CremaConfig;
+    use crate::modules::bitstorage;
+
     pub fn new() {}
 
-    #[annotate(crate::bindings::mixin::Inject {
+    #[annotate(Inject {
         method: &["unpack([I)V"],
-        at: vec![crate::bindings::mixin::At("HEAD")],
+        at: vec![At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    pub fn crema_unpack_bit_storage(
-        &self,
-        out: mocha_jvm::Array<i32>,
-        ci: crate::bindings::mixin::CallbackInfo,
-    ) {
-        if crate::config::CremaConfig::master_enabled() {
-            if crate::config::CremaConfig::bitstorage_enabled() {
-                if crate::modules::bitstorage::unpack_bit_storage_raw(
-                    crate::bindings::mc::McSimpleBitStorage::get_raw(self),
-                    crate::bindings::mc::McSimpleBitStorage::get_bits(self),
-                    crate::bindings::mc::McSimpleBitStorage::get_size(self),
+    pub fn crema_unpack_bit_storage(&self, out: Array<i32>, ci: CallbackInfo) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::bitstorage_enabled() {
+                if bitstorage::unpack_bit_storage_raw(
+                    McSimpleBitStorage::get_raw(self),
+                    McSimpleBitStorage::get_bits(self),
+                    McSimpleBitStorage::get_size(self),
                     out,
                 ) {
-                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+                    CallbackInfo::cancel(ci);
                 }
             }
         }
@@ -34,25 +36,25 @@ pub mod mojmap121_bitstorage_mixin {
 }
 
 #[mocha_class(crate::package::MIXIN_MOJMAP121_PALETTED_COUNT)]
-#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mojmap121_paletted_count_mixin {
+    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin, MojmapCountConsumer};
+    use crate::config::CremaConfig;
+    use crate::modules::bitstorage;
+
     pub fn new() {}
 
-    #[annotate(crate::bindings::mixin::Inject {
+    #[annotate(Inject {
         method: &["count(Lnet/minecraft/world/level/chunk/PalettedContainer$CountConsumer;)V"],
-        at: vec![crate::bindings::mixin::At("HEAD")],
+        at: vec![At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    pub fn crema_count_paletted(
-        &self,
-        consumer: crate::bindings::mixin::MojmapCountConsumer,
-        ci: crate::bindings::mixin::CallbackInfo,
-    ) {
-        if crate::config::CremaConfig::master_enabled() {
-            if crate::config::CremaConfig::bitstorage_enabled() {
-                if crate::modules::bitstorage::count_paletted_container_object(self, consumer) {
-                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+    pub fn crema_count_paletted(&self, consumer: MojmapCountConsumer, ci: CallbackInfo) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::bitstorage_enabled() {
+                if bitstorage::count_paletted_container_object(self, consumer) {
+                    CallbackInfo::cancel(ci);
                 }
             }
         }
@@ -60,35 +62,35 @@ pub mod mojmap121_paletted_count_mixin {
 }
 
 #[mocha_class(crate::package::MIXIN_MOJMAP121_PALETTED_REENCODE)]
-#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mojmap121_paletted_reencode_mixin {
+    use mocha_jvm::Object;
+    use crate::bindings::mixin::{
+        At, CallbackInfoReturnable, Inject, Mixin, MojmapBitStorage, MojmapPalette,
+    };
+    use crate::config::CremaConfig;
+    use crate::modules::bitstorage;
+
     pub fn new() {}
 
-    #[annotate(crate::bindings::mixin::Inject {
+    #[annotate(Inject {
         method: &["reencodeContents(Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;Lnet/minecraft/world/level/chunk/Palette;)[I"],
-        at: vec![crate::bindings::mixin::At("HEAD")],
+        at: vec![At("HEAD")],
         cancellable: true,
         require: 0,
     })]
     fn crema_reencode_contents(
-        storage: crate::bindings::mixin::MojmapBitStorage,
-        old_palette: crate::bindings::mixin::MojmapPalette,
-        new_palette: crate::bindings::mixin::MojmapPalette,
-        cir: crate::bindings::mixin::CallbackInfoReturnable,
+        storage: MojmapBitStorage,
+        old_palette: MojmapPalette,
+        new_palette: MojmapPalette,
+        cir: CallbackInfoReturnable,
     ) {
-        if crate::config::CremaConfig::master_enabled() {
-            if crate::config::CremaConfig::bitstorage_enabled() {
-                let remapped: mocha_jvm::Object =
-                    crate::modules::bitstorage::reencode_paletted_contents_object(
-                        storage,
-                        old_palette,
-                        new_palette,
-                    );
+        if CremaConfig::master_enabled() {
+            if CremaConfig::bitstorage_enabled() {
+                let remapped: Object =
+                    bitstorage::reencode_paletted_contents_object(storage, old_palette, new_palette);
                 if remapped != null {
-                    crate::bindings::mixin::CallbackInfoReturnable::set_return_value(
-                        cir,
-                        remapped,
-                    );
+                    CallbackInfoReturnable::set_return_value(cir, remapped);
                 }
             }
         }
@@ -96,27 +98,33 @@ pub mod mojmap121_paletted_reencode_mixin {
 }
 
 #[mocha_class(crate::package::MIXIN_MOJMAP121_COMPRESSION)]
-#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
+#[annotate(Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
 pub mod mojmap121_compression_mixin {
+    use crate::bindings::mixin::{
+        At, CallbackInfo, Inject, Mixin, NettyByteBuf, NettyChannelHandlerContext,
+    };
+    use crate::config::CremaConfig;
+    use crate::modules::compression;
+
     pub fn new() {}
 
-    #[annotate(crate::bindings::mixin::Inject {
+    #[annotate(Inject {
         method: &["encode(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Lio/netty/buffer/ByteBuf;)V"],
-        at: vec![crate::bindings::mixin::At("HEAD")],
+        at: vec![At("HEAD")],
         cancellable: true,
         require: 0,
     })]
     pub fn crema_encode_packet(
         &self,
-        _ctx: crate::bindings::mixin::NettyChannelHandlerContext,
-        msg: crate::bindings::mixin::NettyByteBuf,
-        out: crate::bindings::mixin::NettyByteBuf,
-        ci: crate::bindings::mixin::CallbackInfo,
+        _ctx: NettyChannelHandlerContext,
+        msg: NettyByteBuf,
+        out: NettyByteBuf,
+        ci: CallbackInfo,
     ) {
-        if crate::config::CremaConfig::master_enabled() {
-            if crate::config::CremaConfig::compression_enabled() {
-                if crate::modules::compression::encode_netty_packet(self, msg, out) {
-                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+        if CremaConfig::master_enabled() {
+            if CremaConfig::compression_enabled() {
+                if compression::encode_netty_packet(self, msg, out) {
+                    CallbackInfo::cancel(ci);
                 }
             }
         }
@@ -124,30 +132,27 @@ pub mod mojmap121_compression_mixin {
 }
 
 #[mocha_class(crate::package::MIXIN_MOJMAP121_REGION_DECOMPRESS)]
-#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
+#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mojmap121_region_decompress_mixin {
+    use mocha_jvm::Object;
+    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, JavaInputStream, Mixin};
+    use crate::config::CremaConfig;
+    use crate::modules::compression;
+
     pub fn new() {}
 
-    #[annotate(crate::bindings::mixin::Inject {
+    #[annotate(Inject {
         method: &["wrap(Ljava/io/InputStream;)Ljava/io/InputStream;"],
-        at: vec![crate::bindings::mixin::At("HEAD")],
+        at: vec![At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    pub fn crema_wrap_input(
-        &self,
-        raw_in: crate::bindings::mixin::JavaInputStream,
-        cir: crate::bindings::mixin::CallbackInfoReturnable,
-    ) {
-        if crate::config::CremaConfig::master_enabled() {
-            if crate::config::CremaConfig::compression_enabled() {
-                let fast_stream: mocha_jvm::Object =
-                    crate::modules::compression::decompress_region_input_stream(self, raw_in);
+    pub fn crema_wrap_input(&self, raw_in: JavaInputStream, cir: CallbackInfoReturnable) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::compression_enabled() {
+                let fast_stream: Object = compression::decompress_region_input_stream(self, raw_in);
                 if fast_stream != null {
-                    crate::bindings::mixin::CallbackInfoReturnable::set_return_value(
-                        cir,
-                        fast_stream,
-                    );
+                    CallbackInfoReturnable::set_return_value(cir, fast_stream);
                 }
             }
         }
@@ -155,25 +160,25 @@ pub mod mojmap121_region_decompress_mixin {
 }
 
 #[mocha_class(crate::package::MIXIN_MOJMAP121_LIGHT_SCAN)]
-#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
+#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
 pub mod mojmap121_light_scan_mixin {
+    use crate::bindings::mixin::{At, CallbackInfo, Inject, JavaBiConsumer, Mixin};
+    use crate::config::CremaConfig;
+    use crate::modules::lighting;
+
     pub fn new() {}
 
-    #[annotate(crate::bindings::mixin::Inject {
+    #[annotate(Inject {
         method: &["findBlockLightSources(Ljava/util/function/BiConsumer;)V"],
-        at: vec![crate::bindings::mixin::At("HEAD")],
+        at: vec![At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    pub fn crema_find_light_sources(
-        &self,
-        consumer: crate::bindings::mixin::JavaBiConsumer,
-        ci: crate::bindings::mixin::CallbackInfo,
-    ) {
-        if crate::config::CremaConfig::master_enabled() {
-            if crate::config::CremaConfig::lighting_enabled() {
-                if crate::modules::lighting::find_chunk_block_light_sources_object(self, consumer) {
-                    crate::bindings::mixin::CallbackInfo::cancel(ci);
+    pub fn crema_find_light_sources(&self, consumer: JavaBiConsumer, ci: CallbackInfo) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::lighting_enabled() {
+                if lighting::find_chunk_block_light_sources_object(self, consumer) {
+                    CallbackInfo::cancel(ci);
                 }
             }
         }
@@ -181,26 +186,27 @@ pub mod mojmap121_light_scan_mixin {
 }
 
 #[mocha_class(crate::package::MIXIN_MOJMAP121_VIS_GRAPH)]
-#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
+#[annotate(Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
 pub mod mojmap121_vis_graph_mixin {
+    use mocha_jvm::Object;
+    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, Mixin};
+    use crate::config::CremaConfig;
+    use crate::modules::meshing;
+
     pub fn new() {}
 
-    #[annotate(crate::bindings::mixin::Inject {
+    #[annotate(Inject {
         method: &["resolve()Lnet/minecraft/client/renderer/chunk/VisibilitySet;"],
-        at: vec![crate::bindings::mixin::At("HEAD")],
+        at: vec![At("HEAD")],
         cancellable: true,
         require: 0,
     })]
-    pub fn crema_resolve_vis_graph(
-        &self,
-        cir: crate::bindings::mixin::CallbackInfoReturnable,
-    ) {
-        if crate::config::CremaConfig::master_enabled() {
-            if crate::config::CremaConfig::meshing_enabled() {
-                let result: mocha_jvm::Object =
-                    crate::modules::meshing::resolve_vis_graph_object(self);
+    pub fn crema_resolve_vis_graph(&self, cir: CallbackInfoReturnable) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::meshing_enabled() {
+                let result: Object = meshing::resolve_vis_graph_object(self);
                 if result != null {
-                    crate::bindings::mixin::CallbackInfoReturnable::set_return_value(cir, result);
+                    CallbackInfoReturnable::set_return_value(cir, result);
                 }
             }
         }
@@ -208,25 +214,30 @@ pub mod mojmap121_vis_graph_mixin {
 }
 
 #[mocha_class(crate::package::MIXIN_MOJMAP121_HUD_OVERLAY)]
-#[annotate(crate::bindings::mixin::Mixin { targets: &["net.minecraft.client.gui.Gui"] })]
+#[annotate(Mixin { targets: &["net.minecraft.client.gui.Gui"] })]
 pub mod mojmap121_hud_overlay_mixin {
+    use crate::bindings::mc_gui::{MojmapDeltaTracker, MojmapGuiGraphics};
+    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
+    use crate::config::CremaConfig;
+    use crate::config_screen;
+
     pub fn new() {}
 
-    #[annotate(crate::bindings::mixin::Inject {
+    #[annotate(Inject {
         method: &["render(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V"],
-        at: vec![crate::bindings::mixin::At("TAIL")],
+        at: vec![At("TAIL")],
         cancellable: false,
         require: 0,
     })]
     pub fn crema_render_hud(
         &self,
-        graphics: crate::bindings::mc_gui::MojmapGuiGraphics,
-        _delta: crate::bindings::mc_gui::MojmapDeltaTracker,
-        _ci: crate::bindings::mixin::CallbackInfo,
+        graphics: MojmapGuiGraphics,
+        _delta: MojmapDeltaTracker,
+        _ci: CallbackInfo,
     ) {
-        if crate::config::CremaConfig::master_enabled() {
-            if crate::config::CremaConfig::hud_overlay_enabled() {
-                crate::config_screen::on_hud_render(graphics, 1);
+        if CremaConfig::master_enabled() {
+            if CremaConfig::hud_overlay_enabled() {
+                config_screen::on_hud_render(graphics, 1);
             }
         }
     }

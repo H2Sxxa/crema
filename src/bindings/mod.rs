@@ -1,6 +1,6 @@
 //! Centralized JVM, mod-loader, Mixin, and Minecraft type bindings.
 //!
-//! All external JVM class/interface declarations (`#[mocha_java]`,
+//! All external JVM class/interface declarations (`#[mocha_bind]`,
 //! `#[mocha_annotation]`) and typed JNI wrappers live here so feature modules
 //! stay focused on logic without duplicating raw JNI descriptors.
 

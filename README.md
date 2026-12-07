@@ -1,58 +1,53 @@
+<p align="center">
+  <img src="docs/crema.svg" width="128" alt="Crema" />
+</p>
+
 # Crema
 
-Universal cross-loader, cross-version modular Minecraft performance engine authored 100% declaratively in Rust with [Mocha](../mocha) (`#[mocha_class]`, `#[mocha_bind]`, `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_annotation]`).
+**Alpha / Preview** · Universal cross-loader, cross-version Minecraft performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
 
-## Modular Acceleration Subsystems
+Crema focuses on heavy numerical compute where **Rust SIMD + Java 25 Panama FFM (`critical(true)`) + native JIT** outperform HotSpot C2, complementing pure-Java rendering and logic mods such as Sodium and Lithium.
 
-Every module is independently toggleable at startup (`config/crema.toml`) or live in-game via the scrollable native Config Screen and zero-JNI off-heap `dev.crema.core.CremaConfig`:
+## Highlights
 
-| Module | Config Key | MC 26.3 Mixin / Native Bridge | Zero-JNI FFM Entrypoint | Technique |
+- **Zero-Java Toolchain**: Mixins, loader entrypoints, native Config Screens, and static-cached JVM helpers are compiled directly from Rust (`#[mocha_class]`, `#[mocha_bind]`, `#[mocha_native]`, `#[mocha_shared]`) into a single `~821 KiB` universal JAR.
+- **MC 26.3 Density Engine**: Reflective SSA compiler with 2D hoisting, conservative **Interval Arithmetic** dead-branch pruning, and a zero-dependency W^X **x86-64 AVX2+FMA JIT**.
+- **Branchless SIMD Lighting**: Queue-free AVX2/SSE2 Gauss-Seidel relaxation (`vpmaxub` / `vpsubusb`) on packed `DataLayer` nibbles.
+- **Native Bulk Kernels**: 0-JNI Panama FFM kernels for `zlib-rs` SIMD compression, SWAR bitstorage unpack, 64-bit **Binary Greedy Meshing**, spatial-hash collision, 3D A\*, and shared **3D Flow Fields**.
+- **Live Controls & Zero-JNI-Per-Frame HUD**: Off-heap shared-memory toggles (~1 ns) + pure-JVM `CremaHudOverlay` refreshed at 1 Hz (no Cloth Config / YACL).
+
+## Modules & References
+
+All Rust kernels and JVM bytecode glue are clean-room implementations. Community projects that inspired each optimization direction are credited below:
+
+| Module | Config Key | Runtime Path | Summary | Reference |
 |---|---|---|---|---|
-| **3D Terrain Noise & DensityDAG** | `noise_enabled` | `DensityDagMixin`, `NoiseStackMixin`, `SmearedPerlinNoiseMixin`, `NoiseMixin`, `InterpolatedSamplerMixin` (`NoiseNative`) | `trilinear_interpolate_raw` | Whole-DAG SSA compiler with 2D hoisting + AVX2+FMA+Rayon column VM (**33.3x** real speedup) |
-| **Chunk Lighting** | `lighting_enabled` | `LightSourceScanMixin`, `SkyLightSourcesMixin`, `BlockLightPropagateMixin` (`LightingNative`) | `scan_light_section_raw`, `propagate_section_light_raw` | Palette-first SWAR scanner, top-down sky-light heightmap fill & intra-section 4-bit nibble 3D BFS |
-| **Redstone Wire Solver** | `redstone_enabled` | `RedstoneWireMixin` (`RedstoneNative`) | `solve_redstone_graph_raw` | Alternate-Current-style 16-bucket $O(V+E)$ topological solver with minimal-diff writeback |
-| **Entity Collision & Pathfinder** | `collision_enabled` | `EntitySectionCollisionMixin` (`CollisionNative`, `PathfinderNative`) | `filter_aabb_batch_raw`, `resolve_entity_pushes_raw`, `astar_grid_3d_raw` | Zero-Iterator cached-`#[mocha_bind]` AABB filter, $O(N)$ spatial-hash push & flat generation-stamped 3D A\* |
-| **Zlib Compression** | `compression_enabled` | `RegionDecompressMixin`, `RegionCompressMixin`, `CompressionMixin` (`CompressionNative`) | `deflate_zlib_raw`, `inflate_zlib_raw` | Pure-Rust `zlib-rs` SIMD Deflate/Inflate (**18.2x** deflate) + zero-JNI `CremaDeflateOutputStream` |
-| **BitStorage & Heightmaps** | `bitstorage_enabled` | `BitStorageMixin`, `PalettedContainerCountMixin`, `PalettedReencodeMixin`, `HeightmapPrimeMixin` (`BitStorageNative`) | `unpack_bit_storage_raw` | Specialized 4/5/6/8-bit SWAR unpack (**6.8x**), LUT reencode & fused multi-heightmap priming |
-| **Chunk Meshing** | `meshing_enabled` | `VisGraphMixin`, `SectionCompilerMixin` (`MeshingNative`) | `resolve_vis_graph_raw`, `cull_section_faces_raw` | 64-bit bitwise `VisGraph#resolve()`, binary row-mask culling & O(palette) Empty/Buried `SectionCompiler` fast-path |
-| **Version Mixin Plugin** | `dynamic_mixin_enabled` | `CremaMixinPlugin` (`CremaTransformer`) | — | Classload-free `IMixinConfigPlugin` gating `intermediary.*` / `mojmap121.*` / `mc26.*` |
-| **HUD Overlay** | `hud_overlay_enabled` (default `false`) | `HudOverlayMixin` (`CremaConfigScreenBridge`) | — | Compact vertical top-left card with `K/M/B/T` live counters |
+| **Terrain Noise & DensityVM** | `noise_enabled` | 0-JNI FFM + AVX2/FMA + x64 JIT | Interval pruning, 2D-hoisted SSA VM, AVX2 Perlin & trilinear interp | [C2ME](https://github.com/RelativityMC/C2ME-fabric), `libfive` |
+| **Chunk Lighting** | `lighting_enabled` | JNI + AVX2 Gauss-Seidel | Palette-first scan, `getLightDampening` sky-light fill, queue-free SIMD relaxation | [Starlight](https://github.com/PaperMC/Starlight) |
+| **Collision & Pathfinding** | `collision_enabled` | JVM-gated (`size >= 32`) + 0-JNI FFM | Zero-overhead sparse gate, spatial-hash push, 3D A\* & shared Flow Fields | [Lithium](https://github.com/CaffeineMC/lithium) |
+| **Zlib Compression** | `compression_enabled` | `zlib-rs` SIMD + 0-JNI FFM | Native deflate/inflate for region files and network packets | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs), [Krypton](https://github.com/astei/krypton) |
+| **BitStorage & Heightmaps** | `bitstorage_enabled` | 0-JNI FFM + SWAR | Unrolled 4/5/6/8-bit unpack & fused multi-heightmap priming | [Lithium](https://github.com/CaffeineMC/lithium) |
+| **Chunk Meshing** | `meshing_enabled` | Rust 64-bit BFS + 0-JNI FFM | Bitwise `VisGraph`, empty/buried fast-path & Binary Greedy Meshing | [Sodium](https://github.com/CaffeineMC/sodium), 0fps |
+| **HUD Overlay** | `hud_overlay_enabled` | Pure JVM bytecode (1 Hz refresh) | Compact top-left live stats card (`false` by default) | Original |
 
-## Documentation
+## Universal Loader Support
 
-- [**Technical Details & Architecture**](docs/TECHNICAL_DETAILS.md) — Subsystem designs, Panama FFM + JNI fallback, declarative `#[mocha_bind]`, and reference inspirations (Starlight, Alternate Current, Lithium, Sodium, C2ME, `zlib-rs`).
-- [**Benchmarks & Performance Analysis**](docs/BENCHMARKS.md) — Real Java 25 C2 vs. Crema Rust FFM measurements, end-to-end MC 26.3 `DensityDAG` numbers, and honest micro-kernel trade-offs.
-
-## Zero-JNI Panama FFM & Declarative `#[mocha_bind]` Architecture
-
-- **Automatic Panama FFM (`Linker.Option.critical(true)`)**: All 6 native engines expose pure-slice `#[mocha_native]` entrypoints (11 FFM slots across 7 bridge classes). On **Java 22+** (including MC 26.3 / Java 25), Mocha's isolated `FfmBinder` automatically binds zero-copy `MemorySegment.ofArray` `MethodHandle`s (C2 constant-folded, **0 JNI**). On **Java 17–21** (MC 1.20 / 1.21) or restricted runtimes, the exact same JAR silently falls back to `GetPrimitiveArrayCritical` JNI with zero `NoClassDefFoundError`.
-- **Declarative Runtime Bindings**: All Minecraft and JDK object-graph interactions use `#[mocha_bind]` (`src/bindings/{mc,mc_gui,jdk,loaders,mixin}.rs`) with `OnceLock`-cached `jclass`/`jfieldID`/`jmethodID` accessors—zero manual `jmethodID` boilerplate across the entire codebase.
-
-## Package Customization
-
-All generated JVM package and class names are centralized in [`src/package.rs`](src/package.rs). Change the single `root!()` literal (e.g. `"dev/crema"` → `"dev/cream"`) and keep `resources/fabric.mod.json`, `resources/crema.mixins.json`, and `resources/crema.neoforge.mixins.json` in sync.
-
-## Universal Loader Support (Single `.jar`)
-
-All JVM bytecode is emitted as Java 8 (major 52) with loader-isolated entrypoints and split-runtime native stripping (`~598 KiB` JAR):
+Single Java 8 bytecode JAR with isolated entrypoints (tested on Windows x86_64 + NeoForge MC 26.3; Fabric / Forge / Linux / macOS / ARM64 / Dedicated Server testing welcome):
 
 | Loader | Metadata | Entrypoint |
 |---|---|---|
-| Fabric / Quilt (1.20.x–26.x) | `fabric.mod.json` | `dev.crema.fabric.CremaFabricMod` (`implements ModInitializer`) + `CremaModMenu` |
-| NeoForge (1.20.4+ / 1.21.x / 26.x) | `META-INF/neoforge.mods.toml` | `dev.crema.neoforge.CremaNeoForgeMod` (`@net.neoforged.fml.common.Mod`) |
-| Forge (1.13+ / 1.20.x / 1.21.x) | `META-INF/mods.toml` | `dev.crema.forge.CremaForgeMod` (`@net.minecraftforge.fml.common.Mod`) |
+| Fabric / Quilt (1.20.x–26.x) | `fabric.mod.json` | `dev.crema.fabric.CremaFabricMod` + `CremaModMenu` |
+| NeoForge (1.20.4+ / 1.21.x / 26.x) | `META-INF/neoforge.mods.toml` | `dev.crema.neoforge.CremaNeoForgeMod` |
+| Forge (1.13+ / 1.20.x / 1.21.x) | `META-INF/mods.toml` | `dev.crema.forge.CremaForgeMod` |
 
-## Build, Pack & Benchmark
+> Package names are centralized in [`src/package.rs`](src/package.rs) (`root!()`).
 
-```bash
-mocha pack --release
-```
-
-Output: `target/crema-universal.jar` (drop directly into `mods/`).
-
-Run the end-to-end JDK vs Rust benchmark:
+## Build & Docs
 
 ```bash
-javac -cp target/crema-universal.jar -d target/bench bench/CremaBenchmark.java
-java -cp "target/bench;target/crema-universal.jar" CremaBenchmark
+mocha pack --release               # -> target/crema-universal.jar
+cargo test --lib frontier_smoke    # native kernel verification
 ```
+
+- [Technical Details & Architecture](docs/TECHNICAL_DETAILS.md)
+- [Benchmarks & Performance](docs/BENCHMARKS.md)

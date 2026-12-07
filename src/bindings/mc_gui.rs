@@ -8,7 +8,7 @@ use mocha_jvm::{NativeError, mocha_bind};
 use super::jdk;
 
 // ---------------------------------------------------------------------------
-// Declarative Minecraft GUI class bindings (`#[mocha_java]`)
+// Declarative Minecraft GUI class bindings (`#[mocha_bind]`)
 // ---------------------------------------------------------------------------
 
 #[mocha_bind("net/minecraft/class_437")]
@@ -35,8 +35,23 @@ pub trait MojmapGuiGraphics {}
 #[mocha_bind("net/minecraft/client/DeltaTracker")]
 pub trait MojmapDeltaTracker {}
 
+#[mocha_bind("net/minecraft/client/gui/Font")]
+pub trait MojmapFont {}
+
 #[mocha_bind("net/minecraft/client/gui/GuiGraphicsExtractor")]
-pub trait Mc26GuiGraphicsExtractor {}
+pub trait Mc26GuiGraphicsExtractor {
+    fn fill(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: i32);
+
+    #[rename("text")]
+    fn draw_text(
+        &self,
+        font: MojmapFont,
+        text: MojmapComponent,
+        x: i32,
+        y: i32,
+        color: i32,
+    );
+}
 
 /// Explicit GUI mapping variant (0 = Fabric 1.21.x, 1 = Mojmap 1.21.x, 2 = MC 26.x).
 pub const GUI_FABRIC_121: i32 = 0;

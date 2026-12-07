@@ -136,11 +136,12 @@ fn namespace_for_mixin_class(mixin_class: &str) -> Option<MixinNamespace> {
 // Declarative `IMixinConfigPlugin` (`dev.crema.core.CremaMixinPlugin`)
 // ---------------------------------------------------------------------------
 
-#[mocha_class(
-    crate::package::CORE_MIXIN_PLUGIN,
-    implements = [crate::bindings::mixin::IMixinConfigPlugin]
-)]
+#[mocha_class(crate::package::CORE_MIXIN_PLUGIN, implements = [IMixinConfigPlugin])]
 pub mod crema_mixin_plugin {
+    use crate::bindings::mixin::{
+        AsmClassNode, IMixinConfigPlugin, IMixinInfo, JavaList, JavaSet,
+    };
+
     pub fn new() {}
 
     #[rename("onLoad")]
@@ -159,15 +160,10 @@ pub mod crema_mixin_plugin {
     }
 
     #[rename("acceptTargets")]
-    pub fn accept_targets(
-        &self,
-        _my_targets: crate::bindings::mixin::JavaSet,
-        _other_targets: crate::bindings::mixin::JavaSet,
-    ) {
-    }
+    pub fn accept_targets(&self, _my_targets: JavaSet, _other_targets: JavaSet) {}
 
     #[rename("getMixins")]
-    pub fn get_mixins(&self) -> crate::bindings::mixin::JavaList {
+    pub fn get_mixins(&self) -> JavaList {
         super::null_list()
     }
 
@@ -175,9 +171,9 @@ pub mod crema_mixin_plugin {
     pub fn pre_apply(
         &self,
         _target_class_name: String,
-        _target_class: crate::bindings::mixin::AsmClassNode,
+        _target_class: AsmClassNode,
         _mixin_class_name: String,
-        _mixin_info: crate::bindings::mixin::IMixinInfo,
+        _mixin_info: IMixinInfo,
     ) {
     }
 
@@ -185,9 +181,9 @@ pub mod crema_mixin_plugin {
     pub fn post_apply(
         &self,
         _target_class_name: String,
-        _target_class: crate::bindings::mixin::AsmClassNode,
+        _target_class: AsmClassNode,
         _mixin_class_name: String,
-        _mixin_info: crate::bindings::mixin::IMixinInfo,
+        _mixin_info: IMixinInfo,
     ) {
     }
 }

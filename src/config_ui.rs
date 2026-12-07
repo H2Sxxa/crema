@@ -7,10 +7,6 @@ use mocha_jvm::jni::objects::JValue;
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
 
 use crate::bindings::jdk;
-mocha_jvm::if_pack! {
-    use mocha_jvm::Object;
-    use crate::bindings::jdk::{JInvocationHandler, JMethod};
-}
 use crate::bindings::loaders::{
     FabricConfigScreenFactory, MODMENU_FACTORY_CLASS, NEOFORGE_CONFIG_FACTORY_CLASS,
 };
@@ -19,14 +15,12 @@ const PROXY_HANDLER_CLASS: &str = crate::package::CONFIG_PROXY_HANDLER;
 
 #[mocha_class(crate::package::CONFIG_PROXY_HANDLER, implements = [JInvocationHandler])]
 pub mod config_proxy_handler {
+    use mocha_jvm::{Array, Object};
+    use crate::bindings::jdk::{JInvocationHandler, JMethod};
+
     pub fn new() {}
 
-    pub fn invoke(
-        &self,
-        _proxy: super::Object,
-        method: super::JMethod,
-        args: mocha_jvm::Array<super::Object>,
-    ) -> super::Object {
+    pub fn invoke(&self, _proxy: Object, method: JMethod, args: Array<Object>) -> Object {
         super::handle_proxy_invoke(method, args)
     }
 }

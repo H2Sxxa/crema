@@ -2,7 +2,7 @@
 //! NeoForge / MC 26.x Mojmap) and compact vertical live HUD overlay.
 //!
 //! Zero hand-written `ClassBuilder` / `CodeBuilder` / `RegistryNode`: all
-//! `Screen` subclasses are authored purely with `#[mocha_jvm_class]` and
+//! `Screen` subclasses are authored purely with `#[mocha_class]` and
 //! `#[super_args(1)]`.
 
 use std::collections::HashMap;
@@ -17,14 +17,6 @@ use crate::bindings::jdk;
 use crate::bindings::mc_gui::{
     FABRIC_GUI, GUI_FABRIC_121, GUI_MC26, GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI, UiRect,
 };
-mocha_jvm::if_pack! {
-    use mocha_jvm::Object;
-    use crate::bindings::jdk::{JInvocationHandler, JMethod};
-    use crate::bindings::mc_gui::{
-        FabricDrawContext, FabricScreen, FabricText, Mc26GuiGraphicsExtractor, MojmapComponent,
-        MojmapGuiGraphics, MojmapScreen,
-    };
-}
 use crate::config::{CremaConfig, get_module_enabled, reset_config, set_module_enabled};
 use crate::{stats, versions};
 
@@ -44,13 +36,15 @@ const TOGGLE_BTN_H: i32 = 20;
 const SCROLL_STEP_PX: i32 = 20;
 
 // ---------------------------------------------------------------------------
-// Declarative `Screen` subclasses (`#[mocha_jvm_class]`)
+// Declarative `Screen` subclasses (`#[mocha_class]`)
 // ---------------------------------------------------------------------------
 
 #[mocha_class(crate::package::FABRIC_CONFIG_SCREEN, extends = FabricScreen)]
 pub mod fabric_config_screen {
+    use crate::bindings::mc_gui::{FabricDrawContext, FabricScreen, FabricText};
+
     #[super_args(1)]
-    pub fn new(_title: super::FabricText, parent: super::FabricScreen) {
+    pub fn new(_title: FabricText, parent: FabricScreen) {
         super::register_screen_parent(this, parent);
     }
 
@@ -60,13 +54,7 @@ pub mod fabric_config_screen {
     }
 
     #[rename("method_25394")]
-    pub fn render(
-        &self,
-        graphics: super::FabricDrawContext,
-        mouse_x: i32,
-        mouse_y: i32,
-        delta: f32,
-    ) {
+    pub fn render(&self, graphics: FabricDrawContext, mouse_x: i32, mouse_y: i32, delta: f32) {
         super::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 0);
     }
 
@@ -89,8 +77,10 @@ pub mod fabric_config_screen {
 
 #[mocha_class(crate::package::MOJMAP_CONFIG_SCREEN, extends = MojmapScreen)]
 pub mod mojmap_config_screen {
+    use crate::bindings::mc_gui::{MojmapComponent, MojmapGuiGraphics, MojmapScreen};
+
     #[super_args(1)]
-    pub fn new(_title: super::MojmapComponent, parent: super::MojmapScreen) {
+    pub fn new(_title: MojmapComponent, parent: MojmapScreen) {
         super::register_screen_parent(this, parent);
     }
 
@@ -98,13 +88,7 @@ pub mod mojmap_config_screen {
         super::on_screen_init(self, 1);
     }
 
-    pub fn render(
-        &self,
-        graphics: super::MojmapGuiGraphics,
-        mouse_x: i32,
-        mouse_y: i32,
-        delta: f32,
-    ) {
+    pub fn render(&self, graphics: MojmapGuiGraphics, mouse_x: i32, mouse_y: i32, delta: f32) {
         super::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 1);
     }
 
@@ -127,8 +111,10 @@ pub mod mojmap_config_screen {
 
 #[mocha_class(crate::package::MC26_CONFIG_SCREEN, extends = MojmapScreen)]
 pub mod mc26_config_screen {
+    use crate::bindings::mc_gui::{Mc26GuiGraphicsExtractor, MojmapComponent, MojmapScreen};
+
     #[super_args(1)]
-    pub fn new(_title: super::MojmapComponent, parent: super::MojmapScreen) {
+    pub fn new(_title: MojmapComponent, parent: MojmapScreen) {
         super::register_screen_parent(this, parent);
     }
 
@@ -139,7 +125,7 @@ pub mod mc26_config_screen {
     #[rename("extractRenderState")]
     pub fn extract_render_state(
         &self,
-        graphics: super::Mc26GuiGraphicsExtractor,
+        graphics: Mc26GuiGraphicsExtractor,
         mouse_x: i32,
         mouse_y: i32,
         delta: f32,
@@ -166,15 +152,69 @@ pub mod mc26_config_screen {
 
 #[mocha_class(crate::package::CONFIG_BUTTON_HANDLER, implements = [JInvocationHandler])]
 pub mod button_press_handler {
+    use mocha_jvm::{Array, Object};
+    use crate::bindings::jdk::{JInvocationHandler, JMethod};
+
     pub fn new() {}
 
-    pub fn invoke(
-        &self,
-        _proxy: super::Object,
-        method: super::JMethod,
-        args: mocha_jvm::Array<super::Object>,
-    ) -> super::Object {
+    pub fn invoke(&self, _proxy: Object, method: JMethod, args: Array<Object>) -> Object {
         super::on_button_proxy_invoke(method, args)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-JNI-per-frame JVM HUD Overlay (MC 26.x)
+// ---------------------------------------------------------------------------
+
+#[mocha_class(crate::package::CONFIG_HUD_OVERLAY)]
+pub mod hud_overlay {
+    use crate::bindings::jdk::JavaSystem;
+    use crate::bindings::mc_gui::{
+        Mc26GuiGraphicsExtractor as Gui, MojmapComponent, MojmapFont,
+    };
+
+    #[rename("nextRefreshMs")]
+    pub static mut NEXT_REFRESH_MS: i64 = 0;
+    #[rename("font")]
+    pub static mut FONT: MojmapFont = null;
+    #[rename("hdr")]
+    pub static mut HDR: MojmapComponent = null;
+    #[rename("r0")]
+    pub static mut R0: MojmapComponent = null;
+    #[rename("r1")]
+    pub static mut R1: MojmapComponent = null;
+    #[rename("r2")]
+    pub static mut R2: MojmapComponent = null;
+    #[rename("r3")]
+    pub static mut R3: MojmapComponent = null;
+    #[rename("r4")]
+    pub static mut R4: MojmapComponent = null;
+    #[rename("r5")]
+    pub static mut R5: MojmapComponent = null;
+
+    pub fn render_mc26(graphics: Gui) {
+        let now: i64 = JavaSystem::current_time_millis();
+        let font_check: MojmapFont = FONT;
+        if font_check == null {
+            super::refresh_hud_state_object(2);
+            NEXT_REFRESH_MS = now + 1000i64;
+        } else if now >= NEXT_REFRESH_MS {
+            super::refresh_hud_state_object(2);
+            NEXT_REFRESH_MS = now + 1000i64;
+        }
+        let font: MojmapFont = FONT;
+        if font == null {
+            return;
+        }
+        Gui::fill(graphics, 6, 6, 138, 88, -1005579494);
+        Gui::fill(graphics, 6, 6, 8, 88, -429290);
+        Gui::draw_text(graphics, font, HDR, 12, 10, -1);
+        Gui::draw_text(graphics, font, R0, 12, 25, -3418655);
+        Gui::draw_text(graphics, font, R1, 12, 35, -3418655);
+        Gui::draw_text(graphics, font, R2, 12, 45, -3418655);
+        Gui::draw_text(graphics, font, R3, 12, 55, -3418655);
+        Gui::draw_text(graphics, font, R4, 12, 65, -3418655);
+        Gui::draw_text(graphics, font, R5, 12, 75, -3418655);
     }
 }
 
@@ -241,7 +281,6 @@ const MODULE_BUTTONS: &[(&str, &str, &str)] = &[
     ("compression", "crema.config.module.compression", "crema.config.tooltip.compression"),
     ("bitstorage", "crema.config.module.bitstorage", "crema.config.tooltip.bitstorage"),
     ("meshing", "crema.config.module.meshing", "crema.config.tooltip.meshing"),
-    ("redstone", "crema.config.module.redstone", "crema.config.tooltip.redstone"),
 ];
 
 /// Returns `(core_hdr_y, core_start_y, mod_hdr_y, mod_start_y, total_content_height)`.
@@ -294,13 +333,10 @@ fn stats_text<'local>(
     let mesh: JObject<'_> = env
         .new_string(stats::format_compact(stats::meshing_calls()))?
         .into();
-    let red: JObject<'_> = env
-        .new_string(stats::format_compact(stats::redstone_calls()))?
-        .into();
     gui.translatable_args(
         env,
         "crema.config.stats",
-        &[&total, &noise, &light, &coll, &comp, &bits, &mesh, &red],
+        &[&total, &noise, &light, &coll, &comp, &bits, &mesh],
     )
 }
 
@@ -695,7 +731,7 @@ fn build_hud_cache(
     let hdr_local = gui.translatable_args(env, "crema.hud.title", &[&ver_obj, &total_obj])?;
     let header = env.new_global_ref(&hdr_local)?;
 
-    let mut rows = Vec::with_capacity(7);
+    let mut rows = Vec::with_capacity(6);
     let bs_ent: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
     let bs_calls: JObject<'_> = env
         .new_string(stats::format_compact(stats::bitstorage_calls()))?
@@ -703,13 +739,12 @@ fn build_hud_cache(
     let r0 = gui.translatable_args(env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
     rows.push(env.new_global_ref(&r0)?);
 
-    let row_specs: [(&str, i64); 6] = [
+    let row_specs: [(&str, i64); 5] = [
         ("crema.hud.row.noise", stats::noise_calls()),
         ("crema.hud.row.lighting", stats::lighting_calls()),
         ("crema.hud.row.collision", stats::collision_calls()),
         ("crema.hud.row.compression", stats::compression_calls()),
         ("crema.hud.row.meshing", stats::meshing_calls()),
-        ("crema.hud.row.redstone", stats::redstone_calls()),
     ];
     for (key, count) in row_specs {
         let val: JObject<'_> = env.new_string(stats::format_compact(count))?.into();
@@ -724,6 +759,73 @@ fn build_hud_cache(
         header,
         rows,
     }))
+}
+
+/// Refreshes the static fields of `dev.crema.config.CremaHudState` for the
+/// zero-JNI-per-frame JVM HUD overlay (`dev.crema.config.CremaHudOverlay`),
+/// invoked at most once per second (1 Hz).
+#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+pub fn refresh_hud_state_object(
+    ctx: &mut NativeContext,
+    gui_kind: i32,
+) -> Result<(), NativeError> {
+    let gui = GuiMapping::by_kind(gui_kind);
+    let mut env = ctx.env()?;
+
+    let font = gui.client_font(&mut env)?;
+    if font.is_null() {
+        return Ok(());
+    }
+
+    if !HUD_LOGGED.swap(true, Ordering::Relaxed) {
+        eprintln!("[crema] zero-JNI JVM HUD overlay active (gui_kind={gui_kind})");
+    }
+
+    let state_cls = env.find_class(crate::package::CONFIG_HUD_OVERLAY)?;
+    let set_static = |env: &mut JNIEnv<'_>,
+                      field: &str,
+                      sig: &str,
+                      val: &JObject<'_>|
+     -> Result<(), NativeError> {
+        let fid = env.get_static_field_id(&state_cls, field, sig)?;
+        env.set_static_field(&state_cls, fid, mocha_jvm::jni::objects::JValue::Object(val))?;
+        Ok(())
+    };
+
+    let comp_sig = "Lnet/minecraft/network/chat/Component;";
+    let ver_str = versions::active_version()
+        .map(|v| v.version.raw.as_str())
+        .unwrap_or("MC");
+    let ver_obj: JObject<'_> = env.new_string(ver_str)?.into();
+    let total_obj: JObject<'_> = env
+        .new_string(stats::format_compact(stats::total_native_calls()))?
+        .into();
+    let header = gui.translatable_args(&mut env, "crema.hud.title", &[&ver_obj, &total_obj])?;
+    set_static(&mut env, "hdr", comp_sig, &header)?;
+
+    let bs_ent: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
+    let bs_calls: JObject<'_> = env
+        .new_string(stats::format_compact(stats::bitstorage_calls()))?
+        .into();
+    let r0 = gui.translatable_args(&mut env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
+    set_static(&mut env, "r0", comp_sig, &r0)?;
+
+    let row_specs: [(&str, &str, i64); 5] = [
+        ("r1", "crema.hud.row.noise", stats::noise_calls()),
+        ("r2", "crema.hud.row.lighting", stats::lighting_calls()),
+        ("r3", "crema.hud.row.collision", stats::collision_calls()),
+        ("r4", "crema.hud.row.compression", stats::compression_calls()),
+        ("r5", "crema.hud.row.meshing", stats::meshing_calls()),
+    ];
+    for (field, key, count) in row_specs {
+        let val: JObject<'_> = env.new_string(stats::format_compact(count))?.into();
+        let line = gui.translatable_args(&mut env, key, &[&val])?;
+        set_static(&mut env, field, comp_sig, &line)?;
+    }
+
+    // Publish `font` last so `CremaHudOverlay` never sees null lines when `font != null`.
+    set_static(&mut env, "font", "Lnet/minecraft/client/gui/Font;", &font)?;
+    Ok(())
 }
 
 /// Renders the compact vertical live performance HUD card in the top-left corner.
@@ -769,7 +871,7 @@ pub fn on_hud_render(
             return Ok(());
         };
 
-        let (x1, y1, x2, y2) = (6, 6, 138, 98);
+        let (x1, y1, x2, y2) = (6, 6, 138, 88);
         gui.fill_rect(&mut env, graphics, x1, y1, x2, y2, 0xC410_131A)?;
         gui.fill_rect(&mut env, graphics, x1, y1, x1 + 2, y2, 0xFFF9_7316)?;
 

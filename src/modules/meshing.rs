@@ -344,7 +344,7 @@ pub fn resolve_vis_graph_raw(words: &[u64], empty_count: i32) -> i64 {
 ///
 /// Replaces Java's `IntArrayFIFOQueue` + `EnumSet<Direction>` + 4,096 `BitSet`
 /// calls per chunk section mesh rebuild with a stack-allocated 64-bit bitwise
-/// flood-fill BFS in native Rust (powered by declarative `#[mocha_java]` bindings).
+/// flood-fill BFS in native Rust (powered by declarative `#[mocha_bind]` bindings).
 #[mocha_native(class = crate::package::ENGINE_MESHING)]
 pub fn resolve_vis_graph_object(
     ctx: &mut NativeContext,
@@ -624,4 +624,204 @@ pub fn try_fast_compile_section_object(
             Ok(JvmObject::null())
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Binary Greedy Meshing (Bitwise Column Culling + `trailing_zeros` 2D Merge)
+// ---------------------------------------------------------------------------
+
+/// Packs a merged greedy quad into a single 64-bit word:
+/// - bits `0..4`:   `x` (0..15)
+/// - bits `4..8`:   `y` (0..15)
+/// - bits `8..12`:  `z` (0..15)
+/// - bits `12..16`: `w - 1` (width 1..16 along first tangent axis)
+/// - bits `16..20`: `h - 1` (height 1..16 along second tangent axis)
+/// - bits `20..23`: `face` (`0=+X, 1=-X, 2=+Z, 3=-Z, 4=+Y, 5=-Y`)
+/// - bits `24..56`: `state_id` (32-bit material/block-state key)
+#[inline(always)]
+fn pack_greedy_quad(x: u32, y: u32, z: u32, w: u32, h: u32, face: u32, state: i32) -> i64 {
+    let lo = (x & 15)
+        | ((y & 15) << 4)
+        | ((z & 15) << 8)
+        | (((w - 1) & 15) << 12)
+        | (((h - 1) & 15) << 16)
+        | ((face & 7) << 20);
+    ((lo as u64) | (((state as u32) as u64) << 24)) as i64
+}
+
+/// Pure-Rust Binary Greedy Mesher for a 16×16×16 voxel section (`states.len() >= 4096`).
+///
+/// Uses single-cycle bitwise column culling (`col & !(col >> 1)` / `col & !(col << 1)`)
+/// followed by `trailing_zeros()` 2D greedy rectangle merging per material key.
+/// Returns the number of merged quads written to `out_quads`.
+pub fn greedy_mesh_section(states: &[i32], out_quads: &mut [i64]) -> usize {
+    if states.len() < 4096 || out_quads.is_empty() {
+        return 0;
+    }
+
+    // Build 3 axis-aligned 16-bit occupancy columns in one sequential pass.
+    let mut occ_x = [[0u16; 16]; 16]; // [y][z] -> bit x
+    let mut occ_z = [[0u16; 16]; 16]; // [y][x] -> bit z
+    let mut occ_y = [[0u16; 16]; 16]; // [z][x] -> bit y
+
+    for y in 0..16usize {
+        let y_off = y << 8;
+        let y_bit = 1u16 << y;
+        for z in 0..16usize {
+            let row_off = y_off | (z << 4);
+            let z_bit = 1u16 << z;
+            let mut row_bits = 0u16;
+            for x in 0..16usize {
+                if states[row_off | x] > 0 {
+                    row_bits |= 1u16 << x;
+                    occ_z[y][x] |= z_bit;
+                    occ_y[z][x] |= y_bit;
+                }
+            }
+            occ_x[y][z] = row_bits;
+        }
+    }
+
+    let mut count = 0usize;
+    let max_out = out_quads.len();
+
+    // Helper: 2D greedy rectangle merge on a 16×16 slice (`rows[v]` has bit `u` set if visible).
+    let mut emit_slice = |rows: &mut [u16; 16],
+                          mat: &[[i32; 16]; 16],
+                          face: u32,
+                          to_xyz: &dyn Fn(usize, usize) -> (u32, u32, u32)| {
+        for v in 0..16usize {
+            while rows[v] != 0 {
+                let u0 = rows[v].trailing_zeros() as usize;
+                let state = mat[v][u0];
+                // Expand width `w` along `u` while bit is set and material matches.
+                let mut w = 1usize;
+                while u0 + w < 16
+                    && ((rows[v] >> (u0 + w)) & 1) != 0
+                    && mat[v][u0 + w] == state
+                {
+                    w += 1;
+                }
+                let run_mask: u16 = if w == 16 {
+                    0xFFFF
+                } else {
+                    ((1u16 << w) - 1) << u0
+                };
+                // Expand height `h` along `v` while entire horizontal run matches.
+                let mut h = 1usize;
+                'expand_h: while v + h < 16 {
+                    if (rows[v + h] & run_mask) != run_mask {
+                        break;
+                    }
+                    for du in 0..w {
+                        if mat[v + h][u0 + du] != state {
+                            break 'expand_h;
+                        }
+                    }
+                    h += 1;
+                }
+                for dv in 0..h {
+                    rows[v + dv] &= !run_mask;
+                }
+                if count < max_out {
+                    let (x, y, z) = to_xyz(u0, v);
+                    out_quads[count] =
+                        pack_greedy_quad(x, y, z, w as u32, h as u32, face, state);
+                    count += 1;
+                }
+            }
+        }
+    };
+
+    // Faces 0 (+X) and 1 (-X): slice along x, tangent (u=z, v=y).
+    for x in 0..16usize {
+        let mut pos_rows = [0u16; 16];
+        let mut neg_rows = [0u16; 16];
+        let mut mat = [[0i32; 16]; 16];
+        for y in 0..16usize {
+            let y_off = y << 8;
+            for z in 0..16usize {
+                let col = occ_x[y][z];
+                let pos = (col & !(col >> 1)) >> x;
+                let neg = (col & !(col << 1)) >> x;
+                if (pos & 1) != 0 {
+                    pos_rows[y] |= 1u16 << z;
+                    mat[y][z] = states[y_off | (z << 4) | x];
+                }
+                if (neg & 1) != 0 {
+                    neg_rows[y] |= 1u16 << z;
+                    mat[y][z] = states[y_off | (z << 4) | x];
+                }
+            }
+        }
+        emit_slice(&mut pos_rows, &mat, 0, &|u, v| (x as u32, v as u32, u as u32));
+        emit_slice(&mut neg_rows, &mat, 1, &|u, v| (x as u32, v as u32, u as u32));
+    }
+
+    // Faces 2 (+Z) and 3 (-Z): slice along z, tangent (u=x, v=y).
+    for z in 0..16usize {
+        let mut pos_rows = [0u16; 16];
+        let mut neg_rows = [0u16; 16];
+        let mut mat = [[0i32; 16]; 16];
+        for y in 0..16usize {
+            let row_off = (y << 8) | (z << 4);
+            for x in 0..16usize {
+                let col = occ_z[y][x];
+                let pos = (col & !(col >> 1)) >> z;
+                let neg = (col & !(col << 1)) >> z;
+                if (pos & 1) != 0 {
+                    pos_rows[y] |= 1u16 << x;
+                    mat[y][x] = states[row_off | x];
+                }
+                if (neg & 1) != 0 {
+                    neg_rows[y] |= 1u16 << x;
+                    mat[y][x] = states[row_off | x];
+                }
+            }
+        }
+        emit_slice(&mut pos_rows, &mat, 2, &|u, v| (u as u32, v as u32, z as u32));
+        emit_slice(&mut neg_rows, &mat, 3, &|u, v| (u as u32, v as u32, z as u32));
+    }
+
+    // Faces 4 (+Y) and 5 (-Y): slice along y, tangent (u=x, v=z).
+    for y in 0..16usize {
+        let mut pos_rows = [0u16; 16];
+        let mut neg_rows = [0u16; 16];
+        let mut mat = [[0i32; 16]; 16];
+        let y_off = y << 8;
+        for z in 0..16usize {
+            let row_off = y_off | (z << 4);
+            for x in 0..16usize {
+                let col = occ_y[z][x];
+                let pos = (col & !(col >> 1)) >> y;
+                let neg = (col & !(col << 1)) >> y;
+                if (pos & 1) != 0 {
+                    pos_rows[z] |= 1u16 << x;
+                    mat[z][x] = states[row_off | x];
+                }
+                if (neg & 1) != 0 {
+                    neg_rows[z] |= 1u16 << x;
+                    mat[z][x] = states[row_off | x];
+                }
+            }
+        }
+        emit_slice(&mut pos_rows, &mat, 4, &|u, v| (u as u32, y as u32, v as u32));
+        emit_slice(&mut neg_rows, &mat, 5, &|u, v| (u as u32, y as u32, v as u32));
+    }
+
+    count
+}
+
+/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) Binary Greedy Mesher.
+///
+/// Merges coplanar same-material faces into packed 64-bit quads in `out_quads`.
+/// Returns merged quad count, or `-1` if disabled/invalid.
+#[mocha_native(class = crate::package::ENGINE_MESHING)]
+pub fn greedy_mesh_section_raw(states: &[i32], out_quads: &mut [i64]) -> i32 {
+    if !CremaModule::Meshing.is_enabled() || states.len() < 4096 {
+        return -1;
+    }
+    let quads = greedy_mesh_section(states, out_quads);
+    stats::record_meshing();
+    quads as i32
 }

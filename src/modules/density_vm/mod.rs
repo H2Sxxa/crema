@@ -8,7 +8,9 @@
 
 mod compile;
 mod exec;
+pub mod interval;
 pub mod ir;
+pub mod jit;
 
 pub use exec::eval_compiled_dag;
 pub use ir::{BinaryOp, CompiledDag, CompiledSpline, DagInst, DagOp, UnaryOp};

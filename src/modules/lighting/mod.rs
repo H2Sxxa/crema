@@ -7,6 +7,8 @@
 
 pub mod propagate;
 pub mod scan;
+pub mod simd_light;
 
 pub use propagate::*;
 pub use scan::*;
+pub use simd_light::*;

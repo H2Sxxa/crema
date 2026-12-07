@@ -137,6 +137,8 @@ pub trait McClassInstanceMultiMap {
 pub trait McEntitySection {
     #[field("storage")]
     fn storage(&self) -> McClassInstanceMultiMap;
+
+    fn size(&self) -> i32;
 }
 
 #[mocha_bind("net/minecraft/util/Continuation")]
@@ -254,7 +256,7 @@ pub trait McBlockState {
     #[rename("getLightEmission")]
     fn get_light_emission(&self) -> i32;
 
-    #[rename("getLightBlock")]
+    #[rename("getLightDampening")]
     fn get_light_block(&self) -> i32;
 
     #[rename("propagatesSkylightDown")]

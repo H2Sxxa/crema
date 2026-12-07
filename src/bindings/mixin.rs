@@ -1,5 +1,5 @@
 //! SpongePowered Mixin annotation & type bindings using upstream
-//! `#[mocha_annotation]` and `#[mocha_java]`.
+//! `#[mocha_annotation]` and `#[mocha_bind]`.
 
 use mocha_jvm::{mocha_annotation, mocha_bind};
 
