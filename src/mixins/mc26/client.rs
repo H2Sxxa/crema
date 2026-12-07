@@ -123,7 +123,7 @@ pub mod mc26_occlusion_graph_mixin {
                 if n >= 64 {
                     if n <= 262144 {
                         if n > CREMA_CAP {
-                            occlusion::init_occlusion_scratch(n + 1024);
+                            occlusion::init_occlusion_scratch(n);
                         }
                         if n <= CREMA_CAP {
                             let mat16: Array<f32> = CREMA_MAT16;

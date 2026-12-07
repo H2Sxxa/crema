@@ -445,6 +445,8 @@ pub fn cull_sections_hiz_raw(
 
 #[mocha_bind("dev/crema/mixin/mc26/SectionOcclusionGraphMixin")]
 trait OcclusionScratchFields {
+    #[field("cremaMat16")]
+    fn mat16() -> mocha_jvm::Array<f32>;
     #[field("cremaMat16", setter)]
     fn set_mat16(val: mocha_jvm::Array<f32>);
     #[field("cremaNodes", setter)]
@@ -457,21 +459,25 @@ trait OcclusionScratchFields {
     fn set_cap(val: i32);
 }
 
-/// Allocates or dynamically grows reusable primitive scratch arrays for
-/// `SectionOcclusionGraphMixin` (handles 12, 32, 64, and 128+ render distances)
-/// so steady-state frames run with 0 JNI and 0 GC.
+/// Allocates or geometrically grows (`2048 -> 4096 -> 8192 -> ... -> 262144`) reusable
+/// primitive scratch arrays for `SectionOcclusionGraphMixin` so steady-state frames run
+/// with 0 JNI and 0 GC across 12 / 32 / 64 / 128+ render distances.
 #[mocha_native(class = crate::package::ENGINE_MESHING)]
-pub fn init_occlusion_scratch(ctx: &mut NativeContext, capacity: i32) -> Result<bool, NativeError> {
-    let cap = capacity.clamp(64, 262_144);
+pub fn init_occlusion_scratch(ctx: &mut NativeContext, required: i32) -> Result<bool, NativeError> {
+    let cap = (required.max(2048) as usize)
+        .next_power_of_two()
+        .min(262_144) as i32;
     let mut env = ctx.env()?;
-    let mat16 = env.new_float_array(16)?;
+    if OcclusionScratchFields::mat16(&mut env)?.is_null() {
+        let mat16 = env.new_float_array(16)?;
+        OcclusionScratchFields::set_mat16(&mut env, &mat16)?;
+    }
     let nodes = env.new_long_array(cap)?;
     let solid = env.new_byte_array(cap)?;
     let vis = env.new_byte_array(cap)?;
     OcclusionScratchFields::set_nodes(&mut env, &nodes)?;
     OcclusionScratchFields::set_solid(&mut env, &solid)?;
     OcclusionScratchFields::set_vis(&mut env, &vis)?;
-    OcclusionScratchFields::set_mat16(&mut env, &mat16)?;
     // Publish `cremaCap` last so JVM never indexes past allocated scratch length.
     OcclusionScratchFields::set_cap(&mut env, cap)?;
     Ok(true)
