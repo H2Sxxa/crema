@@ -314,6 +314,7 @@ fn compile_node<'local>(
         }
         // Binary (two samplers)
         "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$AddSampler"
+        | "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$SubSampler"
         | "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$MulSampler"
         | "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$MinSampler"
         | "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$MaxSampler"
@@ -326,16 +327,82 @@ fn compile_node<'local>(
             ) else {
                 return Ok(None);
             };
-            let op = match cname.rsplit('$').next().unwrap_or("") {
-                "AddSampler" => BinaryOp::Add,
-                "MulSampler" => BinaryOp::Mul,
-                "MinSampler" => BinaryOp::Min,
-                "MaxSampler" => BinaryOp::Max,
-                "DivSampler" => BinaryOp::Div,
-                _ => return Ok(None),
-            };
-            let y_inv = state.y_inv(lhs) && state.y_inv(rhs);
-            Some(state.push(DagOp::Binary { op, lhs, rhs }, y_inv))
+            let suffix = cname.rsplit('$').next().unwrap_or("");
+            if suffix == "SubSampler" {
+                let rhs_y_inv = state.y_inv(rhs);
+                let neg_rhs = state.push(
+                    DagOp::Unary {
+                        op: UnaryOp::Negate,
+                        src: rhs,
+                        param: 0.0,
+                    },
+                    rhs_y_inv,
+                );
+                let y_inv = state.y_inv(lhs) && rhs_y_inv;
+                Some(state.push(
+                    DagOp::Binary {
+                        op: BinaryOp::Add,
+                        lhs,
+                        rhs: neg_rhs,
+                    },
+                    y_inv,
+                ))
+            } else {
+                let op = match suffix {
+                    "AddSampler" => BinaryOp::Add,
+                    "MulSampler" => BinaryOp::Mul,
+                    "MinSampler" => BinaryOp::Min,
+                    "MaxSampler" => BinaryOp::Max,
+                    "DivSampler" => BinaryOp::Div,
+                    _ => return Ok(None),
+                };
+                let y_inv = state.y_inv(lhs) && state.y_inv(rhs);
+                Some(state.push(DagOp::Binary { op, lhs, rhs }, y_inv))
+            }
+        }
+        // Binary (sampler - const float, or const float - sampler)
+        "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$ConstSubSampler" => {
+            if let Ok(l_obj) = get_obj_field(env, node, "left", DS_DESC) {
+                let c = env.get_field(node, "right", "F")?.f()?;
+                let Some(src) = compile_node(env, &l_obj, state, depth + 1)? else {
+                    return Ok(None);
+                };
+                let y_inv = state.y_inv(src);
+                Some(state.push(
+                    DagOp::BinaryConst {
+                        op: BinaryOp::Add,
+                        src,
+                        c: -c,
+                    },
+                    y_inv,
+                ))
+            } else {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                let c = env.get_field(node, "left", "F")?.f()?;
+                let r_obj = get_obj_field(env, node, "right", DS_DESC)?;
+                let Some(src) = compile_node(env, &r_obj, state, depth + 1)? else {
+                    return Ok(None);
+                };
+                let y_inv = state.y_inv(src);
+                let neg = state.push(
+                    DagOp::Unary {
+                        op: UnaryOp::Negate,
+                        src,
+                        param: 0.0,
+                    },
+                    y_inv,
+                );
+                Some(state.push(
+                    DagOp::BinaryConst {
+                        op: BinaryOp::Add,
+                        src: neg,
+                        c,
+                    },
+                    y_inv,
+                ))
+            }
         }
         // Binary (sampler + const float)
         "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$ConstAddSampler"
