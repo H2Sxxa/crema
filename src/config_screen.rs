@@ -189,8 +189,6 @@ pub mod hud_overlay {
     pub static mut R3: MojmapComponent = null;
     #[rename("r4")]
     pub static mut R4: MojmapComponent = null;
-    #[rename("r5")]
-    pub static mut R5: MojmapComponent = null;
 
     pub fn render_mc26(graphics: Gui) {
         let now: i64 = JavaSystem::current_time_millis();
@@ -206,15 +204,14 @@ pub mod hud_overlay {
         if font == null {
             return;
         }
-        Gui::fill(graphics, 6, 6, 138, 88, -1005579494);
-        Gui::fill(graphics, 6, 6, 8, 88, -429290);
+        Gui::fill(graphics, 6, 6, 138, 78, -1005579494);
+        Gui::fill(graphics, 6, 6, 8, 78, -429290);
         Gui::draw_text(graphics, font, HDR, 12, 10, -1);
         Gui::draw_text(graphics, font, R0, 12, 25, -3418655);
         Gui::draw_text(graphics, font, R1, 12, 35, -3418655);
         Gui::draw_text(graphics, font, R2, 12, 45, -3418655);
         Gui::draw_text(graphics, font, R3, 12, 55, -3418655);
         Gui::draw_text(graphics, font, R4, 12, 65, -3418655);
-        Gui::draw_text(graphics, font, R5, 12, 75, -3418655);
     }
 }
 
@@ -277,7 +274,6 @@ const CORE_BUTTONS: &[(&str, &str, &str)] = &[
 const MODULE_BUTTONS: &[(&str, &str, &str)] = &[
     ("noise", "crema.config.module.noise", "crema.config.tooltip.noise"),
     ("lighting", "crema.config.module.lighting", "crema.config.tooltip.lighting"),
-    ("collision", "crema.config.module.collision", "crema.config.tooltip.collision"),
     ("compression", "crema.config.module.compression", "crema.config.tooltip.compression"),
     ("bitstorage", "crema.config.module.bitstorage", "crema.config.tooltip.bitstorage"),
     ("meshing", "crema.config.module.meshing", "crema.config.tooltip.meshing"),
@@ -321,9 +317,6 @@ fn stats_text<'local>(
     let light: JObject<'_> = env
         .new_string(stats::format_compact(stats::lighting_calls()))?
         .into();
-    let coll: JObject<'_> = env
-        .new_string(stats::format_compact(stats::collision_calls()))?
-        .into();
     let comp: JObject<'_> = env
         .new_string(stats::format_compact(stats::compression_calls()))?
         .into();
@@ -336,7 +329,7 @@ fn stats_text<'local>(
     gui.translatable_args(
         env,
         "crema.config.stats",
-        &[&total, &noise, &light, &coll, &comp, &bits, &mesh],
+        &[&total, &noise, &light, &comp, &bits, &mesh],
     )
 }
 
@@ -731,7 +724,7 @@ fn build_hud_cache(
     let hdr_local = gui.translatable_args(env, "crema.hud.title", &[&ver_obj, &total_obj])?;
     let header = env.new_global_ref(&hdr_local)?;
 
-    let mut rows = Vec::with_capacity(6);
+    let mut rows = Vec::with_capacity(5);
     let bs_ent: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
     let bs_calls: JObject<'_> = env
         .new_string(stats::format_compact(stats::bitstorage_calls()))?
@@ -739,10 +732,9 @@ fn build_hud_cache(
     let r0 = gui.translatable_args(env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
     rows.push(env.new_global_ref(&r0)?);
 
-    let row_specs: [(&str, i64); 5] = [
+    let row_specs: [(&str, i64); 4] = [
         ("crema.hud.row.noise", stats::noise_calls()),
         ("crema.hud.row.lighting", stats::lighting_calls()),
-        ("crema.hud.row.collision", stats::collision_calls()),
         ("crema.hud.row.compression", stats::compression_calls()),
         ("crema.hud.row.meshing", stats::meshing_calls()),
     ];
@@ -810,12 +802,11 @@ pub fn refresh_hud_state_object(
     let r0 = gui.translatable_args(&mut env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
     set_static(&mut env, "r0", comp_sig, &r0)?;
 
-    let row_specs: [(&str, &str, i64); 5] = [
+    let row_specs: [(&str, &str, i64); 4] = [
         ("r1", "crema.hud.row.noise", stats::noise_calls()),
         ("r2", "crema.hud.row.lighting", stats::lighting_calls()),
-        ("r3", "crema.hud.row.collision", stats::collision_calls()),
-        ("r4", "crema.hud.row.compression", stats::compression_calls()),
-        ("r5", "crema.hud.row.meshing", stats::meshing_calls()),
+        ("r3", "crema.hud.row.compression", stats::compression_calls()),
+        ("r4", "crema.hud.row.meshing", stats::meshing_calls()),
     ];
     for (field, key, count) in row_specs {
         let val: JObject<'_> = env.new_string(stats::format_compact(count))?.into();

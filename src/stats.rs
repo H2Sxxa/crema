@@ -15,7 +15,6 @@ pub struct CremaStats {
     pub bitstorage_entries: i64,
     pub noise_calls: i64,
     pub lighting_calls: i64,
-    pub collision_calls: i64,
     pub compression_calls: i64,
     pub meshing_calls: i64,
 }
@@ -24,7 +23,6 @@ static BITSTORAGE_CALLS: AtomicI64 = AtomicI64::new(0);
 static BITSTORAGE_ENTRIES: AtomicI64 = AtomicI64::new(0);
 static NOISE_CALLS: AtomicI64 = AtomicI64::new(0);
 static LIGHTING_CALLS: AtomicI64 = AtomicI64::new(0);
-static COLLISION_CALLS: AtomicI64 = AtomicI64::new(0);
 static COMPRESSION_CALLS: AtomicI64 = AtomicI64::new(0);
 static MESHING_CALLS: AtomicI64 = AtomicI64::new(0);
 
@@ -49,12 +47,6 @@ pub fn record_lighting() {
 }
 
 #[inline]
-pub fn record_collision() {
-    let calls = COLLISION_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
-    CremaStats::set_collision_calls(calls);
-}
-
-#[inline]
 pub fn record_compression() {
     let calls = COMPRESSION_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
     CremaStats::set_compression_calls(calls);
@@ -70,7 +62,6 @@ pub fn total_native_calls() -> i64 {
     BITSTORAGE_CALLS.load(Ordering::Relaxed)
         + NOISE_CALLS.load(Ordering::Relaxed)
         + LIGHTING_CALLS.load(Ordering::Relaxed)
-        + COLLISION_CALLS.load(Ordering::Relaxed)
         + COMPRESSION_CALLS.load(Ordering::Relaxed)
         + MESHING_CALLS.load(Ordering::Relaxed)
 }
@@ -89,10 +80,6 @@ pub fn noise_calls() -> i64 {
 
 pub fn lighting_calls() -> i64 {
     LIGHTING_CALLS.load(Ordering::Relaxed)
-}
-
-pub fn collision_calls() -> i64 {
-    COLLISION_CALLS.load(Ordering::Relaxed)
 }
 
 pub fn compression_calls() -> i64 {

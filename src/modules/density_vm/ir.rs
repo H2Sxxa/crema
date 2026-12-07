@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use crate::modules::noise::NoiseLayerSpec;
 
+use super::jit::JitKernel;
+
 
 #[derive(Clone, Copy, Debug)]
 pub enum UnaryOp {
@@ -241,5 +243,6 @@ pub struct CompiledDag {
     pub has_blend_density: bool,
     pub hoisted_2d_count: usize,
     pub interp_count: usize,
+    pub jit_kernels: Vec<Arc<JitKernel>>,
 }
 

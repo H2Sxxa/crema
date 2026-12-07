@@ -99,14 +99,6 @@ pub trait MojmapPalette {}
 #[mocha_bind(interface = "java/util/function/BiConsumer")]
 pub trait JavaBiConsumer {}
 
-/// Mojmap `net.minecraft.world.phys.AABB`.
-#[mocha_bind("net/minecraft/world/phys/AABB")]
-pub trait MojmapAabb {}
-
-/// Mojmap `net.minecraft.util.AbortableIterationConsumer`.
-#[mocha_bind(interface = "net/minecraft/util/AbortableIterationConsumer")]
-pub trait MojmapAbortableConsumer {}
-
 /// MC 26.x `net.minecraft.world.level.redstone.Orientation`.
 #[mocha_bind("net/minecraft/world/level/redstone/Orientation")]
 pub trait McRedstoneOrientation {}

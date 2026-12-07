@@ -1,20 +1,25 @@
-//! L1-cache-hot column-fused Rayon + SIMD executor for [`CompiledDag`].
+//! Two-stage L1-cache-hot 8-lane packet Rayon + AVX2/FMA + micro-JIT executor for [`CompiledDag`].
+//!
+//! - **Stage 2D**: Evaluates all `y_invariant` instructions once per `(iz, ix)` column into
+//!   `scalars[r]`.
+//! - **Stage 3D**: Streams Y in fixed 8-lane packets (`slots: [[f32; 8]; num_insts]`, locked in L1
+//!   cache) using coordinate-clamping tail padding so every `size_y` (`1`, `17`, `33`, `49`, `384`)
+//!   executes the exact same branchless 8-lane AVX2 / register-resident micro-JIT path with zero
+//!   384 KB full-volume intermediate allocations.
 
 use std::cell::RefCell;
 
 use rayon::prelude::*;
 
 use crate::modules::noise::{
-    NoiseScale, Vec3, VolumeGrid, add_noise_stack_to_volume_f32, eval_noise_layers_point,
-    trilinear_interpolate_volume_f32,
+    NoiseScale, PreparedNoiseStack, Vec3, VolumeGrid, eval_noise_layers_point, lerp_f32,
 };
 
 use super::interval::analyze_dag_intervals;
 use super::ir::{BinaryOp, CompiledDag, DagOp, UnaryOp};
 
-
 thread_local! {
-    static VM_REG_FILE: RefCell<Vec<f32>> = RefCell::new(Vec::with_capacity(64 * 384));
+    static VM_SLOTS: RefCell<Vec<[f32; 8]>> = RefCell::new(Vec::with_capacity(256));
     static VM_SCALARS: RefCell<Vec<f32>> = RefCell::new(Vec::with_capacity(256));
 }
 
@@ -63,84 +68,6 @@ fn apply_binary(op: BinaryOp, a: f32, b: f32) -> f32 {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn binary_col_avx2(op: BinaryOp, dst: &mut [f32], lhs: &[f32], rhs: &[f32]) {
-    let n = dst.len();
-    match op {
-        BinaryOp::Add => {
-            for i in 0..n {
-                dst[i] = lhs[i] + rhs[i];
-            }
-        }
-        BinaryOp::Mul => {
-            for i in 0..n {
-                dst[i] = lhs[i] * rhs[i];
-            }
-        }
-        BinaryOp::Min => {
-            for i in 0..n {
-                dst[i] = lhs[i].min(rhs[i]);
-            }
-        }
-        BinaryOp::Max => {
-            for i in 0..n {
-                dst[i] = lhs[i].max(rhs[i]);
-            }
-        }
-        BinaryOp::Div => {
-            for i in 0..n {
-                dst[i] = lhs[i] / rhs[i];
-            }
-        }
-        BinaryOp::Pow => {
-            for i in 0..n {
-                dst[i] = (lhs[i] as f64).powf(rhs[i] as f64) as f32;
-            }
-        }
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn binary_const_col_avx2(op: BinaryOp, dst: &mut [f32], src: &[f32], c: f32) {
-    let n = dst.len();
-    match op {
-        BinaryOp::Add => {
-            for i in 0..n {
-                dst[i] = src[i] + c;
-            }
-        }
-        BinaryOp::Mul => {
-            for i in 0..n {
-                dst[i] = src[i] * c;
-            }
-        }
-        BinaryOp::Min => {
-            for i in 0..n {
-                dst[i] = src[i].min(c);
-            }
-        }
-        BinaryOp::Max => {
-            for i in 0..n {
-                dst[i] = src[i].max(c);
-            }
-        }
-        BinaryOp::Div => {
-            let inv = 1.0 / c;
-            for i in 0..n {
-                dst[i] = src[i] * inv;
-            }
-        }
-        BinaryOp::Pow => {
-            let exp = c as f64;
-            for i in 0..n {
-                dst[i] = (src[i] as f64).powf(exp) as f32;
-            }
-        }
-    }
-}
-
 #[inline]
 fn eval_interval_index(thresholds: &[f32], v: f32) -> usize {
     let mut lo = 0usize;
@@ -154,6 +81,118 @@ fn eval_interval_index(thresholds: &[f32], v: f32) -> usize {
         }
     }
     lo
+}
+
+/// Compact coarse grid for on-the-fly 8-lane trilinear interpolation (eliminates 384 KB expansion).
+struct PreparedInterpolated {
+    coarse: Vec<f32>,
+    c_sx: usize,
+    c_sy: usize,
+    c_sz: usize,
+    c_min_x: i32,
+    c_min_z: i32,
+    d_min_x: i32,
+    d_min_z: i32,
+    cell_xz: usize,
+    inv_xz: f32,
+    cy0: Vec<usize>,
+    cy1: Vec<usize>,
+    fy: Vec<f32>,
+}
+
+impl PreparedInterpolated {
+    fn prepare(
+        coarse: Vec<f32>,
+        coarse_grid: VolumeGrid,
+        dst_grid: VolumeGrid,
+        cell_xz: usize,
+        cell_y: usize,
+    ) -> Self {
+        let (c_sx, c_sy, c_sz) = (coarse_grid.size.x, coarse_grid.size.y, coarse_grid.size.z);
+        let d_sy = dst_grid.size.y;
+        let inv_xz = 1.0f32 / (cell_xz as f32);
+        let inv_y = 1.0f32 / (cell_y as f32);
+        let max_cy = c_sy.saturating_sub(1);
+
+        let mut cy0 = Vec::with_capacity(d_sy);
+        let mut cy1 = Vec::with_capacity(d_sy);
+        let mut fy = Vec::with_capacity(d_sy);
+        for iy in 0..d_sy {
+            let rel_y = (dst_grid.min.y + iy as i32 - coarse_grid.min.y).max(0) as usize;
+            let y0 = (rel_y / cell_y).min(max_cy);
+            let y1 = (y0 + 1).min(max_cy);
+            cy0.push(y0);
+            cy1.push(y1);
+            fy.push((rel_y % cell_y) as f32 * inv_y);
+        }
+
+        Self {
+            coarse,
+            c_sx,
+            c_sy,
+            c_sz,
+            c_min_x: coarse_grid.min.x,
+            c_min_z: coarse_grid.min.z,
+            d_min_x: dst_grid.min.x,
+            d_min_z: dst_grid.min.z,
+            cell_xz,
+            inv_xz,
+            cy0,
+            cy1,
+            fy,
+        }
+    }
+
+    #[inline(always)]
+    fn eval_packet8(&self, iz: usize, ix: usize, iy0: usize, size_y: usize) -> [f32; 8] {
+        let max_cx = self.c_sx - 1;
+        let max_cz = self.c_sz - 1;
+        let rel_x = (self.d_min_x + ix as i32 - self.c_min_x).max(0) as usize;
+        let rel_z = (self.d_min_z + iz as i32 - self.c_min_z).max(0) as usize;
+        let cx0 = (rel_x / self.cell_xz).min(max_cx);
+        let cx1 = (cx0 + 1).min(max_cx);
+        let cz0 = (rel_z / self.cell_xz).min(max_cz);
+        let cz1 = (cz0 + 1).min(max_cz);
+        let fx = (rel_x % self.cell_xz) as f32 * self.inv_xz;
+        let fz = (rel_z % self.cell_xz) as f32 * self.inv_xz;
+
+        let base00 = (cz0 * self.c_sx + cx0) * self.c_sy;
+        let base10 = (cz0 * self.c_sx + cx1) * self.c_sy;
+        let base01 = (cz1 * self.c_sx + cx0) * self.c_sy;
+        let base11 = (cz1 * self.c_sx + cx1) * self.c_sy;
+
+        let max_y = size_y - 1;
+        let mut out = [0.0f32; 8];
+        let mut cur_cy0 = usize::MAX;
+        let mut v_bot = 0.0f32;
+        let mut delta = 0.0f32;
+
+        for lane in 0..8 {
+            let iy = (iy0 + lane).min(max_y);
+            let y0 = self.cy0[iy];
+            if y0 != cur_cy0 {
+                cur_cy0 = y0;
+                let y1 = self.cy1[iy];
+                let b0 = lerp_f32(fx, self.coarse[base00 + y0], self.coarse[base10 + y0]);
+                let b1 = lerp_f32(fx, self.coarse[base01 + y0], self.coarse[base11 + y0]);
+                v_bot = lerp_f32(fz, b0, b1);
+
+                let t0 = lerp_f32(fx, self.coarse[base00 + y1], self.coarse[base10 + y1]);
+                let t1 = lerp_f32(fx, self.coarse[base01 + y1], self.coarse[base11 + y1]);
+                let v_top = lerp_f32(fz, t0, t1);
+                delta = v_top - v_bot;
+            }
+            out[lane] = self.fy[iy].mul_add(delta, v_bot);
+        }
+        out
+    }
+}
+
+enum PreparedNode<'a> {
+    None,
+    InterpolatedCoarse(PreparedInterpolated),
+    FullVolume(Vec<f32>),
+    NoiseStack(PreparedNoiseStack<'a>),
 }
 
 /// Evaluates an entire [`CompiledDag`] into `dst` (layout `(iz * size_x + ix) * size_y + iy`).
@@ -174,11 +213,12 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
         return;
     }
 
-    // 1. Pre-evaluate live `Interpolated` or `Slice` sub-DAGs into compact buffers.
+    // 1. Prepare compact L1-friendly descriptors for live `Interpolated`, `Slice`, and 3D `Noise` nodes.
     let num_insts = dag.insts.len();
-    let mut precomputed: Vec<Option<Vec<f32>>> = vec![None; num_insts];
+    let mut prepared: Vec<PreparedNode<'_>> = Vec::with_capacity(num_insts);
     for (idx, inst) in dag.insts.iter().enumerate() {
         if !plan.live[idx] {
+            prepared.push(PreparedNode::None);
             continue;
         }
         match &inst.op {
@@ -214,20 +254,19 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
 
                     let mut coarse = vec![0.0f32; coarse_grid.total()];
                     eval_compiled_dag(sub_dag, &mut coarse, coarse_grid);
-                    let mut expanded = vec![0.0f32; total];
-                    trilinear_interpolate_volume_f32(
-                        &coarse,
-                        coarse_grid,
-                        &mut expanded,
-                        grid,
-                        *cell_xz as usize,
-                        *cell_y as usize,
-                    );
-                    precomputed[idx] = Some(expanded);
+                    prepared.push(PreparedNode::InterpolatedCoarse(
+                        PreparedInterpolated::prepare(
+                            coarse,
+                            coarse_grid,
+                            grid,
+                            *cell_xz as usize,
+                            *cell_y as usize,
+                        ),
+                    ));
                 } else {
                     let mut vol_buf = vec![0.0f32; total];
                     eval_compiled_dag(sub_dag, &mut vol_buf, grid);
-                    precomputed[idx] = Some(vol_buf);
+                    prepared.push(PreparedNode::FullVolume(vol_buf));
                 }
             }
             DagOp::Slice {
@@ -251,283 +290,79 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                 );
                 let mut slice_buf = vec![0.0f32; slice_grid.total()];
                 eval_compiled_dag(sub_dag, &mut slice_buf, slice_grid);
-                precomputed[idx] = Some(slice_buf);
+                prepared.push(PreparedNode::FullVolume(slice_buf));
             }
-            // Pure 3D Noise (non-2D) with large volume: evaluate with our AVX2+FMA batch kernel!
             DagOp::Noise {
                 layers,
                 xz_scale,
                 y_scale,
-            } if !inst.y_invariant && total >= 4096 => {
-                let mut noise_buf = vec![0.0f32; total];
-                add_noise_stack_to_volume_f32(
+            } if !inst.y_invariant && !layers.is_empty() => {
+                prepared.push(PreparedNode::NoiseStack(PreparedNoiseStack::prepare(
                     layers,
-                    &mut noise_buf,
                     grid,
                     NoiseScale::new(*xz_scale, *y_scale, 1.0),
-                );
-                precomputed[idx] = Some(noise_buf);
+                )));
             }
-            _ => {}
+            _ => prepared.push(PreparedNode::None),
         }
     }
 
-    // 2. Column-fused parallel evaluation (each column = size_y floats, L1-hot!).
+    // 2. Two-stage per-column evaluation: Stage 2D -> Stage 3D fixed 8-lane packets.
     let num_cols = size_z * size_x;
+    let can_jit = !dag.jit_kernels.is_empty();
+    let root = dag.root as usize;
+    let root_is_2d = dag.insts[root].y_invariant;
+
     let eval_col = |col_idx: usize, col_out: &mut [f32]| {
         let iz = col_idx / size_x;
         let ix = col_idx % size_x;
         let bx = min_x + (ix as i32) * step_x;
         let bz = min_z + (iz as i32) * step_z;
         let col_base = col_idx * size_y;
+        let max_y = size_y - 1;
 
-        VM_REG_FILE.with(|rf_cell| {
+        VM_SLOTS.with(|sl_cell| {
             VM_SCALARS.with(|sc_cell| {
-                let mut regs = rf_cell.borrow_mut();
+                let mut slots = sl_cell.borrow_mut();
                 let mut scalars = sc_cell.borrow_mut();
-                let needed = num_insts * size_y;
-                if regs.len() < needed {
-                    regs.resize(needed, 0.0);
+                if slots.len() < num_insts {
+                    slots.resize(num_insts, [0.0f32; 8]);
                 }
                 if scalars.len() < num_insts {
                     scalars.resize(num_insts, 0.0);
                 }
 
-                for (r, inst) in dag.insts.iter().enumerate() {
-                    if !plan.live[r] {
+                // --- Stage 2D: evaluate all live `y_invariant` instructions once per column ---
+                for r in 0..num_insts {
+                    if !plan.live[r] || !dag.insts[r].y_invariant {
                         continue;
                     }
-                    if inst.y_invariant {
-                        let val = match &inst.op {
-                            DagOp::Const(c) => *c,
-                            DagOp::GradientClamped {
-                                axis,
-                                from_coord,
-                                min_coord,
-                                max_coord,
-                                from_val,
-                                factor,
-                            } => {
-                                let coord = if *axis == 0 { bx } else { bz };
-                                let delta = coord.clamp(*min_coord, *max_coord) - *from_coord;
-                                *from_val + (delta as f32) * *factor
-                            }
-                            DagOp::Noise {
-                                layers,
-                                xz_scale,
-                                y_scale,
-                            } => eval_noise_layers_point(
-                                layers,
-                                bx as f64,
-                                min_y as f64,
-                                bz as f64,
-                                *xz_scale,
-                                *y_scale,
-                            ),
-                            DagOp::ShiftedXzNoise {
-                                shift_x,
-                                shift_z,
-                                layers,
-                                xz_scale,
-                                y_scale,
-                            } => {
-                                let sx = scalars[*shift_x as usize] as f64;
-                                let sz = scalars[*shift_z as usize] as f64;
-                                eval_noise_layers_point(
-                                    layers,
-                                    bx as f64 + sx,
-                                    min_y as f64,
-                                    bz as f64 + sz,
-                                    *xz_scale,
-                                    *y_scale,
-                                )
-                            }
-                            DagOp::ShiftedXyzNoise {
-                                shift_x,
-                                shift_y,
-                                shift_z,
-                                layers,
-                                xz_scale,
-                                y_scale,
-                            } => {
-                                let sx = scalars[*shift_x as usize] as f64;
-                                let sy = scalars[*shift_y as usize] as f64;
-                                let sz = scalars[*shift_z as usize] as f64;
-                                eval_noise_layers_point(
-                                    layers,
-                                    bx as f64 + sx,
-                                    min_y as f64 + sy,
-                                    bz as f64 + sz,
-                                    *xz_scale,
-                                    *y_scale,
-                                )
-                            }
-                            DagOp::Unary { op, src, param } => {
-                                apply_unary(*op, scalars[*src as usize], *param)
-                            }
-                            DagOp::Binary { op, lhs, rhs } => {
-                                apply_binary(*op, scalars[*lhs as usize], scalars[*rhs as usize])
-                            }
-                            DagOp::BinaryConst { op, src, c } => {
-                                apply_binary(*op, scalars[*src as usize], *c)
-                            }
-                            DagOp::Clamp { src, min, max } => {
-                                scalars[*src as usize].clamp(*min, *max)
-                            }
-                            DagOp::Lerp {
-                                alpha,
-                                first,
-                                second,
-                            } => {
-                                let a = scalars[*alpha as usize];
-                                let f = scalars[*first as usize];
-                                let s = scalars[*second as usize];
-                                f + a * (s - f)
-                            }
-                            DagOp::LerpConstFirst {
-                                alpha,
-                                first,
-                                second,
-                            } => {
-                                let a = scalars[*alpha as usize];
-                                let s = scalars[*second as usize];
-                                *first + a * (s - *first)
-                            }
-                            DagOp::LerpConstSecond {
-                                alpha,
-                                first,
-                                second,
-                            } => {
-                                let a = scalars[*alpha as usize];
-                                let f = scalars[*first as usize];
-                                f + a * (*second - f)
-                            }
-                            DagOp::RangeChoice {
-                                input,
-                                min_inc,
-                                max_exc,
-                                in_range,
-                                out_range,
-                            } => {
-                                let v = scalars[*input as usize];
-                                if v >= *min_inc && v < *max_exc {
-                                    scalars[*in_range as usize]
-                                } else {
-                                    scalars[*out_range as usize]
-                                }
-                            }
-                            DagOp::RangeChoiceConst {
-                                input,
-                                min_inc,
-                                max_exc,
-                                in_range,
-                                out_range,
-                            } => {
-                                let v = scalars[*input as usize];
-                                if v >= *min_inc && v < *max_exc {
-                                    *in_range
-                                } else {
-                                    *out_range
-                                }
-                            }
-                            DagOp::SingleThreshold {
-                                input,
-                                threshold,
-                                if_below,
-                                if_above,
-                            } => {
-                                if scalars[*input as usize] < *threshold {
-                                    scalars[*if_below as usize]
-                                } else {
-                                    scalars[*if_above as usize]
-                                }
-                            }
-                            DagOp::IntervalSelect {
-                                input,
-                                thresholds,
-                                samplers,
-                            } => {
-                                let idx = eval_interval_index(thresholds, scalars[*input as usize]);
-                                scalars[samplers[idx] as usize]
-                            }
-                            DagOp::PowConstBase { base, exp } => {
-                                base.powf(scalars[*exp as usize] as f64) as f32
-                            }
-                            DagOp::PowConstExp { base, exp } => {
-                                (scalars[*base as usize] as f64).powf(*exp) as f32
-                            }
-                            DagOp::Spline(sp) => sp.eval(&|reg| scalars[reg as usize]),
-                            DagOp::Slice {
-                                fixed_x,
-                                fixed_y,
-                                fixed_z,
-                                ..
-                            } => {
-                                let buf = precomputed[r].as_ref().unwrap();
-                                let sx = if fixed_x.is_some() { 1 } else { size_x };
-                                let sy = if fixed_y.is_some() { 1 } else { size_y };
-                                let qx = if fixed_x.is_some() { 0 } else { ix };
-                                let qz = if fixed_z.is_some() { 0 } else { iz };
-                                buf[(qz * sx + qx) * sy]
-                            }
-                            DagOp::Interpolated { .. } => {
-                                precomputed[r].as_ref().unwrap()[col_base]
-                            }
-                        };
-                        scalars[r] = val;
-                        continue;
-                    }
-
-                    // 3D (Y-varying) instruction: compute `size_y` floats into `regs[r*size_y..]`.
-                    let dst_off = r * size_y;
-                    match &inst.op {
-                        DagOp::Interpolated { .. } => {
-                            let src_vol = precomputed[r].as_ref().unwrap();
-                            regs[dst_off..dst_off + size_y]
-                                .copy_from_slice(&src_vol[col_base..col_base + size_y]);
-                        }
-                        DagOp::Slice {
-                            fixed_x,
-                            fixed_y,
-                            fixed_z,
-                            ..
+                    let val = match &dag.insts[r].op {
+                        DagOp::Const(c) => *c,
+                        DagOp::GradientClamped {
+                            axis,
+                            from_coord,
+                            min_coord,
+                            max_coord,
+                            from_val,
+                            factor,
                         } => {
-                            let buf = precomputed[r].as_ref().unwrap();
-                            let sx = if fixed_x.is_some() { 1 } else { size_x };
-                            let sy = if fixed_y.is_some() { 1 } else { size_y };
-                            let qx = if fixed_x.is_some() { 0 } else { ix };
-                            let qz = if fixed_z.is_some() { 0 } else { iz };
-                            let base = (qz * sx + qx) * sy;
-                            if fixed_y.is_some() {
-                                regs[dst_off..dst_off + size_y].fill(buf[base]);
-                            } else {
-                                regs[dst_off..dst_off + size_y]
-                                    .copy_from_slice(&buf[base..base + size_y]);
-                            }
+                            let coord = if *axis == 0 { bx } else { bz };
+                            let delta = coord.clamp(*min_coord, *max_coord) - *from_coord;
+                            *from_val + (delta as f32) * *factor
                         }
                         DagOp::Noise {
                             layers,
                             xz_scale,
                             y_scale,
-                        } => {
-                            if let Some(src_vol) = precomputed[r].as_ref() {
-                                regs[dst_off..dst_off + size_y]
-                                    .copy_from_slice(&src_vol[col_base..col_base + size_y]);
-                            } else {
-                                let dst_col = &mut regs[dst_off..dst_off + size_y];
-                                for iy in 0..size_y {
-                                    let by = min_y + (iy as i32) * step_y;
-                                    dst_col[iy] = eval_noise_layers_point(
-                                        layers,
-                                        bx as f64,
-                                        by as f64,
-                                        bz as f64,
-                                        *xz_scale,
-                                        *y_scale,
-                                    );
-                                }
-                            }
-                        }
+                        } => eval_noise_layers_point(
+                            layers,
+                            bx as f64,
+                            min_y as f64,
+                            bz as f64,
+                            *xz_scale,
+                            *y_scale,
+                        ),
                         DagOp::ShiftedXzNoise {
                             shift_x,
                             shift_z,
@@ -535,25 +370,16 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                             xz_scale,
                             y_scale,
                         } => {
-                            let sx_inv = dag.insts[*shift_x as usize].y_invariant;
-                            let sz_inv = dag.insts[*shift_z as usize].y_invariant;
-                            let sx_off = (*shift_x as usize) * size_y;
-                            let sz_off = (*shift_z as usize) * size_y;
-                            let sx_s = scalars[*shift_x as usize];
-                            let sz_s = scalars[*shift_z as usize];
-                            for iy in 0..size_y {
-                                let by = min_y + (iy as i32) * step_y;
-                                let sx = if sx_inv { sx_s } else { regs[sx_off + iy] } as f64;
-                                let sz = if sz_inv { sz_s } else { regs[sz_off + iy] } as f64;
-                                regs[dst_off + iy] = eval_noise_layers_point(
-                                    layers,
-                                    bx as f64 + sx,
-                                    by as f64,
-                                    bz as f64 + sz,
-                                    *xz_scale,
-                                    *y_scale,
-                                );
-                            }
+                            let sx = scalars[*shift_x as usize] as f64;
+                            let sz = scalars[*shift_z as usize] as f64;
+                            eval_noise_layers_point(
+                                layers,
+                                bx as f64 + sx,
+                                min_y as f64,
+                                bz as f64 + sz,
+                                *xz_scale,
+                                *y_scale,
+                            )
                         }
                         DagOp::ShiftedXyzNoise {
                             shift_x,
@@ -563,194 +389,55 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                             xz_scale,
                             y_scale,
                         } => {
-                            let sx_inv = dag.insts[*shift_x as usize].y_invariant;
-                            let sy_inv = dag.insts[*shift_y as usize].y_invariant;
-                            let sz_inv = dag.insts[*shift_z as usize].y_invariant;
-                            let sx_off = (*shift_x as usize) * size_y;
-                            let sy_off = (*shift_y as usize) * size_y;
-                            let sz_off = (*shift_z as usize) * size_y;
-                            let sx_s = scalars[*shift_x as usize];
-                            let sy_s = scalars[*shift_y as usize];
-                            let sz_s = scalars[*shift_z as usize];
-                            for iy in 0..size_y {
-                                let by = min_y + (iy as i32) * step_y;
-                                let sx = if sx_inv { sx_s } else { regs[sx_off + iy] } as f64;
-                                let sy = if sy_inv { sy_s } else { regs[sy_off + iy] } as f64;
-                                let sz = if sz_inv { sz_s } else { regs[sz_off + iy] } as f64;
-                                regs[dst_off + iy] = eval_noise_layers_point(
-                                    layers,
-                                    bx as f64 + sx,
-                                    by as f64 + sy,
-                                    bz as f64 + sz,
-                                    *xz_scale,
-                                    *y_scale,
-                                );
-                            }
-                        }
-                        DagOp::GradientClamped {
-                            from_coord,
-                            min_coord,
-                            max_coord,
-                            from_val,
-                            factor,
-                            ..
-                        } => {
-                            let dst_col = &mut regs[dst_off..dst_off + size_y];
-                            for iy in 0..size_y {
-                                let by = min_y + (iy as i32) * step_y;
-                                let delta = by.clamp(*min_coord, *max_coord) - *from_coord;
-                                dst_col[iy] = *from_val + (delta as f32) * *factor;
-                            }
+                            let sx = scalars[*shift_x as usize] as f64;
+                            let sy = scalars[*shift_y as usize] as f64;
+                            let sz = scalars[*shift_z as usize] as f64;
+                            eval_noise_layers_point(
+                                layers,
+                                bx as f64 + sx,
+                                min_y as f64 + sy,
+                                bz as f64 + sz,
+                                *xz_scale,
+                                *y_scale,
+                            )
                         }
                         DagOp::Unary { op, src, param } => {
-                            let src_off = (*src as usize) * size_y;
-                            for iy in 0..size_y {
-                                regs[dst_off + iy] = apply_unary(*op, regs[src_off + iy], *param);
-                            }
+                            apply_unary(*op, scalars[*src as usize], *param)
                         }
                         DagOp::Binary { op, lhs, rhs } => {
-                            let l_inv = dag.insts[*lhs as usize].y_invariant;
-                            let r_inv = dag.insts[*rhs as usize].y_invariant;
-                            let l_off = (*lhs as usize) * size_y;
-                            let r_off = (*rhs as usize) * size_y;
-                            let l_s = scalars[*lhs as usize];
-                            let r_s = scalars[*rhs as usize];
-                            match (l_inv, r_inv) {
-                                (false, false) => {
-                                    #[cfg(target_arch = "x86_64")]
-                                    if std::is_x86_feature_detected!("avx2")
-                                        && std::is_x86_feature_detected!("fma")
-                                    {
-                                        let (head, tail) = regs.split_at_mut(dst_off);
-                                        let dst_s = &mut tail[..size_y];
-                                        let lhs_s = &head[l_off..l_off + size_y];
-                                        let rhs_s = &head[r_off..r_off + size_y];
-                                        unsafe { binary_col_avx2(*op, dst_s, lhs_s, rhs_s) };
-                                    } else {
-                                        for iy in 0..size_y {
-                                            regs[dst_off + iy] = apply_binary(
-                                                *op,
-                                                regs[l_off + iy],
-                                                regs[r_off + iy],
-                                            );
-                                        }
-                                    }
-                                    #[cfg(not(target_arch = "x86_64"))]
-                                    for iy in 0..size_y {
-                                        regs[dst_off + iy] =
-                                            apply_binary(*op, regs[l_off + iy], regs[r_off + iy]);
-                                    }
-                                }
-                                (true, false) => {
-                                    for iy in 0..size_y {
-                                        regs[dst_off + iy] =
-                                            apply_binary(*op, l_s, regs[r_off + iy]);
-                                    }
-                                }
-                                (false, true) => {
-                                    #[cfg(target_arch = "x86_64")]
-                                    if std::is_x86_feature_detected!("avx2")
-                                        && std::is_x86_feature_detected!("fma")
-                                    {
-                                        let (head, tail) = regs.split_at_mut(dst_off);
-                                        let dst_s = &mut tail[..size_y];
-                                        let lhs_s = &head[l_off..l_off + size_y];
-                                        unsafe { binary_const_col_avx2(*op, dst_s, lhs_s, r_s) };
-                                    } else {
-                                        for iy in 0..size_y {
-                                            regs[dst_off + iy] =
-                                                apply_binary(*op, regs[l_off + iy], r_s);
-                                        }
-                                    }
-                                    #[cfg(not(target_arch = "x86_64"))]
-                                    for iy in 0..size_y {
-                                        regs[dst_off + iy] =
-                                            apply_binary(*op, regs[l_off + iy], r_s);
-                                    }
-                                }
-                                (true, true) => unreachable!(),
-                            }
+                            apply_binary(*op, scalars[*lhs as usize], scalars[*rhs as usize])
                         }
                         DagOp::BinaryConst { op, src, c } => {
-                            let src_off = (*src as usize) * size_y;
-                            #[cfg(target_arch = "x86_64")]
-                            if std::is_x86_feature_detected!("avx2")
-                                && std::is_x86_feature_detected!("fma")
-                            {
-                                let (head, tail) = regs.split_at_mut(dst_off);
-                                let dst_s = &mut tail[..size_y];
-                                let src_s = &head[src_off..src_off + size_y];
-                                unsafe { binary_const_col_avx2(*op, dst_s, src_s, *c) };
-                            } else {
-                                for iy in 0..size_y {
-                                    regs[dst_off + iy] = apply_binary(*op, regs[src_off + iy], *c);
-                                }
-                            }
-                            #[cfg(not(target_arch = "x86_64"))]
-                            for iy in 0..size_y {
-                                regs[dst_off + iy] = apply_binary(*op, regs[src_off + iy], *c);
-                            }
+                            apply_binary(*op, scalars[*src as usize], *c)
                         }
-                        DagOp::Clamp { src, min, max } => {
-                            let src_off = (*src as usize) * size_y;
-                            for iy in 0..size_y {
-                                regs[dst_off + iy] = regs[src_off + iy].clamp(*min, *max);
-                            }
-                        }
+                        DagOp::Clamp { src, min, max } => scalars[*src as usize].clamp(*min, *max),
                         DagOp::Lerp {
                             alpha,
                             first,
                             second,
                         } => {
-                            let a_inv = dag.insts[*alpha as usize].y_invariant;
-                            let f_inv = dag.insts[*first as usize].y_invariant;
-                            let s_inv = dag.insts[*second as usize].y_invariant;
-                            let a_off = (*alpha as usize) * size_y;
-                            let f_off = (*first as usize) * size_y;
-                            let s_off = (*second as usize) * size_y;
-                            let a_s = scalars[*alpha as usize];
-                            let f_s = scalars[*first as usize];
-                            let s_s = scalars[*second as usize];
-                            for iy in 0..size_y {
-                                let a = if a_inv { a_s } else { regs[a_off + iy] };
-                                let f = if f_inv { f_s } else { regs[f_off + iy] };
-                                let s = if s_inv { s_s } else { regs[s_off + iy] };
-                                regs[dst_off + iy] = f + a * (s - f);
-                            }
+                            let a = scalars[*alpha as usize];
+                            let f = scalars[*first as usize];
+                            let s = scalars[*second as usize];
+                            f + a * (s - f)
                         }
                         DagOp::LerpConstFirst {
                             alpha,
                             first,
                             second,
                         } => {
-                            let a_inv = dag.insts[*alpha as usize].y_invariant;
-                            let s_inv = dag.insts[*second as usize].y_invariant;
-                            let a_off = (*alpha as usize) * size_y;
-                            let s_off = (*second as usize) * size_y;
-                            let a_s = scalars[*alpha as usize];
-                            let s_s = scalars[*second as usize];
-                            for iy in 0..size_y {
-                                let a = if a_inv { a_s } else { regs[a_off + iy] };
-                                let s = if s_inv { s_s } else { regs[s_off + iy] };
-                                regs[dst_off + iy] = *first + a * (s - *first);
-                            }
+                            let a = scalars[*alpha as usize];
+                            let s = scalars[*second as usize];
+                            *first + a * (s - *first)
                         }
                         DagOp::LerpConstSecond {
                             alpha,
                             first,
                             second,
                         } => {
-                            let a_inv = dag.insts[*alpha as usize].y_invariant;
-                            let f_inv = dag.insts[*first as usize].y_invariant;
-                            let a_off = (*alpha as usize) * size_y;
-                            let f_off = (*first as usize) * size_y;
-                            let a_s = scalars[*alpha as usize];
-                            let f_s = scalars[*first as usize];
-                            for iy in 0..size_y {
-                                let a = if a_inv { a_s } else { regs[a_off + iy] };
-                                let f = if f_inv { f_s } else { regs[f_off + iy] };
-                                regs[dst_off + iy] = f + a * (*second - f);
-                            }
+                            let a = scalars[*alpha as usize];
+                            let f = scalars[*first as usize];
+                            f + a * (*second - f)
                         }
                         DagOp::RangeChoice {
                             input,
@@ -759,24 +446,11 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                             in_range,
                             out_range,
                         } => {
-                            let i_inv = dag.insts[*input as usize].y_invariant;
-                            let a_inv = dag.insts[*in_range as usize].y_invariant;
-                            let b_inv = dag.insts[*out_range as usize].y_invariant;
-                            let i_off = (*input as usize) * size_y;
-                            let a_off = (*in_range as usize) * size_y;
-                            let b_off = (*out_range as usize) * size_y;
-                            let i_s = scalars[*input as usize];
-                            let a_s = scalars[*in_range as usize];
-                            let b_s = scalars[*out_range as usize];
-                            for iy in 0..size_y {
-                                let v = if i_inv { i_s } else { regs[i_off + iy] };
-                                regs[dst_off + iy] = if v >= *min_inc && v < *max_exc {
-                                    if a_inv { a_s } else { regs[a_off + iy] }
-                                } else if b_inv {
-                                    b_s
-                                } else {
-                                    regs[b_off + iy]
-                                };
+                            let v = scalars[*input as usize];
+                            if v >= *min_inc && v < *max_exc {
+                                scalars[*in_range as usize]
+                            } else {
+                                scalars[*out_range as usize]
                             }
                         }
                         DagOp::RangeChoiceConst {
@@ -786,14 +460,11 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                             in_range,
                             out_range,
                         } => {
-                            let i_off = (*input as usize) * size_y;
-                            for iy in 0..size_y {
-                                let v = regs[i_off + iy];
-                                regs[dst_off + iy] = if v >= *min_inc && v < *max_exc {
-                                    *in_range
-                                } else {
-                                    *out_range
-                                };
+                            let v = scalars[*input as usize];
+                            if v >= *min_inc && v < *max_exc {
+                                *in_range
+                            } else {
+                                *out_range
                             }
                         }
                         DagOp::SingleThreshold {
@@ -802,24 +473,10 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                             if_below,
                             if_above,
                         } => {
-                            let i_inv = dag.insts[*input as usize].y_invariant;
-                            let a_inv = dag.insts[*if_below as usize].y_invariant;
-                            let b_inv = dag.insts[*if_above as usize].y_invariant;
-                            let i_off = (*input as usize) * size_y;
-                            let a_off = (*if_below as usize) * size_y;
-                            let b_off = (*if_above as usize) * size_y;
-                            let i_s = scalars[*input as usize];
-                            let a_s = scalars[*if_below as usize];
-                            let b_s = scalars[*if_above as usize];
-                            for iy in 0..size_y {
-                                let v = if i_inv { i_s } else { regs[i_off + iy] };
-                                regs[dst_off + iy] = if v < *threshold {
-                                    if a_inv { a_s } else { regs[a_off + iy] }
-                                } else if b_inv {
-                                    b_s
-                                } else {
-                                    regs[b_off + iy]
-                                };
+                            if scalars[*input as usize] < *threshold {
+                                scalars[*if_below as usize]
+                            } else {
+                                scalars[*if_above as usize]
                             }
                         }
                         DagOp::IntervalSelect {
@@ -827,53 +484,391 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                             thresholds,
                             samplers,
                         } => {
-                            let i_inv = dag.insts[*input as usize].y_invariant;
-                            let i_off = (*input as usize) * size_y;
-                            let i_s = scalars[*input as usize];
-                            for iy in 0..size_y {
-                                let v = if i_inv { i_s } else { regs[i_off + iy] };
-                                let s_reg = samplers[eval_interval_index(thresholds, v)] as usize;
-                                regs[dst_off + iy] = if dag.insts[s_reg].y_invariant {
-                                    scalars[s_reg]
-                                } else {
-                                    regs[s_reg * size_y + iy]
-                                };
-                            }
+                            let idx = eval_interval_index(thresholds, scalars[*input as usize]);
+                            scalars[samplers[idx] as usize]
                         }
                         DagOp::PowConstBase { base, exp } => {
-                            let e_off = (*exp as usize) * size_y;
-                            for iy in 0..size_y {
-                                regs[dst_off + iy] = base.powf(regs[e_off + iy] as f64) as f32;
-                            }
+                            base.powf(scalars[*exp as usize] as f64) as f32
                         }
                         DagOp::PowConstExp { base, exp } => {
-                            let b_off = (*base as usize) * size_y;
-                            for iy in 0..size_y {
-                                regs[dst_off + iy] = (regs[b_off + iy] as f64).powf(*exp) as f32;
-                            }
+                            (scalars[*base as usize] as f64).powf(*exp) as f32
                         }
-                        DagOp::Spline(sp) => {
-                            for iy in 0..size_y {
-                                let val = sp.eval(&|reg| {
-                                    if dag.insts[reg as usize].y_invariant {
-                                        scalars[reg as usize]
-                                    } else {
-                                        regs[(reg as usize) * size_y + iy]
-                                    }
-                                });
-                                regs[dst_off + iy] = val;
+                        DagOp::Spline(sp) => sp.eval(&|reg| scalars[reg as usize]),
+                        DagOp::Slice {
+                            fixed_x,
+                            fixed_y,
+                            fixed_z,
+                            ..
+                        } => match &prepared[r] {
+                            PreparedNode::FullVolume(buf) => {
+                                let sx = if fixed_x.is_some() { 1 } else { size_x };
+                                let sy = if fixed_y.is_some() { 1 } else { size_y };
+                                let qx = if fixed_x.is_some() { 0 } else { ix };
+                                let qz = if fixed_z.is_some() { 0 } else { iz };
+                                buf[(qz * sx + qx) * sy]
                             }
-                        }
-                        DagOp::Const(_) => unreachable!(),
-                    }
+                            _ => 0.0,
+                        },
+                        DagOp::Interpolated { .. } => match &prepared[r] {
+                            PreparedNode::FullVolume(buf) => buf[col_base],
+                            PreparedNode::InterpolatedCoarse(pi) => {
+                                pi.eval_packet8(iz, ix, 0, size_y)[0]
+                            }
+                            _ => 0.0,
+                        },
+                    };
+                    scalars[r] = val;
                 }
 
-                let root = dag.root as usize;
-                if dag.insts[root].y_invariant {
+                if root_is_2d {
                     col_out.fill(scalars[root]);
-                } else {
-                    let roff = root * size_y;
-                    col_out.copy_from_slice(&regs[roff..roff + size_y]);
+                    return;
+                }
+
+                // --- Stage 3D: stream Y in fixed 8-lane L1-resident packets ---
+                let mut iy0 = 0usize;
+                while iy0 < size_y {
+                    let mut jit_idx = 0usize;
+                    let mut r = 0usize;
+                    while r < num_insts {
+                        if can_jit {
+                            while jit_idx < dag.jit_kernels.len()
+                                && dag.jit_kernels[jit_idx].end_inst <= r
+                            {
+                                jit_idx += 1;
+                            }
+                            if jit_idx < dag.jit_kernels.len()
+                                && dag.jit_kernels[jit_idx].start_inst == r
+                            {
+                                let kernel = &dag.jit_kernels[jit_idx];
+                                if plan.live[kernel.start_inst..kernel.end_inst]
+                                    .iter()
+                                    .all(|&l| l)
+                                {
+                                    kernel.execute_packet8(&mut slots, &scalars);
+                                    r = kernel.end_inst;
+                                    jit_idx += 1;
+                                    continue;
+                                }
+                                jit_idx += 1;
+                            }
+                        }
+
+                        if !plan.live[r] || dag.insts[r].y_invariant {
+                            r += 1;
+                            continue;
+                        }
+
+                        let out_pkt: [f32; 8] = match &dag.insts[r].op {
+                            DagOp::Interpolated { .. } => match &prepared[r] {
+                                PreparedNode::InterpolatedCoarse(pi) => {
+                                    pi.eval_packet8(iz, ix, iy0, size_y)
+                                }
+                                PreparedNode::FullVolume(buf) => {
+                                    let mut p = [0.0f32; 8];
+                                    for lane in 0..8 {
+                                        p[lane] = buf[col_base + (iy0 + lane).min(max_y)];
+                                    }
+                                    p
+                                }
+                                _ => [0.0f32; 8],
+                            },
+                            DagOp::Slice {
+                                fixed_x,
+                                fixed_y,
+                                fixed_z,
+                                ..
+                            } => match &prepared[r] {
+                                PreparedNode::FullVolume(buf) => {
+                                    let sx = if fixed_x.is_some() { 1 } else { size_x };
+                                    let sy = if fixed_y.is_some() { 1 } else { size_y };
+                                    let qx = if fixed_x.is_some() { 0 } else { ix };
+                                    let qz = if fixed_z.is_some() { 0 } else { iz };
+                                    let base = (qz * sx + qx) * sy;
+                                    if fixed_y.is_some() {
+                                        [buf[base]; 8]
+                                    } else {
+                                        let mut p = [0.0f32; 8];
+                                        for lane in 0..8 {
+                                            p[lane] = buf[base + (iy0 + lane).min(max_y)];
+                                        }
+                                        p
+                                    }
+                                }
+                                _ => [0.0f32; 8],
+                            },
+                            DagOp::Noise {
+                                layers,
+                                xz_scale,
+                                y_scale,
+                            } => match &prepared[r] {
+                                PreparedNode::NoiseStack(pns) => pns.eval_packet8(iz, ix, iy0),
+                                _ => {
+                                    let mut p = [0.0f32; 8];
+                                    for lane in 0..8 {
+                                        let by = min_y + ((iy0 + lane).min(max_y) as i32) * step_y;
+                                        p[lane] = eval_noise_layers_point(
+                                            layers,
+                                            bx as f64,
+                                            by as f64,
+                                            bz as f64,
+                                            *xz_scale,
+                                            *y_scale,
+                                        );
+                                    }
+                                    p
+                                }
+                            },
+                            DagOp::ShiftedXzNoise {
+                                shift_x,
+                                shift_z,
+                                layers,
+                                xz_scale,
+                                y_scale,
+                            } => {
+                                let sx_p = load_pkt(&dag.insts, &slots, &scalars, *shift_x);
+                                let sz_p = load_pkt(&dag.insts, &slots, &scalars, *shift_z);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    let by = min_y + ((iy0 + lane).min(max_y) as i32) * step_y;
+                                    p[lane] = eval_noise_layers_point(
+                                        layers,
+                                        bx as f64 + sx_p[lane] as f64,
+                                        by as f64,
+                                        bz as f64 + sz_p[lane] as f64,
+                                        *xz_scale,
+                                        *y_scale,
+                                    );
+                                }
+                                p
+                            }
+                            DagOp::ShiftedXyzNoise {
+                                shift_x,
+                                shift_y,
+                                shift_z,
+                                layers,
+                                xz_scale,
+                                y_scale,
+                            } => {
+                                let sx_p = load_pkt(&dag.insts, &slots, &scalars, *shift_x);
+                                let sy_p = load_pkt(&dag.insts, &slots, &scalars, *shift_y);
+                                let sz_p = load_pkt(&dag.insts, &slots, &scalars, *shift_z);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    let by = min_y + ((iy0 + lane).min(max_y) as i32) * step_y;
+                                    p[lane] = eval_noise_layers_point(
+                                        layers,
+                                        bx as f64 + sx_p[lane] as f64,
+                                        by as f64 + sy_p[lane] as f64,
+                                        bz as f64 + sz_p[lane] as f64,
+                                        *xz_scale,
+                                        *y_scale,
+                                    );
+                                }
+                                p
+                            }
+                            DagOp::GradientClamped {
+                                from_coord,
+                                min_coord,
+                                max_coord,
+                                from_val,
+                                factor,
+                                ..
+                            } => {
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    let by = min_y + ((iy0 + lane).min(max_y) as i32) * step_y;
+                                    let delta = by.clamp(*min_coord, *max_coord) - *from_coord;
+                                    p[lane] = *from_val + (delta as f32) * *factor;
+                                }
+                                p
+                            }
+                            DagOp::Unary { op, src, param } => {
+                                let s = load_pkt(&dag.insts, &slots, &scalars, *src);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = apply_unary(*op, s[lane], *param);
+                                }
+                                p
+                            }
+                            DagOp::Binary { op, lhs, rhs } => {
+                                let l = load_pkt(&dag.insts, &slots, &scalars, *lhs);
+                                let r_v = load_pkt(&dag.insts, &slots, &scalars, *rhs);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = apply_binary(*op, l[lane], r_v[lane]);
+                                }
+                                p
+                            }
+                            DagOp::BinaryConst { op, src, c } => {
+                                let s = load_pkt(&dag.insts, &slots, &scalars, *src);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = apply_binary(*op, s[lane], *c);
+                                }
+                                p
+                            }
+                            DagOp::Clamp { src, min, max } => {
+                                let s = load_pkt(&dag.insts, &slots, &scalars, *src);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = s[lane].clamp(*min, *max);
+                                }
+                                p
+                            }
+                            DagOp::Lerp {
+                                alpha,
+                                first,
+                                second,
+                            } => {
+                                let a = load_pkt(&dag.insts, &slots, &scalars, *alpha);
+                                let f = load_pkt(&dag.insts, &slots, &scalars, *first);
+                                let s = load_pkt(&dag.insts, &slots, &scalars, *second);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = f[lane] + a[lane] * (s[lane] - f[lane]);
+                                }
+                                p
+                            }
+                            DagOp::LerpConstFirst {
+                                alpha,
+                                first,
+                                second,
+                            } => {
+                                let a = load_pkt(&dag.insts, &slots, &scalars, *alpha);
+                                let s = load_pkt(&dag.insts, &slots, &scalars, *second);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = *first + a[lane] * (s[lane] - *first);
+                                }
+                                p
+                            }
+                            DagOp::LerpConstSecond {
+                                alpha,
+                                first,
+                                second,
+                            } => {
+                                let a = load_pkt(&dag.insts, &slots, &scalars, *alpha);
+                                let f = load_pkt(&dag.insts, &slots, &scalars, *first);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = f[lane] + a[lane] * (*second - f[lane]);
+                                }
+                                p
+                            }
+                            DagOp::RangeChoice {
+                                input,
+                                min_inc,
+                                max_exc,
+                                in_range,
+                                out_range,
+                            } => {
+                                let v = load_pkt(&dag.insts, &slots, &scalars, *input);
+                                let a = load_pkt(&dag.insts, &slots, &scalars, *in_range);
+                                let b = load_pkt(&dag.insts, &slots, &scalars, *out_range);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = if v[lane] >= *min_inc && v[lane] < *max_exc {
+                                        a[lane]
+                                    } else {
+                                        b[lane]
+                                    };
+                                }
+                                p
+                            }
+                            DagOp::RangeChoiceConst {
+                                input,
+                                min_inc,
+                                max_exc,
+                                in_range,
+                                out_range,
+                            } => {
+                                let v = load_pkt(&dag.insts, &slots, &scalars, *input);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = if v[lane] >= *min_inc && v[lane] < *max_exc {
+                                        *in_range
+                                    } else {
+                                        *out_range
+                                    };
+                                }
+                                p
+                            }
+                            DagOp::SingleThreshold {
+                                input,
+                                threshold,
+                                if_below,
+                                if_above,
+                            } => {
+                                let v = load_pkt(&dag.insts, &slots, &scalars, *input);
+                                let a = load_pkt(&dag.insts, &slots, &scalars, *if_below);
+                                let b = load_pkt(&dag.insts, &slots, &scalars, *if_above);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = if v[lane] < *threshold {
+                                        a[lane]
+                                    } else {
+                                        b[lane]
+                                    };
+                                }
+                                p
+                            }
+                            DagOp::IntervalSelect {
+                                input,
+                                thresholds,
+                                samplers,
+                            } => {
+                                let v = load_pkt(&dag.insts, &slots, &scalars, *input);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    let s_reg =
+                                        samplers[eval_interval_index(thresholds, v[lane])] as usize;
+                                    p[lane] = if dag.insts[s_reg].y_invariant {
+                                        scalars[s_reg]
+                                    } else {
+                                        slots[s_reg][lane]
+                                    };
+                                }
+                                p
+                            }
+                            DagOp::PowConstBase { base, exp } => {
+                                let e = load_pkt(&dag.insts, &slots, &scalars, *exp);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = base.powf(e[lane] as f64) as f32;
+                                }
+                                p
+                            }
+                            DagOp::PowConstExp { base, exp } => {
+                                let b = load_pkt(&dag.insts, &slots, &scalars, *base);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = (b[lane] as f64).powf(*exp) as f32;
+                                }
+                                p
+                            }
+                            DagOp::Spline(sp) => {
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = sp.eval(&|reg| {
+                                        if dag.insts[reg as usize].y_invariant {
+                                            scalars[reg as usize]
+                                        } else {
+                                            slots[reg as usize][lane]
+                                        }
+                                    });
+                                }
+                                p
+                            }
+                            DagOp::Const(c) => [*c; 8],
+                        };
+                        slots[r] = out_pkt;
+                        r += 1;
+                    }
+
+                    let rem = (size_y - iy0).min(8);
+                    col_out[iy0..iy0 + rem].copy_from_slice(&slots[root][..rem]);
+                    iy0 += 8;
                 }
             });
         });
@@ -892,3 +887,17 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
     }
 }
 
+#[inline(always)]
+fn load_pkt(
+    insts: &[super::ir::DagInst],
+    slots: &[[f32; 8]],
+    scalars: &[f32],
+    reg: u16,
+) -> [f32; 8] {
+    let ri = reg as usize;
+    if insts[ri].y_invariant {
+        [scalars[ri]; 8]
+    } else {
+        slots[ri]
+    }
+}

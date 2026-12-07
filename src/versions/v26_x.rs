@@ -37,13 +37,6 @@ impl VersionProfile for Profile26X {
                 description: "BlockLightEngine -> LightingNative off-heap BFS",
             },
             VersionHookSpec {
-                module: CremaModule::Collision,
-                target_class: "net/minecraft/world/entity/LivingEntity",
-                target_method: "pushEntities",
-                target_descriptor: "()V",
-                description: "LivingEntity.pushEntities -> CollisionNative spatial hash",
-            },
-            VersionHookSpec {
                 module: CremaModule::Compression,
                 target_class: "net/minecraft/network/CompressionEncoder",
                 target_method: "encode",

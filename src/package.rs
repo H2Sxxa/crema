@@ -65,12 +65,10 @@ pub const MC26_CONFIG_SCREEN: &str = pkg!("mc26/CremaMc26ConfigScreen");
 // ---------------------------------------------------------------------------
 pub const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 pub const ENGINE_LIGHTING: &str = pkg!("engine/LightingNative");
-pub const ENGINE_COLLISION: &str = pkg!("engine/CollisionNative");
 pub const ENGINE_COMPRESSION: &str = pkg!("engine/CompressionNative");
 pub const ENGINE_DEFLATE_STREAM: &str = pkg!("engine/CremaDeflateOutputStream");
 pub const ENGINE_BITSTORAGE: &str = pkg!("engine/BitStorageNative");
 pub const ENGINE_MESHING: &str = pkg!("engine/MeshingNative");
-pub const ENGINE_PATHFINDER: &str = pkg!("engine/PathfinderNative");
 
 // ---------------------------------------------------------------------------
 // Version-partitioned declarative Mixin classes
@@ -103,7 +101,6 @@ pub const MIXIN_MC26_INTERPOLATED_SAMPLER: &str = pkg!("mixin/mc26/InterpolatedS
 pub const MIXIN_MC26_LIGHT_SCAN: &str = pkg!("mixin/mc26/LightSourceScanMixin");
 pub const MIXIN_MC26_SKY_LIGHT_SOURCES: &str = pkg!("mixin/mc26/SkyLightSourcesMixin");
 pub const MIXIN_MC26_BLOCK_LIGHT_PROPAGATE: &str = pkg!("mixin/mc26/BlockLightPropagateMixin");
-pub const MIXIN_MC26_ENTITY_COLLISION: &str = pkg!("mixin/mc26/EntitySectionCollisionMixin");
 pub const MIXIN_MC26_VIS_GRAPH: &str = pkg!("mixin/mc26/VisGraphMixin");
 pub const MIXIN_MC26_SECTION_COMPILER: &str = pkg!("mixin/mc26/SectionCompilerMixin");
 pub const MIXIN_MC26_HUD_OVERLAY: &str = pkg!("mixin/mc26/HudOverlayMixin");

@@ -18,7 +18,6 @@ pub struct CremaConfig {
     pub master_enabled: bool,
     pub noise_enabled: bool,
     pub lighting_enabled: bool,
-    pub collision_enabled: bool,
     pub compression_enabled: bool,
     pub bitstorage_enabled: bool,
     pub meshing_enabled: bool,
@@ -32,7 +31,6 @@ pub struct CremaConfig {
 pub enum CremaModule {
     Noise,
     Lighting,
-    Collision,
     Compression,
     BitStorage,
     Meshing,
@@ -48,7 +46,6 @@ impl CremaModule {
         match self {
             Self::Noise => CremaConfig::noise_enabled(),
             Self::Lighting => CremaConfig::lighting_enabled(),
-            Self::Collision => CremaConfig::collision_enabled(),
             Self::Compression => CremaConfig::compression_enabled(),
             Self::BitStorage => CremaConfig::bitstorage_enabled(),
             Self::Meshing => CremaConfig::meshing_enabled(),
@@ -61,7 +58,6 @@ impl CremaModule {
         match name.trim().to_ascii_lowercase().as_str() {
             "noise" => Some(Self::Noise),
             "lighting" => Some(Self::Lighting),
-            "collision" => Some(Self::Collision),
             "compression" => Some(Self::Compression),
             "bitstorage" => Some(Self::BitStorage),
             "meshing" => Some(Self::Meshing),
@@ -78,7 +74,6 @@ const DEFAULT_CONFIG_TOML: &str = r#"# Crema modular acceleration configuration
 master_enabled = true
 noise_enabled = true
 lighting_enabled = true
-collision_enabled = true
 compression_enabled = true
 bitstorage_enabled = true
 meshing_enabled = true
@@ -104,7 +99,6 @@ pub fn apply_defaults() {
     CremaConfig::set_master_enabled(true);
     CremaConfig::set_noise_enabled(true);
     CremaConfig::set_lighting_enabled(true);
-    CremaConfig::set_collision_enabled(true);
     CremaConfig::set_compression_enabled(true);
     CremaConfig::set_bitstorage_enabled(true);
     CremaConfig::set_meshing_enabled(true);
@@ -164,11 +158,6 @@ fn parse_and_apply(contents: &str) {
                     CremaConfig::set_lighting_enabled(b);
                 }
             }
-            "collision_enabled" => {
-                if let Some(b) = parse_bool(val) {
-                    CremaConfig::set_collision_enabled(b);
-                }
-            }
             "compression_enabled" => {
                 if let Some(b) = parse_bool(val) {
                     CremaConfig::set_compression_enabled(b);
@@ -220,7 +209,6 @@ pub fn serialize_current_config() -> String {
 master_enabled = {}\n\
 noise_enabled = {}\n\
 lighting_enabled = {}\n\
-collision_enabled = {}\n\
 compression_enabled = {}\n\
 bitstorage_enabled = {}\n\
 meshing_enabled = {}\n\
@@ -231,7 +219,6 @@ worker_threads = {}\n",
         CremaConfig::master_enabled(),
         CremaConfig::noise_enabled(),
         CremaConfig::lighting_enabled(),
-        CremaConfig::collision_enabled(),
         CremaConfig::compression_enabled(),
         CremaConfig::bitstorage_enabled(),
         CremaConfig::meshing_enabled(),
@@ -289,7 +276,6 @@ pub fn get_module_enabled(module_name: String) -> bool {
         _ => match CremaModule::from_name(&module_name) {
             Some(CremaModule::Noise) => CremaConfig::noise_enabled(),
             Some(CremaModule::Lighting) => CremaConfig::lighting_enabled(),
-            Some(CremaModule::Collision) => CremaConfig::collision_enabled(),
             Some(CremaModule::Compression) => CremaConfig::compression_enabled(),
             Some(CremaModule::BitStorage) => CremaConfig::bitstorage_enabled(),
             Some(CremaModule::Meshing) => CremaConfig::meshing_enabled(),
@@ -312,7 +298,6 @@ pub fn set_module_enabled(module_name: String, enabled: bool) -> bool {
             match module {
                 CremaModule::Noise => CremaConfig::set_noise_enabled(enabled),
                 CremaModule::Lighting => CremaConfig::set_lighting_enabled(enabled),
-                CremaModule::Collision => CremaConfig::set_collision_enabled(enabled),
                 CremaModule::Compression => CremaConfig::set_compression_enabled(enabled),
                 CremaModule::BitStorage => CremaConfig::set_bitstorage_enabled(enabled),
                 CremaModule::Meshing => CremaConfig::set_meshing_enabled(enabled),

@@ -37,13 +37,6 @@ impl VersionProfile for Profile1_20_1 {
                     description: "BlockLightEngine propagation -> LightingNative off-heap BFS",
                 },
                 VersionHookSpec {
-                    module: CremaModule::Collision,
-                    target_class: "net/minecraft/class_1309",
-                    target_method: "method_6070",
-                    target_descriptor: "()V",
-                    description: "LivingEntity.tickCramming -> CollisionNative spatial hash",
-                },
-                VersionHookSpec {
                     module: CremaModule::Compression,
                     target_class: "net/minecraft/class_2532",
                     target_method: "encode",
@@ -79,13 +72,6 @@ impl VersionProfile for Profile1_20_1 {
                     target_method: if mapping == MappingKind::Srg { "m_75812_" } else { "propagateIncrease" },
                     target_descriptor: "(JJI)V",
                     description: "BlockLightEngine propagation -> LightingNative off-heap BFS",
-                },
-                VersionHookSpec {
-                    module: CremaModule::Collision,
-                    target_class: "net/minecraft/world/entity/LivingEntity",
-                    target_method: if mapping == MappingKind::Srg { "m_6138_" } else { "pushEntities" },
-                    target_descriptor: "()V",
-                    description: "LivingEntity.pushEntities -> CollisionNative spatial hash",
                 },
                 VersionHookSpec {
                     module: CremaModule::Compression,

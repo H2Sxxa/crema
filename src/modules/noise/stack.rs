@@ -185,6 +185,7 @@ struct PreparedLayer<'a> {
     w: Vec<f32>,
     /// Precomputed contiguous `(yi, start, end)` runs for branchless AVX2 inner loops.
     y_runs: Vec<(usize, usize, usize)>,
+    yi: Vec<usize>,
     yf_grad: Vec<f32>,
     v: Vec<f32>,
 }
@@ -274,6 +275,7 @@ impl<'a> PreparedLayer<'a> {
             zf,
             w,
             y_runs,
+            yi,
             yf_grad,
             v,
         }
@@ -369,6 +371,149 @@ unsafe fn eval_prepared_layers_column_avx2(
 ) {
     for layer in layers {
         eval_prepared_layer_column_scalar(layer, iz, ix, col);
+    }
+}
+
+/// Precomputed multi-octave Perlin tables for zero-allocation L1-hot 8-lane packet evaluation.
+pub struct PreparedNoiseStack<'a> {
+    layers: Vec<PreparedLayer<'a>>,
+    size_y: usize,
+    use_avx2: bool,
+}
+
+impl<'a> PreparedNoiseStack<'a> {
+    pub fn prepare(layers: &'a [NoiseLayerSpec], grid: VolumeGrid, scale: NoiseScale) -> Self {
+        let prepared = layers
+            .iter()
+            .map(|l| PreparedLayer::prepare(l, grid, scale))
+            .collect();
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let use_avx2 = std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma");
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let use_avx2 = false;
+        Self {
+            layers: prepared,
+            size_y: grid.size.y,
+            use_avx2,
+        }
+    }
+
+    #[inline(always)]
+    fn eval_packet8_inner(&self, iz: usize, ix: usize, iy0: usize) -> [f32; 8] {
+        let mut out = [0.0f32; 8];
+        if self.size_y == 0 {
+            return out;
+        }
+        let max_y = self.size_y - 1;
+        let ys: [usize; 8] = [
+            iy0.min(max_y),
+            (iy0 + 1).min(max_y),
+            (iy0 + 2).min(max_y),
+            (iy0 + 3).min(max_y),
+            (iy0 + 4).min(max_y),
+            (iy0 + 5).min(max_y),
+            (iy0 + 6).min(max_y),
+            (iy0 + 7).min(max_y),
+        ];
+
+        for layer in &self.layers {
+            let p = layer.perm;
+            let xi = layer.xi[ix];
+            let xf = layer.xf[ix];
+            let xf1 = xf - 1.0;
+            let u = layer.u[ix];
+
+            let zi = layer.zi[iz];
+            let zf = layer.zf[iz];
+            let zf1 = zf - 1.0;
+            let w = layer.w[iz];
+
+            let px0 = p[xi] as usize;
+            let px1 = p[xi + 1] as usize;
+            let amp = layer.amplitude;
+
+            let mut cur_yi = usize::MAX;
+            let mut bot_xz = 0.0f32;
+            let mut bot_y = 0.0f32;
+            let mut top_xz = 0.0f32;
+            let mut top_y = 0.0f32;
+
+            for lane in 0..8 {
+                let iy = ys[lane];
+                let yi = layer.yi[iy];
+                if yi != cur_yi {
+                    cur_yi = yi;
+                    let a = px0 + yi;
+                    let b = px1 + yi;
+                    let aa = p[a] as usize + zi;
+                    let ab = p[a + 1] as usize + zi;
+                    let ba = p[b] as usize + zi;
+                    let bb = p[b + 1] as usize + zi;
+
+                    let h000 = p[aa];
+                    let h100 = p[ba];
+                    let h010 = p[ab];
+                    let h110 = p[bb];
+                    let h001 = p[aa + 1];
+                    let h101 = p[ba + 1];
+                    let h011 = p[ab + 1];
+                    let h111 = p[bb + 1];
+
+                    let b0_xz =
+                        lerp_f32(u, grad_dot_xz_f32(h000, xf, zf), grad_dot_xz_f32(h100, xf1, zf));
+                    let b1_xz = lerp_f32(
+                        u,
+                        grad_dot_xz_f32(h001, xf, zf1),
+                        grad_dot_xz_f32(h101, xf1, zf1),
+                    );
+                    bot_xz = lerp_f32(w, b0_xz, b1_xz);
+
+                    let b0_y = lerp_f32(u, grad_y_f32(h000), grad_y_f32(h100));
+                    let b1_y = lerp_f32(u, grad_y_f32(h001), grad_y_f32(h101));
+                    bot_y = lerp_f32(w, b0_y, b1_y);
+
+                    let t0_xz =
+                        lerp_f32(u, grad_dot_xz_f32(h010, xf, zf), grad_dot_xz_f32(h110, xf1, zf));
+                    let t1_xz = lerp_f32(
+                        u,
+                        grad_dot_xz_f32(h011, xf, zf1),
+                        grad_dot_xz_f32(h111, xf1, zf1),
+                    );
+                    top_xz = lerp_f32(w, t0_xz, t1_xz);
+
+                    let t0_y = lerp_f32(u, grad_y_f32(h010), grad_y_f32(h110));
+                    let t1_y = lerp_f32(u, grad_y_f32(h011), grad_y_f32(h111));
+                    top_y = lerp_f32(w, t0_y, t1_y);
+                }
+
+                let yf = layer.yf_grad[iy];
+                let v = layer.v[iy];
+                let y_bot = bot_y.mul_add(yf, bot_xz);
+                let y_top = top_y.mul_add(yf - 1.0, top_xz);
+                let sample = v.mul_add(y_top - y_bot, y_bot);
+                out[lane] = sample.mul_add(amp, out[lane]);
+            }
+        }
+        out
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[target_feature(enable = "avx2", enable = "fma")]
+    unsafe fn eval_packet8_avx2(&self, iz: usize, ix: usize, iy0: usize) -> [f32; 8] {
+        self.eval_packet8_inner(iz, ix, iy0)
+    }
+
+    /// Evaluates 8 contiguous Y voxels starting at `iy0` (clamping tail lanes to `size_y - 1`)
+    /// directly into an L1-resident `[f32; 8]` packet with zero heap allocation.
+    #[inline]
+    pub fn eval_packet8(&self, iz: usize, ix: usize, iy0: usize) -> [f32; 8] {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if self.use_avx2 {
+            // SAFETY: Runtime feature check confirmed AVX2 + FMA support.
+            return unsafe { self.eval_packet8_avx2(iz, ix, iy0) };
+        }
+        self.eval_packet8_inner(iz, ix, iy0)
     }
 }
 

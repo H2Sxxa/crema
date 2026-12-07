@@ -135,12 +135,14 @@ fn compile_sub_dag<'local>(
         .iter()
         .filter(|i| matches!(i.op, DagOp::Interpolated { .. }))
         .count();
+    let jit_kernels = super::jit::compile_dag_kernels(&sub.insts, root);
     Ok(Some(Arc::new(CompiledDag {
         insts: sub.insts,
         root,
         has_blend_density: sub.has_blend_density,
         hoisted_2d_count,
         interp_count,
+        jit_kernels,
     })))
 }
 
@@ -755,14 +757,16 @@ pub(super) fn get_or_compile_dag<'a>(
                 .iter()
                 .filter(|i| matches!(i.op, DagOp::Interpolated { .. }))
                 .count();
+            let jit_kernels = super::jit::compile_dag_kernels(&state.insts, root);
             let n = COMPILED_LOG_COUNT.fetch_add(1, Ordering::Relaxed);
             if n < 8 {
                 eprintln!(
-                    "[crema] compiled DensitySampler DAG #{}: {} ops ({} 2D-hoisted, {} interpolated)",
+                    "[crema] compiled DensitySampler DAG #{}: {} ops ({} 2D-hoisted, {} interpolated, {} x64-JIT kernels)",
                     n + 1,
                     state.insts.len(),
                     hoisted_2d_count,
                     interp_count,
+                    jit_kernels.len(),
                 );
             }
             Some(Arc::new(CompiledDag {
@@ -771,6 +775,7 @@ pub(super) fn get_or_compile_dag<'a>(
                 has_blend_density: state.has_blend_density,
                 hoisted_2d_count,
                 interp_count,
+                jit_kernels,
             }))
         }
         _ => {

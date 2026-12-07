@@ -49,7 +49,7 @@ pub(super) fn grad_y_f32(hash: u8) -> f32 {
 }
 
 #[inline(always)]
-pub(super) fn lerp_f32(t: f32, a: f32, b: f32) -> f32 {
+pub fn lerp_f32(t: f32, a: f32, b: f32) -> f32 {
     t.mul_add(b - a, a)
 }
 

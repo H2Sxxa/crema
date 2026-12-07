@@ -96,70 +96,6 @@ pub trait McCountConsumer {
 }
 
 // ---------------------------------------------------------------------------
-// Entity / AABB / EntitySection (Collision)
-// ---------------------------------------------------------------------------
-
-#[mocha_bind("net/minecraft/world/phys/AABB")]
-pub trait McAabb {
-    #[field("minX")]
-    fn min_x(&self) -> f64;
-    #[field("minY")]
-    fn min_y(&self) -> f64;
-    #[field("minZ")]
-    fn min_z(&self) -> f64;
-    #[field("maxX")]
-    fn max_x(&self) -> f64;
-    #[field("maxY")]
-    fn max_y(&self) -> f64;
-    #[field("maxZ")]
-    fn max_z(&self) -> f64;
-}
-
-#[mocha_bind("net/minecraft/world/entity/Entity")]
-pub trait McEntity {
-    #[field("bb")]
-    fn bb(&self) -> McAabb;
-}
-
-#[mocha_bind(interface = "net/minecraft/world/level/entity/EntityAccess")]
-pub trait McEntityAccess {
-    #[rename("getBoundingBox")]
-    fn get_bounding_box(&self) -> McAabb;
-}
-
-#[mocha_bind("net/minecraft/util/ClassInstanceMultiMap")]
-pub trait McClassInstanceMultiMap {
-    #[field("allInstances", descriptor = "Ljava/util/List;")]
-    fn all_instances(&self) -> Object;
-}
-
-#[mocha_bind("net/minecraft/world/level/entity/EntitySection")]
-pub trait McEntitySection {
-    #[field("storage")]
-    fn storage(&self) -> McClassInstanceMultiMap;
-
-    fn size(&self) -> i32;
-}
-
-#[mocha_bind("net/minecraft/util/Continuation")]
-pub trait McContinuation {
-    #[rename("shouldAbort")]
-    fn should_abort(&self) -> bool;
-
-    #[field("CONTINUE", descriptor = "Lnet/minecraft/util/Continuation;")]
-    fn continue_val() -> McContinuation;
-
-    #[field("ABORT", descriptor = "Lnet/minecraft/util/Continuation;")]
-    fn abort_val() -> McContinuation;
-}
-
-#[mocha_bind(interface = "net/minecraft/util/AbortableIterationConsumer")]
-pub trait McAbortableIterationConsumer {
-    #[rename("accept")]
-    fn accept_mc26(&self, item: Object) -> McContinuation;
-}
-
-// ---------------------------------------------------------------------------
 // Chunk / BlockState / MutableBlockPos (Lighting)
 // ---------------------------------------------------------------------------
 
@@ -543,32 +479,6 @@ pub trait McLevel {
 
     #[rename("updateNeighborsAt")]
     fn update_neighbors_at(&self, pos: McBlockPos, block: McBlock);
-}
-
-// ---------------------------------------------------------------------------
-// MC 26.3 PathFinder / BinaryHeap / Node
-// ---------------------------------------------------------------------------
-
-#[mocha_bind("net/minecraft/world/level/pathfinder/Node")]
-pub trait McPathNode {
-    #[field("x")]
-    fn x(&self) -> i32;
-    #[field("y")]
-    fn y(&self) -> i32;
-    #[field("z")]
-    fn z(&self) -> i32;
-    #[field("heapIdx")]
-    fn heap_idx(&self) -> i32;
-    #[field("f")]
-    fn f(&self) -> f32;
-}
-
-#[mocha_bind("net/minecraft/world/level/pathfinder/BinaryHeap")]
-pub trait McBinaryHeap {
-    #[field("heap", descriptor = "[Lnet/minecraft/world/level/pathfinder/Node;")]
-    fn heap(&self) -> Array<Object>;
-    #[field("size")]
-    fn size(&self) -> i32;
 }
 
 // ---------------------------------------------------------------------------
