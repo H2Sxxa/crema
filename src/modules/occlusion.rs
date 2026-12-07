@@ -26,8 +26,9 @@ const W2: usize = W1 / 4; // 8
 const H2: usize = H1.div_ceil(4); // 5
 
 const MIN_OCCLUDERS: usize = 8;
-const MAX_OCCLUDERS: usize = 96;
+const MAX_OCCLUDERS: usize = 160;
 const MIN_TEST_DIST_SQ: f32 = 24.0 * 24.0;
+const MAX_OCCLUDER_DIST_SQ: f32 = 384.0 * 384.0;
 const OCCLUDER_RADIUS: f32 = 7.5;
 const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
@@ -240,7 +241,7 @@ impl VoxelHiZ {
             let ry = ((sy as f64) * 16.0 + 8.0 - cam_y) as f32;
             let rz = ((sz as f64) * 16.0 + 8.0 - cam_z) as f32;
             let d2 = rx * rx + ry * ry + rz * rz;
-            if d2 < MIN_TEST_DIST_SQ || d2 > 256.0 * 256.0 {
+            if d2 < MIN_TEST_DIST_SQ || d2 > MAX_OCCLUDER_DIST_SQ {
                 continue;
             }
             let cw = m[3] * rx + m[7] * ry + m[11] * rz + m[15];
@@ -452,13 +453,16 @@ trait OcclusionScratchFields {
     fn set_solid(val: mocha_jvm::Array<i8>);
     #[field("cremaVis", setter)]
     fn set_vis(val: mocha_jvm::Array<i8>);
+    #[field("cremaCap", setter)]
+    fn set_cap(val: i32);
 }
 
-/// One-time initializer allocating reusable off-loop primitive scratch arrays for
-/// `SectionOcclusionGraphMixin` so every subsequent frame runs with 0 JNI and 0 GC.
+/// Allocates or dynamically grows reusable primitive scratch arrays for
+/// `SectionOcclusionGraphMixin` (handles 12, 32, 64, and 128+ render distances)
+/// so steady-state frames run with 0 JNI and 0 GC.
 #[mocha_native(class = crate::package::ENGINE_MESHING)]
 pub fn init_occlusion_scratch(ctx: &mut NativeContext, capacity: i32) -> Result<bool, NativeError> {
-    let cap = capacity.clamp(64, 16_384);
+    let cap = capacity.clamp(64, 262_144);
     let mut env = ctx.env()?;
     let mat16 = env.new_float_array(16)?;
     let nodes = env.new_long_array(cap)?;
@@ -467,7 +471,8 @@ pub fn init_occlusion_scratch(ctx: &mut NativeContext, capacity: i32) -> Result<
     OcclusionScratchFields::set_nodes(&mut env, &nodes)?;
     OcclusionScratchFields::set_solid(&mut env, &solid)?;
     OcclusionScratchFields::set_vis(&mut env, &vis)?;
-    // Publish `mat16` last so JVM checks `cremaMat16 == null` safely.
     OcclusionScratchFields::set_mat16(&mut env, &mat16)?;
+    // Publish `cremaCap` last so JVM never indexes past allocated scratch length.
+    OcclusionScratchFields::set_cap(&mut env, cap)?;
     Ok(true)
 }

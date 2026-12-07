@@ -99,6 +99,8 @@ pub mod mc26_occlusion_graph_mixin {
     pub static mut CREMA_SOLID: Array<i8> = null;
     #[rename("cremaVis")]
     pub static mut CREMA_VIS: Array<i8> = null;
+    #[rename("cremaCap")]
+    pub static mut CREMA_CAP: i32 = 0;
 
     pub fn new() {}
 
@@ -119,12 +121,12 @@ pub mod mc26_occlusion_graph_mixin {
             if CremaConfig::meshing_enabled() {
                 let n: i32 = JavaList::size(out_sections);
                 if n >= 64 {
-                    if n <= 4096 {
-                        let mat_check: Array<f32> = CREMA_MAT16;
-                        if mat_check == null {
-                            occlusion::init_occlusion_scratch(4096);
+                    if n <= 262144 {
+                        if n > CREMA_CAP {
+                            occlusion::init_occlusion_scratch(n + 1024);
                         }
-                        let mat16: Array<f32> = CREMA_MAT16;
+                        if n <= CREMA_CAP {
+                            let mat16: Array<f32> = CREMA_MAT16;
                         if mat16 != null {
                             let vp: JomlMatrix4f = McFrustum::crema_matrix(frustum);
                             JomlMatrix4f::get(vp, mat16);
@@ -182,6 +184,7 @@ pub mod mc26_occlusion_graph_mixin {
                                     k = k - 1;
                                 }
                             }
+                        }
                         }
                     }
                 }
