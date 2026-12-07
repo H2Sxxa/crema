@@ -27,6 +27,8 @@
     "mc26.BlockLightPropagateMixin",
     "mc26.VisGraphMixin",
     "mc26.SectionCompilerMixin",
+    "mc26.FrustumMixin",
+    "mc26.SectionOcclusionGraphMixin",
     "mc26.HudOverlayMixin"
   ],
   "injectors": {

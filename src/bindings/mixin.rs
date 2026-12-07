@@ -56,6 +56,10 @@ pub trait JavaSet {}
 #[mocha_bind(interface = "java/util/List")]
 pub trait JavaList {
     fn add(&self, item: Object) -> bool;
+    fn size(&self) -> i32;
+    fn get(&self, index: i32) -> Object;
+    fn set(&self, index: i32, elem: Object) -> Object;
+    fn remove(&self, index: i32) -> Object;
 }
 
 /// `java.io.InputStream`.

@@ -561,12 +561,15 @@ pub fn add_noise_stack_to_volume_f32(
         }
     };
 
-    // Parallelize across `(z, x)` columns whenever total work justifies Rayon dispatch.
-    if total.saturating_mul(layers.len()) >= 2048 && size_x * size_z >= 4 {
-        values[..total]
-            .par_chunks_mut(size_y)
-            .enumerate()
-            .for_each(|(col_idx, col)| eval_col(col_idx, col));
+    let (_guard, par_pool) =
+        crate::pool::enter_adaptive(total.saturating_mul(layers.len()) >= 2048 && size_x * size_z >= 4);
+    if let Some(pool) = par_pool {
+        pool.install(|| {
+            values[..total]
+                .par_chunks_mut(size_y)
+                .enumerate()
+                .for_each(|(col_idx, col)| eval_col(col_idx, col));
+        });
     } else {
         for (col_idx, col) in values[..total].chunks_mut(size_y).enumerate() {
             eval_col(col_idx, col);

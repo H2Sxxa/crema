@@ -154,11 +154,14 @@ pub fn trilinear_interpolate_volume_f32(
         }
     };
 
-    if total >= 8192 && d_sx * d_sz >= 4 {
-        dst[..total]
-            .par_chunks_mut(d_sy)
-            .enumerate()
-            .for_each(|(col_idx, col)| eval_col(col_idx, col));
+    let (_guard, par_pool) = crate::pool::enter_adaptive(total >= 8192 && d_sx * d_sz >= 4);
+    if let Some(pool) = par_pool {
+        pool.install(|| {
+            dst[..total]
+                .par_chunks_mut(d_sy)
+                .enumerate()
+                .for_each(|(col_idx, col)| eval_col(col_idx, col));
+        });
     } else {
         for (col_idx, col) in dst[..total].chunks_mut(d_sy).enumerate() {
             eval_col(col_idx, col);

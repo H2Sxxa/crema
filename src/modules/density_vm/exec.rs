@@ -925,11 +925,14 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
         });
     };
 
-    if num_cols >= 16 && total >= 4096 {
-        dst[..total]
-            .par_chunks_exact_mut(size_y)
-            .enumerate()
-            .for_each(|(col_idx, col_out)| eval_col(col_idx, col_out));
+    let (_guard, par_pool) = crate::pool::enter_adaptive(num_cols >= 16 && total >= 4096);
+    if let Some(pool) = par_pool {
+        pool.install(|| {
+            dst[..total]
+                .par_chunks_exact_mut(size_y)
+                .enumerate()
+                .for_each(|(col_idx, col_out)| eval_col(col_idx, col_out));
+        });
     } else {
         dst[..total]
             .chunks_exact_mut(size_y)

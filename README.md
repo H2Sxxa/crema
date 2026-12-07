@@ -13,7 +13,7 @@ Crema focuses on heavy numerical compute where **Rust SIMD + Java 25 Panama FFM 
 - **Zero-Java Toolchain**: Mixins, loader entrypoints, native Config Screens, and static-cached JVM helpers are compiled directly from Rust (`#[mocha_class]`, `#[mocha_bind]`, `#[mocha_native]`, `#[mocha_shared]`) into a single universal JAR.
 - **MC 26.3 Density & Biome Engine**: Two-stage 8-lane packet evaluator with **Hierarchical Y-Slab Interval Subdivision**, register-resident W^X **x86-64 AVX2+FMA micro-JIT**, and an Embree-style **6D Biome Flat SoA SIMD BVH** (`MultiNoiseBiomeSourceMixin`).
 - **Branchless SIMD Lighting**: Queue-free AVX2/SSE2 Gauss-Seidel relaxation (`vpmaxub` / `vpsubusb`) on packed `DataLayer` nibbles.
-- **Zero-Copy Netty & Bulk Kernels**: Off-heap direct `ByteBuf` `zlib-rs` SIMD encode/decode (`CompressionMixin`, `CompressionDecoderMixin`), SWAR bitstorage unpack, fused heightmap priming, and 64-bit bitwise `VisGraph` / `SectionCompiler` fast-paths.
+- **Zero-Copy Netty & Client Hi-Z**: Off-heap direct `ByteBuf` `zlib-rs` SIMD encode/decode (`CompressionMixin`, `CompressionDecoderMixin`), **Voxel Inscribed-Rect 3-Level AVX2 Hi-Z** software occlusion culling (`SectionOcclusionGraphMixin`), SWAR bitstorage unpack, and adaptive Rayon scheduling (auto-disables nested fan-out when MC's `Worker-Main-*` threads are already active).
 - **Live Controls & Zero-JNI-Per-Frame HUD**: Off-heap shared-memory toggles (~1 ns) + pure-JVM `CremaHudOverlay` refreshed at 1 Hz (no Cloth Config / YACL).
 
 ## Modules & References
@@ -26,7 +26,7 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 | **Chunk Lighting** | `lighting_enabled` | JNI + AVX2 Gauss-Seidel | Palette-first scan, `getLightDampening` sky-light fill, queue-free SIMD relaxation | [Starlight](https://github.com/PaperMC/Starlight) |
 | **Zlib Compression** | `compression_enabled` | `zlib-rs` SIMD + direct `ByteBuf` | Zero-copy Netty encode/decode & region file deflate/inflate | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs), [Krypton](https://github.com/astei/krypton) |
 | **BitStorage & Heightmaps** | `bitstorage_enabled` | 0-JNI FFM + SWAR | Unrolled 4/5/6/8-bit unpack & fused multi-heightmap priming | [Lithium](https://github.com/CaffeineMC/lithium) |
-| **Chunk Meshing** | `meshing_enabled` | Rust 64-bit BFS + $O(\text{palette})$ | Bitwise `VisGraph` & empty/buried `SectionCompiler` fast-path | [Sodium](https://github.com/CaffeineMC/sodium) |
+| **Chunk Meshing & Hi-Z Occlusion** | `meshing_enabled` | 0-JNI FFM AVX2 Hi-Z + 64-bit BFS | Bitwise `VisGraph`, empty/buried fast-path & conservative 3-level Voxel Hi-Z | [Sodium](https://github.com/CaffeineMC/sodium) |
 | **HUD Overlay** | `hud_overlay_enabled` | Pure JVM bytecode (1 Hz refresh) | Compact top-left live stats card (`false` by default) | Original |
 
 ## Universal Loader Support

@@ -622,6 +622,56 @@ pub trait McMultiNoiseBiomeSource {
     fn parameters(&self) -> McClimateParameterList;
 }
 
+// ---------------------------------------------------------------------------
+// MC 26.3 Client Occlusion Culling (Frustum, RenderSection, SectionMesh)
+// ---------------------------------------------------------------------------
+
+#[mocha_bind("net/minecraft/client/renderer/culling/Frustum")]
+pub trait McFrustum {
+    #[field("matrix")]
+    fn matrix(&self) -> JomlMatrix4f;
+    #[rename("crema$matrix")]
+    fn crema_matrix(&self) -> JomlMatrix4f;
+    #[rename("getCamX")]
+    fn get_cam_x(&self) -> f64;
+    #[rename("getCamY")]
+    fn get_cam_y(&self) -> f64;
+    #[rename("getCamZ")]
+    fn get_cam_z(&self) -> f64;
+}
+
+#[mocha_bind("net/minecraft/core/Direction")]
+pub trait McDirection {
+    #[field("UP")]
+    fn up() -> McDirection;
+    #[field("DOWN")]
+    fn down() -> McDirection;
+    #[field("NORTH")]
+    fn north() -> McDirection;
+    #[field("SOUTH")]
+    fn south() -> McDirection;
+    #[field("EAST")]
+    fn east() -> McDirection;
+    #[field("WEST")]
+    fn west() -> McDirection;
+}
+
+#[mocha_bind(interface = "net/minecraft/client/renderer/chunk/SectionMesh")]
+pub trait McSectionMesh {
+    #[rename("hasRenderableLayers")]
+    fn has_renderable_layers(&self) -> bool;
+    #[rename("facesCanSeeEachother")]
+    fn faces_can_see_eachother(&self, a: McDirection, b: McDirection) -> bool;
+}
+
+#[mocha_bind("net/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection")]
+pub trait McRenderSection {
+    #[rename("getSectionNode")]
+    fn get_section_node(&self) -> i64;
+    #[rename("getSectionMesh")]
+    fn get_section_mesh(&self) -> McSectionMesh;
+}
+
 #[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/DensitySamplerSet")]
 pub trait McDensitySamplerSet {
     fn get(&self, func: McDensityFunction) -> McDensitySamplerBound;
@@ -663,6 +713,7 @@ pub trait McNoiseBasedChunkGenerator {
 
 #[mocha_bind("org/joml/Matrix4f")]
 pub trait JomlMatrix4f {
+    fn get(&self, arr: Array<f32>) -> Array<f32>;
     fn m00(&self) -> f32;
     fn m01(&self) -> f32;
     fn m02(&self) -> f32;

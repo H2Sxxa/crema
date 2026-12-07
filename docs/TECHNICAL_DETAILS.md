@@ -37,6 +37,7 @@ Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native 
 - **AVX2 Gauss-Seidel Relaxation (`simd_light.rs`)**: Replaces queue-based 3D BFS with branchless in-place sweeps (`±Y` 32-wide AVX2 `vpmaxub`/`vpsubusb`, `±Z` 16-wide SSE2, `±X` sequential row sweep). Converges in 2–4 passes with identical fixed-point output, spilling only dirty boundary voxels (`level > 1`) back to vanilla `LightEngine`.
 
 ### 2.4 Meshing, BitStorage & Compression
-- **Meshing (`meshing.rs`)**: 64-bit bitwise `VisGraph#resolve()` and $O(\text{palette})$ empty/buried `SectionCompiler` fast-path.
+- **Meshing & Client Occlusion (`meshing.rs`, `occlusion.rs`)**: 64-bit bitwise `VisGraph#resolve()`, $O(\text{palette})$ empty/buried `SectionCompiler` fast-path, and 0-JNI **Voxel Inscribed-Rect 3-Level AVX2 Hi-Z** (`128×72 → 32×18 → 8×5`, `SectionOcclusionGraphMixin`) using inscribed-sphere conservative rects + linear clip `w` depth (auto-gated when `< 8` solid occluders).
+- **Adaptive Rayon Scheduler (`pool.rs`)**: Tracks concurrent native calls via `ACTIVE_NATIVE_TASKS`; fans out onto a bounded `crema-worker` pool (reserving cores for client rendering) on single-chunk bursts and runs sequentially on the caller's thread when MC's `Worker-Main-*` pool is already busy across chunks.
 - **BitStorage (`bitstorage.rs`)**: Specialized 4/5/6/8-bit SWAR unpack (`unpack_bit_storage_raw`), zero-GC histogram count, and fused multi-heightmap priming (`HeightmapPrimeMixin`).
 - **Compression (`compression.rs`)**: Pure-Rust `zlib-rs` SIMD deflate/inflate with zero-copy off-heap Netty direct `ByteBuf` paths (`CompressionMixin`, `CompressionDecoderMixin`) and region storage (`RegionDecompressMixin`, `RegionCompressMixin`).

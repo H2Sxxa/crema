@@ -107,4 +107,6 @@ pub const MIXIN_MC26_SKY_LIGHT_SOURCES: &str = pkg!("mixin/mc26/SkyLightSourcesM
 pub const MIXIN_MC26_BLOCK_LIGHT_PROPAGATE: &str = pkg!("mixin/mc26/BlockLightPropagateMixin");
 pub const MIXIN_MC26_VIS_GRAPH: &str = pkg!("mixin/mc26/VisGraphMixin");
 pub const MIXIN_MC26_SECTION_COMPILER: &str = pkg!("mixin/mc26/SectionCompilerMixin");
+pub const MIXIN_MC26_FRUSTUM: &str = pkg!("mixin/mc26/FrustumMixin");
+pub const MIXIN_MC26_OCCLUSION_GRAPH: &str = pkg!("mixin/mc26/SectionOcclusionGraphMixin");
 pub const MIXIN_MC26_HUD_OVERLAY: &str = pkg!("mixin/mc26/HudOverlayMixin");

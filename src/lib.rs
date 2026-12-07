@@ -20,6 +20,7 @@ pub mod mixin;
 pub mod mixins;
 pub mod modules;
 pub mod package;
+pub mod pool;
 pub mod stats;
 pub mod versions;
 
@@ -56,12 +57,8 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     let config_path = default_config_path();
     load_or_create_config(&config_path);
 
-    let threads = CremaConfig::worker_threads();
-    if threads > 0 {
-        let _ = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads as usize)
-            .build_global();
-    }
+    // Pre-initialize Crema's bounded adaptive Rayon pool.
+    let _ = pool::crema_pool();
 
     let kind = match loader.as_str() {
         "fabric" => LOADER_FABRIC,
@@ -110,6 +107,7 @@ mod frontier_smoke {
     use crate::modules::density_vm::jit::{JitKernel, compile_dag_kernels};
     use crate::modules::lighting::simd_light::propagate_section_simd_relax;
     use crate::modules::noise::{Vec3, VolumeGrid};
+    use crate::modules::occlusion::{VoxelHiZ, pack_section_pos};
 
     #[test]
     fn interval_pruning_and_constant_collapse() {
@@ -469,5 +467,49 @@ mod frontier_smoke {
         );
         assert_eq!(dec, ulen);
         assert_eq!(restored, payload);
+    }
+
+    #[test]
+    fn voxel_hiz_culls_behind_wall_without_false_positives() {
+        // Simple perspective projection looking down -Z (aspect=16/9, fov=90deg, near=0.1, far=500).
+        let aspect = 16.0f32 / 9.0;
+        let f = 1.0f32; // 1 / tan(45 deg)
+        let near = 0.1f32;
+        let far = 500.0f32;
+        let m: [f32; 16] = [
+            f / aspect, 0.0, 0.0, 0.0,
+            0.0, f, 0.0, 0.0,
+            0.0, 0.0, -(far + near) / (far - near), -1.0,
+            0.0, 0.0, -(2.0 * far * near) / (far - near), 0.0,
+        ];
+        // Build a 4x4 solid wall of sections at sz = -3 (z = -48..-32), sx in -2..2, sy in -2..2.
+        let mut nodes = Vec::new();
+        let mut solid = Vec::new();
+        for sy in -2..2 {
+            for sx in -2..2 {
+                nodes.push(pack_section_pos(sx, sy, -3));
+                solid.push(1i8);
+            }
+        }
+        // Hidden section directly behind the center of the wall at sz = -8 (z = -128..-112).
+        let hidden_idx = nodes.len();
+        nodes.push(pack_section_pos(0, 0, -8));
+        solid.push(0i8);
+        // Visible section in front of the wall at sz = -2 (z = -32..-16).
+        let front_idx = nodes.len();
+        nodes.push(pack_section_pos(0, 0, -2));
+        solid.push(0i8);
+        // Visible section far above the wall at sy = 4, sz = -6.
+        let above_idx = nodes.len();
+        nodes.push(pack_section_pos(0, 4, -6));
+        solid.push(0i8);
+
+        let mut vis = vec![1i8; nodes.len()];
+        let mut hiz = VoxelHiZ::new();
+        let culled = hiz.cull_sections(&m, (8.0, 8.0, 0.0), &nodes, &solid, &mut vis);
+        assert!(culled >= 1, "expected hidden section behind solid wall to be culled");
+        assert_eq!(vis[hidden_idx], 0, "section directly behind solid wall must be culled");
+        assert_eq!(vis[front_idx], 1, "section in front of wall must stay visible");
+        assert_eq!(vis[above_idx], 1, "section above wall must stay visible");
     }
 }

@@ -188,30 +188,39 @@ pub fn fill_octave_noise_3d(
         .map(|o| PerlinPerm::from_seed(seed.wrapping_add((o as i64).wrapping_mul(0x517C_C1B7))))
         .collect();
 
-    // Parallelize across Y slices so each worker thread writes a disjoint
-    // contiguous memory slice with zero contention.
-    out[..slice_len * size.y]
-        .par_chunks_mut(slice_len)
-        .enumerate()
-        .for_each(|(iy, plane)| {
-            let wy = origin.y + (iy as f64) * scale.y;
-            for iz in 0..size.z {
-                let wz = origin.z + (iz as f64) * scale.z;
-                let row = &mut plane[iz * size.x..(iz + 1) * size.x];
-                for (ix, cell) in row.iter_mut().enumerate() {
-                    let wx = origin.x + (ix as f64) * scale.x;
-                    let mut sum = 0.0;
-                    let mut amp = 1.0;
-                    let mut freq = 1.0;
-                    for perm in &perms {
-                        sum += perm.sample(wx * freq, wy * freq, wz * freq) * amp;
-                        amp *= 0.5;
-                        freq *= 2.0;
-                    }
-                    *cell = sum;
+    let eval_plane = |(iy, plane): (usize, &mut [f64])| {
+        let wy = origin.y + (iy as f64) * scale.y;
+        for iz in 0..size.z {
+            let wz = origin.z + (iz as f64) * scale.z;
+            let row = &mut plane[iz * size.x..(iz + 1) * size.x];
+            for (ix, cell) in row.iter_mut().enumerate() {
+                let wx = origin.x + (ix as f64) * scale.x;
+                let mut sum = 0.0;
+                let mut amp = 1.0;
+                let mut freq = 1.0;
+                for perm in &perms {
+                    sum += perm.sample(wx * freq, wy * freq, wz * freq) * amp;
+                    amp *= 0.5;
+                    freq *= 2.0;
                 }
+                *cell = sum;
             }
+        }
+    };
+
+    let (_guard, par_pool) = crate::pool::enter_adaptive(size.y >= 4 && slice_len * size.y >= 4096);
+    if let Some(pool) = par_pool {
+        pool.install(|| {
+            out[..slice_len * size.y]
+                .par_chunks_mut(slice_len)
+                .enumerate()
+                .for_each(eval_plane);
         });
+    } else {
+        for item in out[..slice_len * size.y].chunks_mut(slice_len).enumerate() {
+            eval_plane(item);
+        }
+    }
 }
 
 /// Zero-copy JNI entrypoint: fills a native-endian `DirectByteBuffer` of `f64`
