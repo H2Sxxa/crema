@@ -4,9 +4,11 @@
 
 # Crema
 
+English | [简体中文](README.zh.md)
+
 **Alpha / Preview** · Universal cross-loader, cross-version Minecraft performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
 
-Crema focuses on heavy numerical compute where **Rust SIMD + tiered Java 25 Panama FFM + native JIT** outperform HotSpot C2, complementing pure-Java rendering and logic mods such as Sodium and Lithium.
+Crema focuses on **compute-heavy scenarios where native Rust clearly outperforms the JVM**—leveraging **SIMD / AVX2 vectorization, zero-GC off-heap memory, tiered Panama FFM, and native micro-JIT** to accelerate numerical and spatial hotspots that HotSpot C2 cannot fully optimize (density evaluation, 6D biome BVH, branchless lighting relaxation, software Hi-Z culling, and zero-copy Zlib), complementing pure-Java rendering and logic mods such as Sodium and Lithium.
 
 ## Highlights
 
@@ -22,13 +24,13 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 
 | Module | Config Key | Runtime Path | Summary | Reference |
 |---|---|---|---|---|
-| **Terrain Noise & DensityVM** | `noise_enabled` | 0-JNI FFM + AVX2/FMA + x64 JIT | 8-lane packet VM, 2D hoisting, Y-slab interval pruning, micro-JIT & 3D Perlin stacks | [C2ME](https://github.com/RelativityMC/C2ME-fabric), `libfive` |
-| **Biome Resolver** | `biome_enabled` | AVX2 6D Flat SoA BVH | Embree-style 6D climate BVH batching with zero-JNI per-chunk lookup table | Embree |
-| **Chunk Lighting** | `lighting_enabled` | 0-JNI FFM + SWAR + AVX2 Gauss-Seidel | Palette-first scan, 0-JNI sky-light scan & queue-free SIMD nibble relaxation | [Starlight](https://github.com/PaperMC/Starlight) |
+| **Terrain Noise & DensityVM** | `noise_enabled` | 0-JNI FFM + AVX2/FMA + x64 JIT | 8-lane packet VM, 2D hoisting, Y-slab interval pruning, micro-JIT & 3D Perlin stacks | `libfive` (interval pruning) |
+| **Biome Resolver** | `biome_enabled` | AVX2 6D Flat SoA BVH | Embree-style 6D climate BVH batching with zero-JNI per-chunk lookup table | Embree (SoA BVH) |
+| **Chunk Lighting** | `lighting_enabled` | 0-JNI FFM + SWAR + AVX2 Gauss-Seidel | Palette-first scan, 0-JNI sky-light scan & queue-free SIMD nibble relaxation | Original (SIMD Gauss-Seidel) |
 | **Zlib Compression** | `compression_enabled` | Standard FFM + `zlib-rs` SIMD + direct `ByteBuf` | Safepoint-safe zero-copy Netty encode/decode & region file deflate/inflate | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs), [Krypton](https://github.com/astei/krypton) |
-| **BitStorage & Heightmaps** | `bitstorage_enabled` | 0-JNI FFM + SWAR | Unrolled 4/5/6/8-bit unpack, palette count/re-encode & top-down heightmap priming | [Lithium](https://github.com/CaffeineMC/lithium) |
-| **VisGraph & Section Meshing** | `meshing_enabled` | 0-JNI FFM + 64-bit BFS | Bitwise `VisGraph` flood-fill & empty/buried section fast-path | [Sodium](https://github.com/CaffeineMC/sodium) |
-| **Hi-Z Occlusion Culling** | `occlusion_enabled` | 0-JNI FFM + AVX2 3-Level Hi-Z | Cached conservative software Voxel Hi-Z frustum culling (`SectionOcclusionGraphMixin`) | [Sodium](https://github.com/CaffeineMC/sodium) |
+| **BitStorage & Heightmaps** | `bitstorage_enabled` | 0-JNI FFM + SWAR | Unrolled 4/5/6/8-bit unpack, palette count/re-encode & top-down heightmap priming | Original |
+| **VisGraph & Section Meshing** | `meshing_enabled` | 0-JNI FFM + 64-bit BFS | Bitwise `VisGraph` flood-fill & empty/buried section fast-path | Original |
+| **Hi-Z Occlusion Culling** | `occlusion_enabled` | 0-JNI FFM + AVX2 3-Level Hi-Z | Cached conservative software Voxel Hi-Z frustum culling (`SectionOcclusionGraphMixin`) | Original (Hi-Z) |
 | **HUD Overlay** | `hud_overlay_enabled` | Pure JVM bytecode (1 Hz refresh) | Compact top-left live stats card (`false` by default) | Original |
 
 ## Universal Loader Support
