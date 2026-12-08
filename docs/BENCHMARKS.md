@@ -22,8 +22,8 @@ The benchmarks are split into 7 independent suites:
 | `bitstorage` | **Vanilla-equivalent `SimpleBitStorage#unpack`** (`long[]` shift/mask loop into `int[4096]`, zero alloc) | Original SWAR bit-width-specialized unrolled unpacker |
 | `trilinear` | **Vanilla-equivalent `InterpolatedFunction$Sampler`** (per-voxel 3-axis trilinear lerp loop in Java) | Original X/Z-hoisted FMA inner-loop kernel |
 | `noise` | **Optimized Java `PerlinNoise#addToVolume`** (vanilla Perlin math with Y-lattice `yi != lastYi` hash caching) | Original Y-column lattice-cached AVX2+FMA Perlin kernel |
-| `lighting` | **Zero-alloc Java 3D FIFO BFS** (reusable `int[]` queue directly on packed `byte[2048]` nibbles; leaner than vanilla `BlockLightEngine`) | Original adaptive engine: zero-unpack 15-bucket descending Dijkstra (cave) + branchless AVX2/SSE2 Gauss-Seidel (open) |
-| `visgraph` | **Zero-alloc Java `long[64]` + `int[4096]` BFS** (leaner than vanilla `VisGraph#resolve()` which allocates `IntArrayFIFOQueue` / `EnumSet`) | Original stack-allocated 64-bit bitwise flood-fill BFS |
+| `lighting` | **Zero-alloc Java 3D FIFO BFS** (reusable `int[]` queue directly on packed `byte[2048]` nibbles; leaner than vanilla `BlockLightEngine`) | Original adaptive engine: zero-unpack 15-bucket descending Dijkstra (cave) + full-3-axis AVX2/SSE2 Gauss-Seidel with 2-row logarithmic `±X` doubling (open) |
+| `visgraph` | **Zero-alloc Java `long[64]` + `int[4096]` BFS** (leaner than vanilla `VisGraph#resolve()` which allocates `IntArrayFIFOQueue` / `EnumSet`) | Original 64-bit bit-parallel flood-fill over `[u64; 64]` (at most 5 face-seeded waves, zero queue) |
 | `density` | **Real Minecraft 26.3 `DensitySampler$Bound#sampleVolume`** (invoked via `MethodHandle.invokeExact`, `enableCaches()` on) | Original 8-lane packet VM + W^X x86-64 AVX2 micro-JIT; interval pruning inspired by `libfive` |
 
 ---
@@ -38,14 +38,14 @@ The benchmarks are split into 7 independent suites:
 | **Trilinear Interp** (`5×49×5 → 16×384×16`) | `316.30 µs` | **`44.29 µs`** | **`7.14x`** | `326.22 µs` | `46.52 µs` |
 | **PerlinNoise Low-Freq** (`16×384×16`, `scale=0.015`) | `682.92 µs` | **`27.87 µs`** | **`24.51x`** | `718.26 µs` | `30.01 µs` |
 | **PerlinNoise High-Freq** (`16×384×16`, `scale=0.500`) | `768.62 µs` | **`306.12 µs`** | **`2.51x`** | `779.92 µs` | `308.40 µs` |
-| **Section Light Open** (`4,096` vox, 1–4 sources) | `16.47 µs` | **`8.66 µs`** | **`1.90x`** | `16.84 µs` | `8.90 µs` |
-| **Section Light Cave** (`4,096` vox, dense rock walls) | `5.12 µs` | **`3.96 µs`** | **`1.29x`** | `5.18 µs` | `3.98 µs` |
-| **VisGraph BFS** (`16×16×16` cave section) | `3.29 µs` | **`2.66 µs`** | **`1.24x`** | `3.54 µs` | `2.90 µs` |
+| **Section Light Open** (`4,096` vox, 1–4 sources) | `16.33 µs` | **`4.43 µs`** | **`3.68x`** | `16.61 µs` | `4.56 µs` |
+| **Section Light Cave** (`4,096` vox, dense rock walls) | `5.08 µs` | **`3.92 µs`** | **`1.30x`** | `5.38 µs` | `3.96 µs` |
+| **VisGraph BFS** (`16×16×16` cave section) | `2.93 µs` | **`0.72 µs`** | **`4.08x`** | `3.08 µs` | `0.75 µs` |
 
 > **Notes on honest trade-offs**:
 > - **Compression**: Both sides operate on off-heap direct buffers with zero heap copies. Rust uses safepoint-safe `Standard` FFM (non-critical) so long Zlib passes never stall JVM GC safepoints.
-> - **Section Light Adaptive Dispatch (`1.90x` open / `1.29x` cave)**: Counts open voxels (`opacity < 15`) in ~80 ns with AVX2 `_mm256_cmpeq_epi8`. Sparse/cave sections (`< 3600` open) run an in-place zero-unpack 15-bucket descending Dijkstra directly on packed `DataLayer` nibbles; open-air sections stream through branchless AVX2/SSE2 Gauss-Seidel sweeps.
-> - **VisGraph BFS (`1.24x`)**: The Java baseline here is a hand-tuned zero-allocation `long[64]` + `int[4096]` implementation (already faster than vanilla `VisGraph`, which allocates `IntArrayFIFOQueue` and `EnumSet<Direction>`).
+> - **Section Light Adaptive Dispatch (`3.68x` open / `1.30x` cave)**: Counts open voxels (`opacity < 15`) in ~80 ns with AVX2 `_mm256_cmpeq_epi8`. Sparse/cave sections (`< 3600` open) run an in-place zero-unpack 15-bucket descending Dijkstra directly on packed `DataLayer` nibbles; open-air sections run full-3-axis AVX2/SSE2 Gauss-Seidel (including 2-row AVX2 logarithmic prefix-max doubling along `±X`).
+> - **VisGraph Bit-Parallel Flood-Fill (`4.08x`)**: Replaces per-voxel queue BFS with at most 5 face-seeded 64-bit bit-parallel waves over `[u64; 64]` (512 bytes, L1-resident), beating even the hand-tuned zero-allocation Java `long[64]` + `int[4096]` baseline by ~4x.
 
 ---
 

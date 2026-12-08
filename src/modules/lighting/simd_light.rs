@@ -155,6 +155,65 @@ fn relax_x_pass_scalar(levels: &mut [u8; 4096], opacity: &[u8; 4096]) -> bool {
     diff != 0
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn relax_x_pass_avx2(levels: &mut [u8; 4096], opacity: &[u8; 4096]) -> bool {
+    use std::arch::x86_64::*;
+
+    let ptr = levels.as_mut_ptr();
+    let op_ptr = opacity.as_ptr();
+    let v1 = _mm256_set1_epi8(1);
+    let v2 = _mm256_set1_epi8(2);
+    let v4 = _mm256_set1_epi8(4);
+    let v8 = _mm256_set1_epi8(8);
+    let mut diff_acc = _mm256_setzero_si256();
+    let mut scalar_diff = 0u8;
+
+    // Each 256-bit register holds two independent 16-byte X-rows (two 128-bit lanes).
+    // `_mm256_slli_si256` / `_mm256_srli_si256` shift each 128-bit lane independently.
+    let mut off = 0usize;
+    while off < 4096 {
+        unsafe {
+            let op = _mm256_loadu_si256(op_ptr.add(off).cast());
+            if _mm256_movemask_epi8(_mm256_cmpeq_epi8(op, v1)) == -1 {
+                let orig = _mm256_loadu_si256(ptr.add(off).cast());
+                let mut v = orig;
+                v = _mm256_max_epu8(v, _mm256_subs_epu8(_mm256_slli_si256::<1>(v), v1));
+                v = _mm256_max_epu8(v, _mm256_subs_epu8(_mm256_slli_si256::<2>(v), v2));
+                v = _mm256_max_epu8(v, _mm256_subs_epu8(_mm256_slli_si256::<4>(v), v4));
+                v = _mm256_max_epu8(v, _mm256_subs_epu8(_mm256_slli_si256::<8>(v), v8));
+                v = _mm256_max_epu8(v, _mm256_subs_epu8(_mm256_srli_si256::<1>(v), v1));
+                v = _mm256_max_epu8(v, _mm256_subs_epu8(_mm256_srli_si256::<2>(v), v2));
+                v = _mm256_max_epu8(v, _mm256_subs_epu8(_mm256_srli_si256::<4>(v), v4));
+                v = _mm256_max_epu8(v, _mm256_subs_epu8(_mm256_srli_si256::<8>(v), v8));
+                diff_acc = _mm256_or_si256(diff_acc, _mm256_xor_si256(orig, v));
+                _mm256_storeu_si256(ptr.add(off).cast(), v);
+            } else {
+                for r in 0..2usize {
+                    let base = off + r * 16;
+                    for x in 1..16usize {
+                        let cur = *ptr.add(base + x);
+                        let prop = (*ptr.add(base + x - 1)).saturating_sub(*op_ptr.add(base + x));
+                        let next = cur.max(prop);
+                        scalar_diff |= cur ^ next;
+                        *ptr.add(base + x) = next;
+                    }
+                    for x in (0..15usize).rev() {
+                        let cur = *ptr.add(base + x);
+                        let prop = (*ptr.add(base + x + 1)).saturating_sub(*op_ptr.add(base + x));
+                        let next = cur.max(prop);
+                        scalar_diff |= cur ^ next;
+                        *ptr.add(base + x) = next;
+                    }
+                }
+            }
+        }
+        off += 32;
+    }
+
+    scalar_diff != 0 || unsafe { _mm256_testz_si256(diff_acc, diff_acc) == 0 }
+}
+
 fn relax_yz_pass_scalar(levels: &mut [u8; 4096], opacity: &[u8; 4096]) -> bool {
     let mut diff = 0u8;
     for y in 0..15usize {
@@ -427,24 +486,30 @@ pub fn propagate_section_simd_relax_raw(
     #[cfg(target_arch = "x86_64")]
     let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
 
-    // In-place Gauss-Seidel sweeps converge in typically 2–4 passes (max 15).
+    // In-place Gauss-Seidel sweeps converge in typically 1–2 passes (max 15).
     for _pass in 0..15 {
-        let cx = relax_x_pass_scalar(&mut levels, opacity);
         #[cfg(target_arch = "x86_64")]
-        let cyz = if has_avx2 {
+        let changed = if has_avx2 {
             // SAFETY: Runtime CPUID check verified AVX2 support.
             unsafe {
+                let cx = relax_x_pass_avx2(&mut levels, opacity);
                 let cz = relax_z_pass_sse2(&mut levels, opacity);
                 let cy = relax_y_pass_avx2(&mut levels, opacity);
-                cz || cy
+                cx || cz || cy
             }
         } else {
-            relax_yz_pass_scalar(&mut levels, opacity)
+            let cx = relax_x_pass_scalar(&mut levels, opacity);
+            let cyz = relax_yz_pass_scalar(&mut levels, opacity);
+            cx || cyz
         };
         #[cfg(not(target_arch = "x86_64"))]
-        let cyz = relax_yz_pass_scalar(&mut levels, opacity);
+        let changed = {
+            let cx = relax_x_pass_scalar(&mut levels, opacity);
+            let cyz = relax_yz_pass_scalar(&mut levels, opacity);
+            cx || cyz
+        };
 
-        if !cx && !cyz {
+        if !changed {
             break;
         }
     }

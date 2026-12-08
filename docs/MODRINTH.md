@@ -39,14 +39,14 @@ Measured on **Windows 11 x86_64 (AVX2 + FMA) · Zulu OpenJDK 25.0.3** (`RAYON_NU
 |---|---:|---:|---:|
 | **PerlinNoise Low-Freq** (`16×384×16`, random perms/offsets) | `682.92 µs` | **`27.87 µs`** | **`24.51x`** |
 | **Trilinear Interp** (`5×49×5 → 16×384×16`, random values) | `316.30 µs` | **`44.29 µs`** | **`7.14x`** |
+| **VisGraph Bit-Parallel Flood** (`16×16×16` cave) | `2.93 µs` | **`0.72 µs`** | **`4.08x`** |
+| **Section Light Open** (`4,096` vox, random cases) | `16.33 µs` | **`4.43 µs`** | **`3.68x`** |
 | **BitStorage Unpack** (`4,096`, random `4/5/6/8`-bit) | `2.59 µs` | **`0.79 µs`** | **`3.27x`** |
 | **3D Density DAG** (`16×384×16`, synthetic JIT, random DAG) | `10,864 µs` | **`3,682 µs`** | **`2.95x`** |
 | **Netty Zlib Deflate** (`47.5 KiB` avg, direct) | `294.97 µs` | **`107.15 µs`** | **`2.75x`** |
 | **PerlinNoise High-Freq** (`16×384×16`, random perms/offsets) | `768.62 µs` | **`306.12 µs`** | **`2.51x`** |
-| **Section Light Open** (`4,096` vox, random cases) | `16.47 µs` | **`8.66 µs`** | **`1.90x`** |
-| **Section Light Cave** (`4,096` vox, random cases) | `5.12 µs` | **`3.96 µs`** | **`1.29x`** |
 | **Netty Zlib Inflate** (`11.2 → 47.5 KiB`, direct) | `100.17 µs` | **`60.58 µs`** | **`1.65x`** |
-| **VisGraph BFS** (`16×16×16` cave, random cases) | `3.29 µs` | **`2.66 µs`** | **`1.24x`** |
+| **Section Light Cave** (`4,096` vox, random cases) | `5.08 µs` | **`3.92 µs`** | **`1.30x`** |
 
 > *Note: These are single-threaded kernel benchmarks, not total FPS or full world-gen multipliers. See [BENCHMARKS.md](https://github.com/H2Sxxa/crema/blob/main/docs/BENCHMARKS.md) for methodology, median/max timings, randomized inputs, and full caveats.*
 

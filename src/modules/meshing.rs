@@ -175,7 +175,23 @@ const ALL_VIS_BITS: u64 = (1u64 << 36) - 1;
 ///
 /// Zero heap allocations (stack `[u16; 4096]` queue + `[u64; 64]` visited mask),
 /// with early exit as soon as all 36 face pairs are connected.
+/// 64-bit bit-parallel flood-fill solver for `VisGraph#resolve()`.
+///
+/// Layout: `idx = (y << 8) | (z << 4) | x` (`y, z, x in 0..16`), so each `u64` word
+/// `w = (y << 2) | (z >> 2)` packs 4 consecutive 16-voxel X-rows.
+///
+/// Mathematical equivalence: faces `d1` and `d2` are mutually visible iff flooding
+/// simultaneously from all open voxels on face `d1` reaches at least one open voxel on
+/// face `d2`. Therefore at most 5 bit-parallel floods (`d1 = 0..5`) are ever needed,
+/// regardless of how many disconnected cave pockets exist.
 pub fn solve_vis_graph_bits(opaque_words: &[u64; 64], empty_count: i32) -> u64 {
+    const X_LEFT_MASK: u64 = 0xFFFE_FFFE_FFFE_FFFE;
+    const X_RIGHT_MASK: u64 = 0x7FFF_7FFF_7FFF_7FFF;
+    const WEST_MASK: u64 = 0x0001_0001_0001_0001;
+    const EAST_MASK: u64 = 0x8000_8000_8000_8000;
+    const NORTH_MASK: u64 = 0x0000_0000_0000_FFFF;
+    const SOUTH_MASK: u64 = 0xFFFF_0000_0000_0000;
+
     if 4096 - empty_count < 256 {
         return ALL_VIS_BITS;
     }
@@ -183,132 +199,203 @@ pub fn solve_vis_graph_bits(opaque_words: &[u64; 64], empty_count: i32) -> u64 {
         return 0;
     }
 
-    let mut visited = *opaque_words;
-    let mut queue = [0u16; 4096];
-    let mut vis_bits: u64 = 0;
-
-    #[inline(always)]
-    fn is_set(bits: &[u64; 64], idx: usize) -> bool {
-        ((bits[idx >> 6] >> (idx & 63)) & 1) != 0
-    }
-    #[inline(always)]
-    fn set_bit(bits: &mut [u64; 64], idx: usize) {
-        bits[idx >> 6] |= 1u64 << (idx & 63);
+    let mut open = [0u64; 64];
+    for i in 0..64 {
+        open[i] = !opaque_words[i];
     }
 
-    // Iterate over all 1,352 boundary voxels of the 16×16×16 chunk section.
+    let mut face_has_open = [false; 6];
+    face_has_open[0] = (open[0] | open[1] | open[2] | open[3]) != 0;
+    face_has_open[1] = (open[60] | open[61] | open[62] | open[63]) != 0;
+    let mut north_or = 0u64;
+    let mut south_or = 0u64;
+    let mut all_or = 0u64;
     for y in 0..16usize {
-        let y_edge = y == 0 || y == 15;
-        let y_base = y << 8;
-        for z in 0..16usize {
-            let yz_edge = y_edge || z == 0 || z == 15;
-            let yz_base = y_base | (z << 4);
-            let x_step = if yz_edge { 1 } else { 15 };
-            let mut x = 0usize;
-            while x < 16 {
-                let start_idx = yz_base | x;
-                x += x_step;
+        let base = y << 2;
+        north_or |= open[base] & NORTH_MASK;
+        south_or |= open[base + 3] & SOUTH_MASK;
+        all_or |= open[base] | open[base + 1] | open[base + 2] | open[base + 3];
+    }
+    face_has_open[2] = north_or != 0;
+    face_has_open[3] = south_or != 0;
+    face_has_open[4] = (all_or & WEST_MASK) != 0;
+    face_has_open[5] = (all_or & EAST_MASK) != 0;
 
-                if is_set(&visited, start_idx) {
-                    continue;
-                }
+    let mut vis_bits = 0u64;
+    for d in 0..6usize {
+        if face_has_open[d] {
+            vis_bits |= 1u64 << (d + d * 6);
+        }
+    }
 
-                // Flood-fill this connected transparent component.
-                set_bit(&mut visited, start_idx);
-                queue[0] = start_idx as u16;
-                let mut head = 0usize;
-                let mut tail = 1usize;
-                let mut faces_mask: u8 = 0;
+    #[inline(always)]
+    fn flood_x_in_word(mut w: u64, open_w: u64) -> u64 {
+        loop {
+            let next = (w | ((w << 1) & X_LEFT_MASK) | ((w >> 1) & X_RIGHT_MASK)) & open_w;
+            if next == w {
+                return w;
+            }
+            w = next;
+        }
+    }
 
-                while head < tail {
-                    let cur = queue[head] as usize;
-                    head += 1;
+    for d1 in 0..5usize {
+        if !face_has_open[d1] {
+            continue;
+        }
+        let mut needed_mask = 0u8;
+        for d2 in (d1 + 1)..6usize {
+            if face_has_open[d2] && ((vis_bits >> (d1 + d2 * 6)) & 1) == 0 {
+                needed_mask |= 1u8 << d2;
+            }
+        }
+        if needed_mask == 0 {
+            continue;
+        }
 
-                    let cx = cur & 15;
-                    let cz = (cur >> 4) & 15;
-                    let cy = cur >> 8;
-
-                    // Direction ordinals: DOWN=0, UP=1, NORTH=2, SOUTH=3, WEST=4, EAST=5.
-                    if cy == 0 {
-                        faces_mask |= 1 << 0;
-                    } else {
-                        let n = cur - 256;
-                        if !is_set(&visited, n) {
-                            set_bit(&mut visited, n);
-                            queue[tail] = n as u16;
-                            tail += 1;
-                        }
-                    }
-                    if cy == 15 {
-                        faces_mask |= 1 << 1;
-                    } else {
-                        let n = cur + 256;
-                        if !is_set(&visited, n) {
-                            set_bit(&mut visited, n);
-                            queue[tail] = n as u16;
-                            tail += 1;
-                        }
-                    }
-                    if cz == 0 {
-                        faces_mask |= 1 << 2;
-                    } else {
-                        let n = cur - 16;
-                        if !is_set(&visited, n) {
-                            set_bit(&mut visited, n);
-                            queue[tail] = n as u16;
-                            tail += 1;
-                        }
-                    }
-                    if cz == 15 {
-                        faces_mask |= 1 << 3;
-                    } else {
-                        let n = cur + 16;
-                        if !is_set(&visited, n) {
-                            set_bit(&mut visited, n);
-                            queue[tail] = n as u16;
-                            tail += 1;
-                        }
-                    }
-                    if cx == 0 {
-                        faces_mask |= 1 << 4;
-                    } else {
-                        let n = cur - 1;
-                        if !is_set(&visited, n) {
-                            set_bit(&mut visited, n);
-                            queue[tail] = n as u16;
-                            tail += 1;
-                        }
-                    }
-                    if cx == 15 {
-                        faces_mask |= 1 << 5;
-                    } else {
-                        let n = cur + 1;
-                        if !is_set(&visited, n) {
-                            set_bit(&mut visited, n);
-                            queue[tail] = n as u16;
-                            tail += 1;
-                        }
-                    }
-                }
-
-                // Mark all pairs (d1, d2) in `faces_mask` mutually visible.
-                if faces_mask != 0 {
-                    let mut m1 = faces_mask;
-                    while m1 != 0 {
-                        let d1 = m1.trailing_zeros() as usize;
-                        m1 &= m1 - 1;
-                        let mut m2 = faces_mask;
-                        while m2 != 0 {
-                            let d2 = m2.trailing_zeros() as usize;
-                            m2 &= m2 - 1;
-                            vis_bits |= 1u64 << (d1 + d2 * 6);
-                        }
-                    }
-                    if vis_bits == ALL_VIS_BITS {
-                        return ALL_VIS_BITS;
-                    }
+        let mut wave = [0u64; 64];
+        match d1 {
+            0 => {
+                wave[0] = open[0];
+                wave[1] = open[1];
+                wave[2] = open[2];
+                wave[3] = open[3];
+            }
+            1 => {
+                wave[60] = open[60];
+                wave[61] = open[61];
+                wave[62] = open[62];
+                wave[63] = open[63];
+            }
+            2 => {
+                for y in 0..16usize {
+                    let i = y << 2;
+                    wave[i] = open[i] & NORTH_MASK;
                 }
             }
+            3 => {
+                for y in 0..16usize {
+                    let i = (y << 2) + 3;
+                    wave[i] = open[i] & SOUTH_MASK;
+                }
+            }
+            4 => {
+                for i in 0..64usize {
+                    wave[i] = open[i] & WEST_MASK;
+                }
+            }
+            _ => unreachable!(),
+        }
+
+        loop {
+            let mut changed = 0u64;
+
+            for y in 0..16usize {
+                let yb = y << 2;
+                for q in 0..4usize {
+                    let i = yb + q;
+                    let ow = open[i];
+                    if ow == 0 {
+                        continue;
+                    }
+                    let prev = wave[i];
+                    let mut w = prev;
+                    if y > 0 {
+                        w |= wave[i - 4];
+                    }
+                    if y < 15 {
+                        w |= wave[i + 4];
+                    }
+                    w |= (w << 16) | (w >> 16);
+                    if q > 0 {
+                        w |= wave[i - 1] >> 48;
+                    }
+                    if q < 3 {
+                        w |= wave[i + 1] << 48;
+                    }
+                    w = flood_x_in_word(w & ow, ow);
+                    w = (w | (w << 16) | (w >> 16)) & ow;
+                    changed |= w ^ prev;
+                    wave[i] = w;
+                }
+            }
+            if changed == 0 {
+                break;
+            }
+
+            changed = 0;
+            for y in (0..16usize).rev() {
+                let yb = y << 2;
+                for q in (0..4usize).rev() {
+                    let i = yb + q;
+                    let ow = open[i];
+                    if ow == 0 {
+                        continue;
+                    }
+                    let prev = wave[i];
+                    let mut w = prev;
+                    if y < 15 {
+                        w |= wave[i + 4];
+                    }
+                    if y > 0 {
+                        w |= wave[i - 4];
+                    }
+                    w |= (w << 16) | (w >> 16);
+                    if q < 3 {
+                        w |= wave[i + 1] << 48;
+                    }
+                    if q > 0 {
+                        w |= wave[i - 1] >> 48;
+                    }
+                    w = flood_x_in_word(w & ow, ow);
+                    w = (w | (w << 16) | (w >> 16)) & ow;
+                    changed |= w ^ prev;
+                    wave[i] = w;
+                }
+            }
+            if changed == 0 {
+                break;
+            }
+        }
+
+        let mut reached = 0u8;
+        if (needed_mask & (1 << 1)) != 0
+            && (wave[60] | wave[61] | wave[62] | wave[63]) != 0
+        {
+            reached |= 1 << 1;
+        }
+        if (needed_mask & ((1 << 2) | (1 << 3) | (1 << 4) | (1 << 5))) != 0 {
+            let mut n_hit = 0u64;
+            let mut s_hit = 0u64;
+            let mut we_hit = 0u64;
+            for y in 0..16usize {
+                let yb = y << 2;
+                n_hit |= wave[yb] & NORTH_MASK;
+                s_hit |= wave[yb + 3] & SOUTH_MASK;
+                we_hit |= wave[yb] | wave[yb + 1] | wave[yb + 2] | wave[yb + 3];
+            }
+            if n_hit != 0 {
+                reached |= 1 << 2;
+            }
+            if s_hit != 0 {
+                reached |= 1 << 3;
+            }
+            if (we_hit & WEST_MASK) != 0 {
+                reached |= 1 << 4;
+            }
+            if (we_hit & EAST_MASK) != 0 {
+                reached |= 1 << 5;
+            }
+        }
+
+        let mut hit = reached & needed_mask;
+        while hit != 0 {
+            let d2 = hit.trailing_zeros() as usize;
+            hit &= hit - 1;
+            vis_bits |= (1u64 << (d1 + d2 * 6)) | (1u64 << (d2 + d1 * 6));
+        }
+        if vis_bits == ALL_VIS_BITS {
+            return ALL_VIS_BITS;
         }
     }
 
