@@ -47,6 +47,9 @@ pub trait JavaPredicate {
     fn test(&self, value: Object) -> bool;
 }
 
+#[mocha_bind(interface = "java/util/function/Supplier")]
+pub trait JavaSupplier {}
+
 #[mocha_bind(interface = "java/util/Collection")]
 pub trait JavaCollection {
     #[rename("toArray")]

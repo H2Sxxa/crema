@@ -14,6 +14,9 @@ use crate::package::{pkg, root};
 
 const CONFIG_UI: &str = pkg!("config/CremaConfigUi");
 const PROXY_HANDLER_CLASS: &str = pkg!("config/CremaConfigProxyHandler");
+const FORGE_SUPPLIER_CLASS: &str = pkg!("config/CremaForgeConfigSupplier");
+const FORGE_CONFIG_FACTORY_CLASS: &str =
+    "net.minecraftforge.client.ConfigScreenHandler$ConfigScreenFactory";
 
 #[mocha_class(PROXY_HANDLER_CLASS, implements = [JInvocationHandler])]
 pub mod config_proxy_handler {
@@ -24,6 +27,24 @@ pub mod config_proxy_handler {
 
     pub fn invoke(&self, _proxy: Object, method: JMethod, args: Array<Object>) -> Object {
         super::handle_proxy_invoke(method, args)
+    }
+}
+
+#[mocha_class(FORGE_SUPPLIER_CLASS, implements = [JavaSupplier])]
+pub mod forge_config_supplier {
+    use mocha_jvm::Object;
+    use crate::bindings::jdk::JavaSupplier;
+
+    pub struct Fields {
+        value: Object,
+    }
+
+    pub fn new(value: Object) {
+        self.value = value;
+    }
+
+    pub fn get(&self) -> Object {
+        self.value
     }
 }
 
@@ -59,18 +80,65 @@ pub fn create_modmenu_factory(
 }
 
 pub fn try_register_loader_config_screen(ctx: &mut NativeContext, loader: &str) {
-    if loader != "neoforge" {
+    if loader != "neoforge" && loader != "forge" {
         return;
     }
     let Ok(mut env) = ctx.env() else {
         return;
     };
-    if let Err(err) = register_neoforge_screen(&mut env) {
+    let res = match loader {
+        "neoforge" => register_neoforge_screen(&mut env),
+        "forge" => register_forge_screen(&mut env),
+        _ => return,
+    };
+    if let Err(err) = res {
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
         }
-        eprintln!("[crema] config screen hook skipped on {loader}: {}", err.message());
+        eprintln!(
+            "[crema] config screen hook skipped on {loader}: {}",
+            err.message()
+        );
     }
+}
+
+fn register_forge_screen(env: &mut mocha_jvm::jni::JNIEnv<'_>) -> Result<(), NativeError> {
+    let ctx_obj = env
+        .call_static_method(
+            "net/minecraftforge/fml/ModLoadingContext",
+            "get",
+            "()Lnet/minecraftforge/fml/ModLoadingContext;",
+            &[],
+        )?
+        .l()?;
+    let factory_name = env.new_string(FORGE_CONFIG_FACTORY_CLASS)?;
+    let factory_cls = env
+        .call_static_method(
+            "java/lang/Class",
+            "forName",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[JValue::Object(&factory_name)],
+        )?
+        .l()?;
+    let bi_fn = jdk::new_proxy_instance(env, "java.util.function.BiFunction", PROXY_HANDLER_CLASS)?;
+    let factory = env.new_object(
+        "net/minecraftforge/client/ConfigScreenHandler$ConfigScreenFactory",
+        "(Ljava/util/function/BiFunction;)V",
+        &[JValue::Object(&bi_fn)],
+    )?;
+    let supplier = env.new_object(
+        FORGE_SUPPLIER_CLASS,
+        "(Ljava/lang/Object;)V",
+        &[JValue::Object(&factory)],
+    )?;
+    env.call_method(
+        &ctx_obj,
+        "registerExtensionPoint",
+        "(Ljava/lang/Class;Ljava/util/function/Supplier;)V",
+        &[JValue::Object(&factory_cls), JValue::Object(&supplier)],
+    )?;
+    eprintln!("[crema] registered Forge Mods-list Config screen");
+    Ok(())
 }
 
 fn register_neoforge_screen(env: &mut mocha_jvm::jni::JNIEnv<'_>) -> Result<(), NativeError> {
