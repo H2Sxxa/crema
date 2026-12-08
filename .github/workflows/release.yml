@@ -43,12 +43,12 @@ jobs:
             lib_name: libcrema.dylib
     steps:
       - name: Checkout crema
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: crema
 
       - name: Checkout mocha
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: H2Sxxa/mocha
           ref: main
@@ -73,7 +73,7 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Upload native binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.platform }}
           path: crema/target/${{ matrix.target }}/release/${{ matrix.lib_name }}
@@ -86,12 +86,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout crema
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: crema
 
       - name: Checkout mocha
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: H2Sxxa/mocha
           ref: main
@@ -109,7 +109,7 @@ jobs:
             mocha -> target
 
       - name: Download platform natives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: native-*
           path: natives
@@ -163,14 +163,14 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: crema-release-${{ steps.meta.outputs.tag }}
           path: crema/dist/*
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Crema ${{ steps.meta.outputs.tag }}
