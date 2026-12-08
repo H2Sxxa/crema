@@ -6,7 +6,7 @@
 
 **Alpha / Preview** · Universal cross-loader, cross-version Minecraft performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
 
-Crema focuses on heavy numerical compute where **Rust SIMD + Java 25 Panama FFM (`critical(true)`) + native JIT** outperform HotSpot C2, complementing pure-Java rendering and logic mods such as Sodium and Lithium.
+Crema focuses on heavy numerical compute where **Rust SIMD + tiered Java 25 Panama FFM + native JIT** outperform HotSpot C2, complementing pure-Java rendering and logic mods such as Sodium and Lithium.
 
 ## Highlights
 
@@ -22,11 +22,13 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 
 | Module | Config Key | Runtime Path | Summary | Reference |
 |---|---|---|---|---|
-| **Terrain Noise, DensityVM & Biomes** | `noise_enabled` | 0-JNI FFM + AVX2/FMA + x64 JIT | 8-lane packet VM, Y-slab interval pruning, micro-JIT & 6D Biome SIMD BVH | [C2ME](https://github.com/RelativityMC/C2ME-fabric), `libfive`, Embree |
-| **Chunk Lighting** | `lighting_enabled` | JNI + AVX2 Gauss-Seidel | Palette-first scan, `getLightDampening` sky-light fill, queue-free SIMD relaxation | [Starlight](https://github.com/PaperMC/Starlight) |
-| **Zlib Compression** | `compression_enabled` | `zlib-rs` SIMD + direct `ByteBuf` | Zero-copy Netty encode/decode & region file deflate/inflate | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs), [Krypton](https://github.com/astei/krypton) |
-| **BitStorage & Heightmaps** | `bitstorage_enabled` | 0-JNI FFM + SWAR | Unrolled 4/5/6/8-bit unpack & fused multi-heightmap priming | [Lithium](https://github.com/CaffeineMC/lithium) |
-| **Chunk Meshing & Hi-Z Occlusion** | `meshing_enabled` | 0-JNI FFM AVX2 Hi-Z + 64-bit BFS | Bitwise `VisGraph`, empty/buried fast-path & conservative 3-level Voxel Hi-Z | [Sodium](https://github.com/CaffeineMC/sodium) |
+| **Terrain Noise & DensityVM** | `noise_enabled` | 0-JNI FFM + AVX2/FMA + x64 JIT | 8-lane packet VM, 2D hoisting, Y-slab interval pruning, micro-JIT & 3D Perlin stacks | [C2ME](https://github.com/RelativityMC/C2ME-fabric), `libfive` |
+| **Biome Resolver** | `biome_enabled` | AVX2 6D Flat SoA BVH | Embree-style 6D climate BVH batching with zero-JNI per-chunk lookup table | Embree |
+| **Chunk Lighting** | `lighting_enabled` | 0-JNI FFM + SWAR + AVX2 Gauss-Seidel | Palette-first scan, 0-JNI sky-light scan & queue-free SIMD nibble relaxation | [Starlight](https://github.com/PaperMC/Starlight) |
+| **Zlib Compression** | `compression_enabled` | Standard FFM + `zlib-rs` SIMD + direct `ByteBuf` | Safepoint-safe zero-copy Netty encode/decode & region file deflate/inflate | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs), [Krypton](https://github.com/astei/krypton) |
+| **BitStorage & Heightmaps** | `bitstorage_enabled` | 0-JNI FFM + SWAR | Unrolled 4/5/6/8-bit unpack, palette count/re-encode & top-down heightmap priming | [Lithium](https://github.com/CaffeineMC/lithium) |
+| **VisGraph & Section Meshing** | `meshing_enabled` | 0-JNI FFM + 64-bit BFS | Bitwise `VisGraph` flood-fill & empty/buried section fast-path | [Sodium](https://github.com/CaffeineMC/sodium) |
+| **Hi-Z Occlusion Culling** | `occlusion_enabled` | 0-JNI FFM + AVX2 3-Level Hi-Z | Cached conservative software Voxel Hi-Z frustum culling (`SectionOcclusionGraphMixin`) | [Sodium](https://github.com/CaffeineMC/sodium) |
 | **HUD Overlay** | `hud_overlay_enabled` | Pure JVM bytecode (1 Hz refresh) | Compact top-left live stats card (`false` by default) | Original |
 
 ## Universal Loader Support

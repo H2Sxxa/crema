@@ -560,7 +560,7 @@ pub fn cull_sections_hiz_raw(
     count: i32,
     out_visible: &mut [i8],
 ) -> i32 {
-    if !CremaModule::Meshing.is_enabled() || matrix16.len() < 16 || count <= 0 {
+    if !CremaModule::Occlusion.is_enabled() || matrix16.len() < 16 || count <= 0 {
         return -1;
     }
     let n = (count as usize)

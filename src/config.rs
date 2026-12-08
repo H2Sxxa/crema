@@ -17,10 +17,12 @@ use mocha_jvm::{mocha_native, mocha_shared};
 pub struct CremaConfig {
     pub master_enabled: bool,
     pub noise_enabled: bool,
+    pub biome_enabled: bool,
     pub lighting_enabled: bool,
     pub compression_enabled: bool,
     pub bitstorage_enabled: bool,
     pub meshing_enabled: bool,
+    pub occlusion_enabled: bool,
     pub dynamic_mixin_enabled: bool,
     pub hud_overlay_enabled: bool,
     pub worker_threads: i32,
@@ -30,10 +32,12 @@ pub struct CremaConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CremaModule {
     Noise,
+    Biome,
     Lighting,
     Compression,
     BitStorage,
     Meshing,
+    Occlusion,
     DynamicMixin,
     HudOverlay,
 }
@@ -45,10 +49,12 @@ impl CremaModule {
         }
         match self {
             Self::Noise => CremaConfig::noise_enabled(),
+            Self::Biome => CremaConfig::biome_enabled(),
             Self::Lighting => CremaConfig::lighting_enabled(),
             Self::Compression => CremaConfig::compression_enabled(),
             Self::BitStorage => CremaConfig::bitstorage_enabled(),
             Self::Meshing => CremaConfig::meshing_enabled(),
+            Self::Occlusion => CremaConfig::occlusion_enabled(),
             Self::DynamicMixin => CremaConfig::dynamic_mixin_enabled(),
             Self::HudOverlay => CremaConfig::hud_overlay_enabled(),
         }
@@ -57,10 +63,12 @@ impl CremaModule {
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "noise" => Some(Self::Noise),
+            "biome" | "biomes" => Some(Self::Biome),
             "lighting" => Some(Self::Lighting),
             "compression" => Some(Self::Compression),
             "bitstorage" => Some(Self::BitStorage),
             "meshing" => Some(Self::Meshing),
+            "occlusion" | "hiz" => Some(Self::Occlusion),
             "dynamic_mixin" | "mixin" => Some(Self::DynamicMixin),
             "hud_overlay" | "overlay" | "hud" => Some(Self::HudOverlay),
             _ => None,
@@ -69,18 +77,21 @@ impl CremaModule {
 }
 
 const DEFAULT_CONFIG_TOML: &str = r#"# Crema modular acceleration configuration
-# Every module can be toggled independently without removing the JAR.
+# Every module can be toggled independently at runtime without removing the JAR.
 
 master_enabled = true
 noise_enabled = true
+biome_enabled = true
 lighting_enabled = true
 compression_enabled = true
 bitstorage_enabled = true
 meshing_enabled = true
+occlusion_enabled = true
+# Requires restart: controls Mixin weaving at classload time
 dynamic_mixin_enabled = true
 hud_overlay_enabled = false
 
-# 0 = automatic (use all logical CPU cores for Rayon thread pool)
+# Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)
 worker_threads = 0
 "#;
 
@@ -98,10 +109,12 @@ pub fn default_config_path() -> PathBuf {
 pub fn apply_defaults() {
     CremaConfig::set_master_enabled(true);
     CremaConfig::set_noise_enabled(true);
+    CremaConfig::set_biome_enabled(true);
     CremaConfig::set_lighting_enabled(true);
     CremaConfig::set_compression_enabled(true);
     CremaConfig::set_bitstorage_enabled(true);
     CremaConfig::set_meshing_enabled(true);
+    CremaConfig::set_occlusion_enabled(true);
     CremaConfig::set_dynamic_mixin_enabled(true);
     CremaConfig::set_hud_overlay_enabled(false);
     CremaConfig::set_worker_threads(0);
@@ -153,6 +166,11 @@ fn parse_and_apply(contents: &str) {
                     CremaConfig::set_noise_enabled(b);
                 }
             }
+            "biome_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_biome_enabled(b);
+                }
+            }
             "lighting_enabled" => {
                 if let Some(b) = parse_bool(val) {
                     CremaConfig::set_lighting_enabled(b);
@@ -171,6 +189,11 @@ fn parse_and_apply(contents: &str) {
             "meshing_enabled" => {
                 if let Some(b) = parse_bool(val) {
                     CremaConfig::set_meshing_enabled(b);
+                }
+            }
+            "occlusion_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_occlusion_enabled(b);
                 }
             }
             "dynamic_mixin_enabled" => {
@@ -208,20 +231,25 @@ pub fn serialize_current_config() -> String {
 # Every module can be toggled independently at runtime or via in-game Mod Config.\n\n\
 master_enabled = {}\n\
 noise_enabled = {}\n\
+biome_enabled = {}\n\
 lighting_enabled = {}\n\
 compression_enabled = {}\n\
 bitstorage_enabled = {}\n\
 meshing_enabled = {}\n\
+occlusion_enabled = {}\n\
+# Requires restart: controls Mixin weaving at classload time\n\
 dynamic_mixin_enabled = {}\n\
 hud_overlay_enabled = {}\n\n\
-# 0 = automatic (use all logical CPU cores for Rayon thread pool)\n\
+# Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)\n\
 worker_threads = {}\n",
         CremaConfig::master_enabled(),
         CremaConfig::noise_enabled(),
+        CremaConfig::biome_enabled(),
         CremaConfig::lighting_enabled(),
         CremaConfig::compression_enabled(),
         CremaConfig::bitstorage_enabled(),
         CremaConfig::meshing_enabled(),
+        CremaConfig::occlusion_enabled(),
         CremaConfig::dynamic_mixin_enabled(),
         CremaConfig::hud_overlay_enabled(),
         CremaConfig::worker_threads(),
@@ -275,10 +303,12 @@ pub fn get_module_enabled(module_name: String) -> bool {
         "master" => CremaConfig::master_enabled(),
         _ => match CremaModule::from_name(&module_name) {
             Some(CremaModule::Noise) => CremaConfig::noise_enabled(),
+            Some(CremaModule::Biome) => CremaConfig::biome_enabled(),
             Some(CremaModule::Lighting) => CremaConfig::lighting_enabled(),
             Some(CremaModule::Compression) => CremaConfig::compression_enabled(),
             Some(CremaModule::BitStorage) => CremaConfig::bitstorage_enabled(),
             Some(CremaModule::Meshing) => CremaConfig::meshing_enabled(),
+            Some(CremaModule::Occlusion) => CremaConfig::occlusion_enabled(),
             Some(CremaModule::DynamicMixin) => CremaConfig::dynamic_mixin_enabled(),
             Some(CremaModule::HudOverlay) => CremaConfig::hud_overlay_enabled(),
             None => false,
@@ -297,10 +327,12 @@ pub fn set_module_enabled(module_name: String, enabled: bool) -> bool {
             };
             match module {
                 CremaModule::Noise => CremaConfig::set_noise_enabled(enabled),
+                CremaModule::Biome => CremaConfig::set_biome_enabled(enabled),
                 CremaModule::Lighting => CremaConfig::set_lighting_enabled(enabled),
                 CremaModule::Compression => CremaConfig::set_compression_enabled(enabled),
                 CremaModule::BitStorage => CremaConfig::set_bitstorage_enabled(enabled),
                 CremaModule::Meshing => CremaConfig::set_meshing_enabled(enabled),
+                CremaModule::Occlusion => CremaConfig::set_occlusion_enabled(enabled),
                 CremaModule::DynamicMixin => CremaConfig::set_dynamic_mixin_enabled(enabled),
                 CremaModule::HudOverlay => CremaConfig::set_hud_overlay_enabled(enabled),
             }

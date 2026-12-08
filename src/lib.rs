@@ -78,7 +78,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     config_ui::try_register_loader_config_screen(ctx, &loader);
 
     eprintln!(
-        "[crema] initialized loader={loader} mc={} profile={} mapping={} vulkan={} hooks={} master={} noise={} lighting={} compression={} bitstorage={} meshing={} dynamic_mixin={}",
+        "[crema] initialized loader={loader} mc={} profile={} mapping={} vulkan={} hooks={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} hud_overlay={} worker_threads={}",
         ver_info.version.raw,
         ver_info.profile_id,
         ver_info.mapping.as_str(),
@@ -86,11 +86,15 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
         ver_info.hooks.len(),
         CremaConfig::master_enabled(),
         CremaModule::Noise.is_enabled(),
+        CremaModule::Biome.is_enabled(),
         CremaModule::Lighting.is_enabled(),
         CremaModule::Compression.is_enabled(),
         CremaModule::BitStorage.is_enabled(),
         CremaModule::Meshing.is_enabled(),
+        CremaModule::Occlusion.is_enabled(),
         CremaModule::DynamicMixin.is_enabled(),
+        CremaModule::HudOverlay.is_enabled(),
+        CremaConfig::worker_threads(),
     );
 }
 

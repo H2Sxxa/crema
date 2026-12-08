@@ -385,7 +385,7 @@ pub mod mc26_biome_source_mixin {
         cir: CallbackInfoReturnable,
     ) {
         if CremaConfig::master_enabled() {
-            if CremaConfig::noise_enabled() {
+            if CremaConfig::biome_enabled() {
                 let resolver: Object = biome::create_chunk_biome_resolver_object(
                     self, sampler, min_x, min_y, min_z, size_x, size_y, size_z,
                 );

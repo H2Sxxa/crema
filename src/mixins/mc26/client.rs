@@ -261,7 +261,7 @@ pub mod mc26_occlusion_graph_mixin {
         _ci: CallbackInfo,
     ) {
         if CremaConfig::master_enabled() {
-            if CremaConfig::meshing_enabled() {
+            if CremaConfig::occlusion_enabled() {
                 super::mc26_occlusion_helper::cull_frustum(frustum, out_sections);
             }
         }

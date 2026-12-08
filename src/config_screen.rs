@@ -273,10 +273,12 @@ const CORE_BUTTONS: &[(&str, &str, &str)] = &[
 
 const MODULE_BUTTONS: &[(&str, &str, &str)] = &[
     ("noise", "crema.config.module.noise", "crema.config.tooltip.noise"),
+    ("biome", "crema.config.module.biome", "crema.config.tooltip.biome"),
     ("lighting", "crema.config.module.lighting", "crema.config.tooltip.lighting"),
     ("compression", "crema.config.module.compression", "crema.config.tooltip.compression"),
     ("bitstorage", "crema.config.module.bitstorage", "crema.config.tooltip.bitstorage"),
     ("meshing", "crema.config.module.meshing", "crema.config.tooltip.meshing"),
+    ("occlusion", "crema.config.module.occlusion", "crema.config.tooltip.occlusion"),
 ];
 
 /// Returns `(core_hdr_y, core_start_y, mod_hdr_y, mod_start_y, total_content_height)`.

@@ -567,7 +567,7 @@ pub fn create_chunk_biome_resolver_object(
     size_y: i32,
     size_z: i32,
 ) -> Result<JvmObject, NativeError> {
-    if !CremaModule::Noise.is_enabled() || size_x <= 0 || size_y <= 0 || size_z <= 0 {
+    if !CremaModule::Biome.is_enabled() || size_x <= 0 || size_y <= 0 || size_z <= 0 {
         return Ok(JvmObject::null());
     }
     let total = (size_x as usize)
