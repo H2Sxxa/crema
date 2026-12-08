@@ -26,7 +26,7 @@ use compile::{
     DS_DESC, get_dag_by_slot, get_obj_field, get_or_compile_dag, lookup_dag_slot_by_hash,
 };
 
-/// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) DAG cache lookup.
+/// Zero-JNI Panama FFM (standard non-critical downcall) DAG cache lookup.
 ///
 /// Returns `>= 0` (ready slot), `-1` (miss), `-2` (unsupported), or `-3` (needs blend check).
 #[mocha_native(class = crate::package::ENGINE_NOISE)]

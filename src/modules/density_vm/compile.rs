@@ -802,16 +802,23 @@ pub(super) fn get_or_compile_dag<'a>(
     sampler: &JObject<'a>,
 ) -> Result<Option<Arc<CompiledDag>>, NativeError> {
     let id_hash = JavaSystem::identity_hash_code(env, sampler)?;
-    {
+    // Clone matching `GlobalRef` handles (`Arc` refcount bump, zero JNI) and release
+    // `DAG_CACHE` before calling `env.is_same_object`, so no JNI call ever blocks on a
+    // JVM safepoint while holding `DAG_CACHE`.
+    let candidates: Vec<(GlobalRef, Option<Arc<CompiledDag>>)> = {
         let cache = dag_cache().read().unwrap_or_else(|e| e.into_inner());
-        for entry in cache.iter() {
-            if entry.id_hash == id_hash
-                && env
-                    .is_same_object(entry.sampler_ref.as_obj(), sampler)
-                    .unwrap_or(false)
-            {
-                return Ok(entry.dag.clone());
-            }
+        cache
+            .iter()
+            .filter(|entry| entry.id_hash == id_hash)
+            .map(|entry| (entry.sampler_ref.clone(), entry.dag.clone()))
+            .collect()
+    };
+    for (sampler_ref, dag) in candidates {
+        if env
+            .is_same_object(sampler_ref.as_obj(), sampler)
+            .unwrap_or(false)
+        {
+            return Ok(dag);
         }
     }
 
@@ -857,15 +864,23 @@ pub(super) fn get_or_compile_dag<'a>(
     };
 
     if let Ok(sampler_ref) = env.new_global_ref(sampler) {
-        let mut cache = dag_cache().write().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= 128 {
-            cache.remove(0);
-        }
-        cache.push(CachedDag {
-            id_hash,
-            sampler_ref,
-            dag: compiled.clone(),
-        });
+        let evicted = {
+            let mut cache = dag_cache().write().unwrap_or_else(|e| e.into_inner());
+            let evicted = if cache.len() >= 128 {
+                Some(cache.remove(0))
+            } else {
+                None
+            };
+            cache.push(CachedDag {
+                id_hash,
+                sampler_ref,
+                dag: compiled.clone(),
+            });
+            evicted
+        };
+        // Drop any evicted `GlobalRef` (which calls JNI `DeleteGlobalRef`) strictly
+        // outside `DAG_CACHE` to prevent safepoint deadlocks with FFM `critical(true)` readers.
+        drop(evicted);
     }
     Ok(compiled)
 }

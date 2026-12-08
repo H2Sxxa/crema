@@ -280,10 +280,11 @@ pub fn read_varint(bytes: &[u8]) -> Option<(i32, usize)> {
     None
 }
 
-/// Zero-JNI Panama FFM (`critical(true)`) direct-memory Netty packet compressor.
+/// Zero-JNI Panama FFM (standard non-critical downcall) direct-memory Netty packet compressor.
 ///
 /// Writes `[VarInt(in_len)][zlib-rs fast compressed bytes]` directly from `in_addr` into
 /// `out_addr` with zero `byte[]` copies, zero `Vec` scratch copies, and zero GC allocations.
+/// Uses a non-critical FFM downcall so long Zlib passes never stall JVM safepoints/GC.
 /// Returns total bytes written, or `-1` if disabled/invalid/insufficient capacity.
 #[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
 pub fn compress_netty_direct_raw(in_addr: i64, in_len: i32, out_addr: i64, out_cap: i32) -> i32 {
@@ -331,10 +332,10 @@ pub fn compress_netty_direct_raw(in_addr: i64, in_len: i32, out_addr: i64, out_c
     })
 }
 
-/// Zero-JNI Panama FFM (`critical(true)`) VarInt peek on direct off-heap Netty memory.
+/// Zero-JNI Panama FFM (`critical(false)`) VarInt peek on direct off-heap Netty memory.
 ///
 /// Returns `((varint_len as i64) << 32) | ((value as u32) as i64)`, or `-1` if invalid/disabled.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = crate::package::ENGINE_COMPRESSION, ffm = "critical")]
 pub fn peek_varint_direct_raw(in_addr: i64, in_len: i32) -> i64 {
     if !CremaModule::Compression.is_enabled() || in_addr == 0 || in_len <= 0 {
         return -1;
@@ -346,10 +347,11 @@ pub fn peek_varint_direct_raw(in_addr: i64, in_len: i32) -> i64 {
     }
 }
 
-/// Zero-JNI Panama FFM (`critical(true)`) direct-memory Netty packet decompressor.
+/// Zero-JNI Panama FFM (standard non-critical downcall) direct-memory Netty packet decompressor.
 ///
 /// Decompresses `in_addr[..in_len]` directly into `out_addr[..expected_out_len]` via `zlib-rs`
-/// SIMD with zero `byte[]` copies and zero GC. Returns bytes written, or `-1` on mismatch/error.
+/// SIMD with zero `byte[]` copies and zero GC. Uses a non-critical FFM downcall so long Zlib
+/// passes never stall JVM safepoints/GC. Returns bytes written, or `-1` on mismatch/error.
 #[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
 pub fn decompress_netty_direct_raw(
     in_addr: i64,
