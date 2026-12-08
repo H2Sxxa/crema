@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "crema",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "name": "Crema",
   "icon": "assets/crema/icon.png",
   "description": "Native Rust performance engine for Minecraft — accelerating SIMD/AVX2, zero-GC, Panama FFM & micro-JIT compute hotspots where Rust outperforms the JVM.",

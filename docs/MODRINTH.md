@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/H2Sxxa/crema/main/docs/crema.svg" width="128" alt="Crema" />
+</p>
+
 # Crema
 
 **Native Rust performance engine for Minecraft** — offloading compute-heavy hotspots where **Rust SIMD / AVX2, zero-GC off-heap memory, tiered Panama FFM, and native micro-JIT** outperform HotSpot C2.
@@ -22,10 +26,10 @@ Every subsystem can be toggled **live in-game** (via the built-in Mod Config scr
 
 - **Terrain & Density (`noise_enabled`)** — Fused Density DAG VM with 2D-invariant hoisting, Y-slab interval pruning, register-resident **x86-64 AVX2+FMA micro-JIT**, 3D Perlin noise stacks, and batch trilinear interpolation.
 - **Biome Resolver (`biome_enabled`)** — Flat SoA 6D climate BVH with AVX2 batching, producing a zero-JNI per-chunk biome lookup table.
-- **Lighting Engine (`lighting_enabled`)** — Palette-first SWAR light-source scanning, 0-JNI sky-light scanning, and branchless **AVX2/SSE2 Gauss-Seidel** light relaxation.
+- **Lighting Engine (`lighting_enabled`)** — Palette-first SWAR light-source scanning, 0-JNI sky-light scanning, and adaptive **15-bucket descending Dijkstra + full-3-axis AVX2/SSE2 Gauss-Seidel** light relaxation.
 - **Native Zlib (`compression_enabled`)** — SIMD-accelerated `zlib-rs` compression/decompression for region chunks and zero-copy off-heap Netty packets.
 - **BitStorage & Heightmaps (`bitstorage_enabled`)** — Specialized 4/5/6/8-bit SWAR unpacking, zero-GC palette histogram counting/re-encoding, and fused top-down heightmap priming.
-- **VisGraph & Section Mesh (`meshing_enabled`)** — 64-bit bitwise `VisGraph` flood-fill BFS and fast-path empty/buried section compilation.
+- **VisGraph & Section Mesh (`meshing_enabled`)** — 64-bit **bit-parallel flood-fill** `VisGraph` solver (zero queue) and fast-path empty/buried section compilation.
 - **Hi-Z Occlusion Culling (`occlusion_enabled`)** — Conservative 3-level **AVX2 software Hi-Z** depth-buffer culling with static-camera frame caching to boost FPS at higher render distances (works without touching OpenGL/Vulkan pipelines).
 - **Live HUD Overlay (`hud_overlay_enabled`, off by default)** — Compact top-left native call counter card rendered in pure JVM bytecode (0 JNI per frame, 1 Hz refresh).
 
@@ -61,8 +65,9 @@ Measured on **Windows 11 x86_64 (AVX2 + FMA) · Zulu OpenJDK 25.0.3** (`RAYON_NU
 
 ---
 
-## Requirements & Notes
+## Requirements & Links
 
 - **Java 22+** is recommended to unlock zero-JNI Panama FFM (Java 25 for MC 26.3); older JVMs automatically fall back to JNI.
 - **Platform**: Native library is currently built for **Windows x86_64** (AVX2 recommended; scalar fallbacks exist).
 - **Powered by [Mocha](https://github.com/H2Sxxa/mocha)** — compiled 100% from Rust into a universal JAR with zero Java source files.
+- **Docs**: [Benchmarks & Methodology](https://github.com/H2Sxxa/crema/blob/main/docs/BENCHMARKS.md) · [Technical Details](https://github.com/H2Sxxa/crema/blob/main/docs/TECHNICAL_DETAILS.md) · [GitHub](https://github.com/H2Sxxa/crema)
