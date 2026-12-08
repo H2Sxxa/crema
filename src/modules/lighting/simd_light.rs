@@ -8,6 +8,12 @@
 //! - Converges in typically 2–4 full-section passes (guaranteed `<= 15`), with sequential
 //!   L1-cache streaming across the 4096-byte section.
 
+use std::cell::RefCell;
+
+thread_local! {
+    static LIGHT_BUCKETS: RefCell<[Vec<u16>; 16]> = RefCell::new(std::array::from_fn(|_| Vec::with_capacity(512)));
+}
+
 #[inline(always)]
 fn unpack_nibbles(data: &[i8], out: &mut [u8; 4096]) {
     for i in 0..2048 {
@@ -149,7 +155,6 @@ fn relax_x_pass_scalar(levels: &mut [u8; 4096], opacity: &[u8; 4096]) -> bool {
     diff != 0
 }
 
-#[cfg(not(target_arch = "x86_64"))]
 fn relax_yz_pass_scalar(levels: &mut [u8; 4096], opacity: &[u8; 4096]) -> bool {
     let mut diff = 0u8;
     for y in 0..15usize {
@@ -206,20 +211,201 @@ fn is_section_boundary(idx: usize) -> bool {
     x == 0 || x == 15 || z == 0 || z == 15 || y == 0 || y == 15
 }
 
-/// Branchless AVX2 Gauss-Seidel relaxation over a single 16×16×16 Minecraft `DataLayer`.
+#[inline(always)]
+fn get_nibble_unchecked(data: &[i8], idx: usize) -> u8 {
+    // SAFETY: Caller guarantees `data.len() >= 2048` and `idx < 4096`.
+    let b = unsafe { *data.get_unchecked(idx >> 1) } as u8;
+    if (idx & 1) == 0 { b & 0x0F } else { b >> 4 }
+}
+
+#[inline(always)]
+fn set_nibble_unchecked(data: &mut [i8], idx: usize, val: u8) {
+    // SAFETY: Caller guarantees `data.len() >= 2048` and `idx < 4096`.
+    let slot = unsafe { data.get_unchecked_mut(idx >> 1) };
+    let old = *slot as u8;
+    let next = if (idx & 1) == 0 {
+        (old & 0xF0) | (val & 0x0F)
+    } else {
+        (old & 0x0F) | ((val & 0x0F) << 4)
+    };
+    *slot = next as i8;
+}
+
+/// Counts voxels with `opacity < 15` using 32-byte AVX2 chunks (~80 ns for 4,096 bytes).
+#[inline(always)]
+fn count_open_voxels(opacity: &[u8; 4096]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: Runtime CPUID check verified AVX2 support.
+        return unsafe { count_open_voxels_avx2(opacity) };
+    }
+    let mut open = 0usize;
+    for &op in opacity.iter() {
+        open += usize::from(op < 15);
+    }
+    open
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn count_open_voxels_avx2(opacity: &[u8; 4096]) -> usize {
+    use std::arch::x86_64::*;
+
+    let ptr = opacity.as_ptr();
+    let v15 = _mm256_set1_epi8(15);
+    let mut opaque = 0usize;
+    let mut off = 0usize;
+    while off < 4096 {
+        unsafe {
+            let v = _mm256_loadu_si256(ptr.add(off).cast());
+            let eq = _mm256_cmpeq_epi8(v, v15);
+            opaque += (_mm256_movemask_epi8(eq) as u32).count_ones() as usize;
+        }
+        off += 32;
+    }
+    4096 - opaque
+}
+
+/// Zero-unpack in-place 15-bucket descending Dijkstra directly on packed `data[2048]`.
 ///
-/// Exact drop-in replacement for queue-based 3D BFS (`propagate_section_nibble_bfs`).
-/// Returns the number of voxels whose light level increased.
-pub fn propagate_section_simd_relax(
+/// Touches ONLY reachable open voxels — zero 4096-byte unpack, zero 4096-byte repack,
+/// zero work on solid rock.
+#[inline(never)]
+fn propagate_section_bucket_bfs_inplace(
     opacity: &[u8; 4096],
     emission: &[u8; 4096],
     data: &mut [i8],
-    boundary_out: &mut Vec<(u16, u8)>,
+    boundary_out: Option<&mut Vec<(u16, u8)>>,
+) -> usize {
+    LIGHT_BUCKETS.with(|cell| {
+        let mut buckets = cell.borrow_mut();
+        for b in buckets.iter_mut() {
+            b.clear();
+        }
+
+        let mut updates = 0usize;
+        let mut boundary_out = boundary_out;
+        let mut has_any_seed = false;
+
+        // Fast 8-byte SWAR scan over `emission[4096]` (skips zero runs in ~80 ns).
+        let em_ptr = emission.as_ptr();
+        for chunk in 0..512usize {
+            // SAFETY: `512 * 8 == 4096 == emission.len()`.
+            let word = unsafe { (em_ptr.add(chunk * 8) as *const u64).read_unaligned() };
+            if word == 0 {
+                continue;
+            }
+            let base = chunk * 8;
+            for lane in 0..8usize {
+                let idx = base + lane;
+                let em = (unsafe { *emission.get_unchecked(idx) }).min(15);
+                if em == 0 {
+                    continue;
+                }
+                let cur = get_nibble_unchecked(data, idx);
+                if em > cur {
+                    set_nibble_unchecked(data, idx, em);
+                    updates += 1;
+                    has_any_seed = true;
+                    if em >= 2 {
+                        unsafe { buckets.get_unchecked_mut(em as usize) }.push(idx as u16);
+                    }
+                    if let Some(ref mut bout) = boundary_out
+                        && em > 1
+                        && is_section_boundary(idx)
+                    {
+                        bout.push((idx as u16, em));
+                    }
+                }
+            }
+        }
+        if !has_any_seed {
+            return 0;
+        }
+
+        for lvl in (2..=15usize).rev() {
+            let lvl_u8 = lvl as u8;
+            let mut i = 0usize;
+            while i < buckets[lvl].len() {
+                let idx = unsafe { *buckets[lvl].get_unchecked(i) } as usize;
+                i += 1;
+                if get_nibble_unchecked(data, idx) != lvl_u8 {
+                    continue;
+                }
+                let x = idx & 15;
+                let z = (idx >> 4) & 15;
+                let y = idx >> 8;
+
+                macro_rules! relax_neighbor {
+                    ($n:expr) => {{
+                        let n = $n;
+                        let op = unsafe { *opacity.get_unchecked(n) }.clamp(1, 15);
+                        if lvl_u8 > op {
+                            let next_lvl = lvl_u8 - op;
+                            let cur = get_nibble_unchecked(data, n);
+                            if next_lvl > cur {
+                                set_nibble_unchecked(data, n, next_lvl);
+                                updates += 1;
+                                if next_lvl >= 2 {
+                                    unsafe { buckets.get_unchecked_mut(next_lvl as usize) }
+                                        .push(n as u16);
+                                }
+                                if let Some(ref mut bout) = boundary_out
+                                    && next_lvl > 1
+                                    && is_section_boundary(n)
+                                {
+                                    bout.push((n as u16, next_lvl));
+                                }
+                            }
+                        }
+                    }};
+                }
+
+                if x > 0 {
+                    relax_neighbor!(idx - 1);
+                }
+                if x < 15 {
+                    relax_neighbor!(idx + 1);
+                }
+                if z > 0 {
+                    relax_neighbor!(idx - 16);
+                }
+                if z < 15 {
+                    relax_neighbor!(idx + 16);
+                }
+                if y > 0 {
+                    relax_neighbor!(idx - 256);
+                }
+                if y < 15 {
+                    relax_neighbor!(idx + 256);
+                }
+            }
+        }
+        updates
+    })
+}
+
+/// Adaptive light propagation over a single 16×16×16 Minecraft `DataLayer`.
+///
+/// Uses zero-unpack in-place 15-bucket descending Dijkstra for cave/wall-heavy sections
+/// (`open_count < 3600`) and branchless AVX2 Gauss-Seidel relaxation for open air sections.
+pub fn propagate_section_simd_relax_raw(
+    opacity: &[u8; 4096],
+    emission: &[u8; 4096],
+    data: &mut [i8],
+    boundary_out: Option<&mut Vec<(u16, u8)>>,
 ) -> usize {
     if data.len() < 2048 {
         return 0;
     }
-    boundary_out.clear();
+    let mut boundary_out = boundary_out;
+    if let Some(ref mut bout) = boundary_out {
+        bout.clear();
+    }
+
+    if count_open_voxels(opacity) < 3600 {
+        return propagate_section_bucket_bfs_inplace(opacity, emission, data, boundary_out);
+    }
 
     let mut initial = [0u8; 4096];
     unpack_nibbles(data, &mut initial);
@@ -228,7 +414,7 @@ pub fn propagate_section_simd_relax(
     // Seed emission (branchless max).
     let mut seeded = false;
     for i in 0..4096 {
-        let em = emission[i];
+        let em = emission[i].min(15);
         if em > levels[i] {
             levels[i] = em;
             seeded = true;
@@ -253,47 +439,7 @@ pub fn propagate_section_simd_relax(
                 cz || cy
             }
         } else {
-            let mut d = 0u8;
-            for y in 0..15usize {
-                let (sb, db) = (y << 8, (y + 1) << 8);
-                for i in 0..256 {
-                    let cur = levels[db + i];
-                    let next = cur.max(levels[sb + i].saturating_sub(opacity[db + i]));
-                    d |= cur ^ next;
-                    levels[db + i] = next;
-                }
-            }
-            for y in (1..16usize).rev() {
-                let (sb, db) = (y << 8, (y - 1) << 8);
-                for i in 0..256 {
-                    let cur = levels[db + i];
-                    let next = cur.max(levels[sb + i].saturating_sub(opacity[db + i]));
-                    d |= cur ^ next;
-                    levels[db + i] = next;
-                }
-            }
-            for y in 0..16usize {
-                let yb = y << 8;
-                for z in 0..15usize {
-                    let (sb, db) = (yb | (z << 4), yb | ((z + 1) << 4));
-                    for x in 0..16 {
-                        let cur = levels[db + x];
-                        let next = cur.max(levels[sb + x].saturating_sub(opacity[db + x]));
-                        d |= cur ^ next;
-                        levels[db + x] = next;
-                    }
-                }
-                for z in (1..16usize).rev() {
-                    let (sb, db) = (yb | (z << 4), yb | ((z - 1) << 4));
-                    for x in 0..16 {
-                        let cur = levels[db + x];
-                        let next = cur.max(levels[sb + x].saturating_sub(opacity[db + x]));
-                        d |= cur ^ next;
-                        levels[db + x] = next;
-                    }
-                }
-            }
-            d != 0
+            relax_yz_pass_scalar(&mut levels, opacity)
         };
         #[cfg(not(target_arch = "x86_64"))]
         let cyz = relax_yz_pass_scalar(&mut levels, opacity);
@@ -306,13 +452,33 @@ pub fn propagate_section_simd_relax(
     pack_nibbles(&levels, data);
 
     let mut updates = 0usize;
-    for idx in 0..4096 {
-        if levels[idx] > initial[idx] {
-            updates += 1;
-            if levels[idx] > 1 && is_section_boundary(idx) {
-                boundary_out.push((idx as u16, levels[idx]));
+    if let Some(bout) = boundary_out {
+        for idx in 0..4096 {
+            if levels[idx] > initial[idx] {
+                updates += 1;
+                if levels[idx] > 1 && is_section_boundary(idx) {
+                    bout.push((idx as u16, levels[idx]));
+                }
             }
+        }
+    } else {
+        for idx in 0..4096 {
+            updates += usize::from(levels[idx] > initial[idx]);
         }
     }
     updates
+}
+
+/// Branchless AVX2 Gauss-Seidel / adaptive bucket-BFS relaxation over a single 16×16×16
+/// Minecraft `DataLayer`.
+///
+/// Exact drop-in replacement for queue-based 3D BFS (`propagate_section_nibble_bfs`).
+/// Returns the number of voxels whose light level increased.
+pub fn propagate_section_simd_relax(
+    opacity: &[u8; 4096],
+    emission: &[u8; 4096],
+    data: &mut [i8],
+    boundary_out: &mut Vec<(u16, u8)>,
+) -> usize {
+    propagate_section_simd_relax_raw(opacity, emission, data, Some(boundary_out))
 }

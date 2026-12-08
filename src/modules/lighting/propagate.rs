@@ -62,20 +62,11 @@ pub fn propagate_section_light_raw(
         return -1;
     }
 
-    let updates = SEC_OPACITY.with(|op_cell| {
-        SEC_EMISSION.with(|em_cell| {
-            SEC_BOUNDARY.with(|b_cell| {
-                let mut op = op_cell.borrow_mut();
-                let mut em = em_cell.borrow_mut();
-                let mut boundary = b_cell.borrow_mut();
-                for i in 0..4096 {
-                    op[i] = (opacity[i] as u8).clamp(1, 15);
-                    em[i] = (emission[i] as u8).min(15);
-                }
-                propagate_section_nibble_bfs(&op, &em, nibble_data, &mut boundary)
-            })
-        })
-    });
+    // SAFETY: `opacity.len() >= 4096` and `emission.len() >= 4096` were verified above,
+    // and `i8`/`u8` share identical 1-byte layout and alignment.
+    let op = unsafe { &*(opacity.as_ptr() as *const [u8; 4096]) };
+    let em = unsafe { &*(emission.as_ptr() as *const [u8; 4096]) };
+    let updates = super::simd_light::propagate_section_simd_relax_raw(op, em, nibble_data, None);
 
     stats::record_lighting();
     updates as i32

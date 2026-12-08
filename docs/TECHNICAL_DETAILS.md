@@ -6,7 +6,7 @@ Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native 
 
 ## 1. Cross-Language Architecture
 
-- **Zero-JNI Panama FFM (`critical(true)`) + JNI Fallback**: Pure-slice `#[mocha_native]` functions (25 FFM slots) bind via `Linker.Option.critical(true)` on Java 22+ (zero-copy `MemorySegment.ofArray`, C2 constant-folded `MethodHandle`) and transparently fall back to JNI `GetPrimitiveArrayCritical` on Java 8–21 without `NoClassDefFoundError`.
+- **Tiered Zero-JNI Panama FFM + JNI Fallback**: Eligible `#[mocha_native]` functions automatically bind via Panama FFM on Java 22+ (`Linker.Option.critical(true)` for short zero-copy heap-array kernels, `critical(false)` for nanosecond off-heap helpers, and safepoint-safe standard FFM downcalls for longer off-heap Zlib or I/O paths) and transparently fall back to JNI (`GetPrimitiveArrayCritical`) on Java 8–21 without `NoClassDefFoundError`.
 - **Declarative `#[mocha_class]` & `#[mocha_bind]`**: Rust modules with `use` imports, `static` fields, `extends`, `implements`, and annotations compile directly to `.class` bytecode. Runtime object access uses `#[mocha_bind]` (`OnceLock`-cached `jclass`/`jfieldID`/`jmethodID`).
 - **Off-Heap Shared State (`#[mocha_shared]`)**: `CremaConfig`, `CremaState`, and `CremaStats` map directly into JVM bytecode (~1 ns memory load, 0 JNI) for live in-game hot-toggling.
 - **Zero-JNI-Per-Frame HUD (`CremaHudOverlay`)**: Caches `Font` and `Component` lines in static JVM fields; steady-state frames execute pure JVM bytecode (`getstatic` + `fill`/`text`) with a 1 Hz JNI refresh.
@@ -27,17 +27,17 @@ Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native 
 - **Hook**: `MultiNoiseBiomeSourceMixin` intercepts `createResolverForChunk` at the coarse chunk boundary (1,536 biome cells per call).
 - **Flat SoA BVH (`FlatBiomeBvh`)**: Compiles MC 26.3's `Climate$RTree` once into a contiguous 8-wide SoA 7D BVH (`child_min[7][8]`, `child_max[7][8]`) paired with a compact `Holder<Biome>[]` palette. Computes exact 64-bit squared distances for all children in parallel via AVX2 `_mm256_mul_epi32` with stack-local `last_leaf` temporal coherence, returning a pure-JVM `CremaChunkBiomeResolver` (O(1) array lookup, zero `TargetPoint` allocations, zero per-query JNI).
 
-### 2.2 Noise & Trilinear Interpolation (`src/modules/noise/`)
+### 2.3 Noise & Trilinear Interpolation (`src/modules/noise/`)
 - **Hooks**: `NoiseStackMixin`, `SmearedPerlinNoiseMixin`, `NoiseMixin`, `InterpolatedSamplerMixin` (0-JNI FFM).
 - Caches octave permutation tables once and fuses all octaves per Y-column in AVX2+FMA; `interp.rs` collapses X/Z lerps per coarse Y-cell so inner voxels reduce to a single FMA.
 
-### 2.3 Chunk Lighting & Branchless SIMD Relaxation (`src/modules/lighting/`)
-- **Hooks**: `LightSourceScanMixin`, `SkyLightSourcesMixin` (`getLightDampening`), `BlockLightPropagateMixin`.
+### 2.4 Chunk Lighting & Branchless SIMD Relaxation (`src/modules/lighting/`)
+- **Hooks**: `LightSourceScanMixin`, `SkyLightSourcesMixin` (0-JNI FFM sky-light scan + `getLightDampening`), `BlockLightPropagateMixin`.
 - **Palette-First Scan (`scan.rs`)**: Skips zero-emitter and all-air sections in $O(\text{palette\_size})$.
 - **AVX2 Gauss-Seidel Relaxation (`simd_light.rs`)**: Replaces queue-based 3D BFS with branchless in-place sweeps (`±Y` 32-wide AVX2 `vpmaxub`/`vpsubusb`, `±Z` 16-wide SSE2, `±X` sequential row sweep). Converges in 2–4 passes with identical fixed-point output, spilling only dirty boundary voxels (`level > 1`) back to vanilla `LightEngine`.
 
-### 2.4 Meshing, BitStorage & Compression
-- **Meshing & Client Occlusion (`meshing.rs`, `occlusion.rs`)**: 64-bit bitwise `VisGraph#resolve()`, $O(\text{palette})$ empty/buried `SectionCompiler` fast-path, and 0-JNI **Voxel Inscribed-Rect 3-Level AVX2 Hi-Z** (`128×72 → 32×18 → 8×5`, `SectionOcclusionGraphMixin`) using inscribed-sphere conservative rects + linear clip `w` depth (auto-gated when `< 8` solid occluders).
+### 2.5 Meshing, Occlusion, BitStorage & Compression
+- **Meshing & Client Occlusion (`meshing.rs`, `occlusion.rs`)**: 64-bit bitwise `VisGraph#resolve()`, $O(\text{palette})$ empty/buried `SectionCompiler` fast-path, and 0-JNI **Voxel Inscribed-Rect 3-Level AVX2 Hi-Z** (`128×72 → 32×18 → 8×5`, `SectionOcclusionGraphMixin` + non-Mixin `CremaOcclusionHelper` with 30-frame static-camera caching) using inscribed-sphere conservative rects + linear clip `w` depth (auto-gated when `< 8` solid occluders).
 - **Adaptive Rayon Scheduler (`pool.rs`)**: Tracks concurrent native calls via `ACTIVE_NATIVE_TASKS`; fans out onto a bounded `crema-worker` pool (reserving cores for client rendering) on single-chunk bursts and runs sequentially on the caller's thread when MC's `Worker-Main-*` pool is already busy across chunks.
 - **BitStorage (`bitstorage.rs`)**: Specialized 4/5/6/8-bit SWAR unpack (`unpack_bit_storage_raw`), zero-GC histogram count, and fused multi-heightmap priming (`HeightmapPrimeMixin`).
-- **Compression (`compression.rs`)**: Pure-Rust `zlib-rs` SIMD deflate/inflate with zero-copy off-heap Netty direct `ByteBuf` paths (`CompressionMixin`, `CompressionDecoderMixin`) and region storage (`RegionDecompressMixin`, `RegionCompressMixin`).
+- **Compression (`compression.rs`)**: Pure-Rust `zlib-rs` SIMD deflate/inflate with safepoint-safe zero-copy off-heap Netty direct `ByteBuf` paths (`CompressionMixin`, `CompressionDecoderMixin`) and region storage (`RegionDecompressMixin`, `RegionCompressMixin`).
