@@ -174,6 +174,38 @@ fn quantize_coord(v: f32) -> i32 {
     q.clamp(i32::MIN as i64 / 4, i32::MAX as i64 / 4) as i32
 }
 
+/// Borrowed 6D climate slices for one biome-resolution batch.
+#[derive(Clone, Copy)]
+pub struct ClimateBatch<'a> {
+    pub temp: &'a [f32],
+    pub hum: &'a [f32],
+    pub cont: &'a [f32],
+    pub ero: &'a [f32],
+    pub depth: &'a [f32],
+    pub weird: &'a [f32],
+}
+
+impl<'a> ClimateBatch<'a> {
+    #[inline(always)]
+    pub const fn new(
+        temp: &'a [f32],
+        hum: &'a [f32],
+        cont: &'a [f32],
+        ero: &'a [f32],
+        depth: &'a [f32],
+        weird: &'a [f32],
+    ) -> Self {
+        Self {
+            temp,
+            hum,
+            cont,
+            ero,
+            depth,
+            weird,
+        }
+    }
+}
+
 impl FlatBiomeBvh {
     /// Searches for the nearest leaf to `target` starting from temporal-coherence seed `last_leaf`,
     /// preserving exact vanilla `Climate$RTree` strict-`<` pruning and child traversal order.
@@ -247,16 +279,15 @@ impl FlatBiomeBvh {
     }
 
     /// Resolves a batch of `count` 6D climate points into biome palette indices.
-    pub fn resolve_batch(
-        &self,
-        temp: &[f32],
-        hum: &[f32],
-        cont: &[f32],
-        ero: &[f32],
-        depth: &[f32],
-        weird: &[f32],
-        out_indices: &mut [i32],
-    ) {
+    pub fn resolve_batch(&self, batch: &ClimateBatch<'_>, out_indices: &mut [i32]) {
+        let ClimateBatch {
+            temp,
+            hum,
+            cont,
+            ero,
+            depth,
+            weird,
+        } = *batch;
         let n = out_indices
             .len()
             .min(temp.len())
@@ -656,12 +687,14 @@ pub fn create_chunk_biome_resolver_object(
                     })?;
                 }
                 bvh.resolve_batch(
-                    &t[..total],
-                    &h[..total],
-                    &c[..total],
-                    &e[..total],
-                    &d[..total],
-                    &w[..total],
+                    &ClimateBatch::new(
+                        &t[..total],
+                        &h[..total],
+                        &c[..total],
+                        &e[..total],
+                        &d[..total],
+                        &w[..total],
+                    ),
                     &mut indices[..total],
                 );
                 let arr: JIntArray<'_> = env.new_int_array(total as i32)?;

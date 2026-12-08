@@ -816,7 +816,6 @@ fn extract_or_lookup_stack_layers(
 /// Fuses ALL 8–16 octave layers (`PerlinNoise` and `SmearedPerlinNoise`) into
 /// **one** JNI call, **one** `GlobalRef` cache lookup, **one**
 /// `GetPrimitiveArrayCritical` pin, and **one** L1-cache-hot AVX2+FMA+Rayon pass.
-#[allow(clippy::too_many_arguments)]
 #[mocha_native(class = ENGINE_NOISE)]
 pub fn add_noise_stack_to_volume_object(
     ctx: &mut NativeContext,

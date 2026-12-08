@@ -101,7 +101,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
 
 #[cfg(test)]
 mod frontier_smoke {
-    use crate::modules::biome::{BiomeLeaf, FlatBiomeBvh, FlatBvhNode};
+    use crate::modules::biome::{BiomeLeaf, ClimateBatch, FlatBiomeBvh, FlatBvhNode};
     use crate::modules::compression::{
         compress_netty_direct_raw, decompress_netty_direct_raw, peek_varint_direct_raw,
         read_varint, zlib_compress_into, zlib_decompress_exact,
@@ -406,7 +406,7 @@ mod frontier_smoke {
             w[i] = -0.1;
         }
         let mut out = vec![-1i32; n];
-        bvh.resolve_batch(&t, &h, &c, &e, &d, &w, &mut out);
+        bvh.resolve_batch(&ClimateBatch::new(&t, &h, &c, &e, &d, &w), &mut out);
 
         for i in 0..n {
             let q = [
