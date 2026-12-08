@@ -1,4 +1,4 @@
-//! MC 26.x+ unobfuscated Mojmap Mixin classes (dev.crema.mixin.mc26.*).
+//! MC 26.x+ unobfuscated Mojmap Mixin classes (io.github.h2sxxa.crema.mixin.mc26.*).
 
 pub mod chunk;
 pub mod client;

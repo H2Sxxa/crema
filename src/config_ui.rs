@@ -10,10 +10,12 @@ use crate::bindings::jdk;
 use crate::bindings::loaders::{
     FabricConfigScreenFactory, MODMENU_FACTORY_CLASS, NEOFORGE_CONFIG_FACTORY_CLASS,
 };
+use crate::package::{pkg, root};
 
-const PROXY_HANDLER_CLASS: &str = crate::package::CONFIG_PROXY_HANDLER;
+const CONFIG_UI: &str = pkg!("config/CremaConfigUi");
+const PROXY_HANDLER_CLASS: &str = pkg!("config/CremaConfigProxyHandler");
 
-#[mocha_class(crate::package::CONFIG_PROXY_HANDLER, implements = [JInvocationHandler])]
+#[mocha_class(PROXY_HANDLER_CLASS, implements = [JInvocationHandler])]
 pub mod config_proxy_handler {
     use mocha_jvm::{Array, Object};
     use crate::bindings::jdk::{JInvocationHandler, JMethod};
@@ -25,7 +27,7 @@ pub mod config_proxy_handler {
     }
 }
 
-#[mocha_native(class = crate::package::CONFIG_UI)]
+#[mocha_native(class = CONFIG_UI)]
 pub fn handle_proxy_invoke(
     ctx: &mut NativeContext,
     method: JvmObject,
@@ -47,7 +49,7 @@ pub fn handle_proxy_invoke(
     Ok(JvmObject::from_local(parent_screen))
 }
 
-#[mocha_native(class = crate::package::CONFIG_UI)]
+#[mocha_native(class = CONFIG_UI)]
 pub fn create_modmenu_factory(
     ctx: &mut NativeContext,
 ) -> Result<FabricConfigScreenFactory, NativeError> {

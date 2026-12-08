@@ -1,4 +1,4 @@
-import dev.crema.engine.NoiseNative;
+import io.github.h2sxxa.crema.engine.NoiseNative;
 
 import java.util.ArrayList;
 import java.util.List;

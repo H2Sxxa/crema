@@ -16,7 +16,10 @@ use crate::bindings::mc::{
 };
 use crate::config::CremaModule;
 use crate::modules::bitstorage::unpack_bit_storage;
+use crate::package::{pkg, root};
 use crate::stats;
+
+const ENGINE_LIGHTING: &str = pkg!("engine/LightingNative");
 
 thread_local! {
     static SEC_OPACITY: RefCell<[u8; 4096]> = const { RefCell::new([1u8; 4096]) };
@@ -48,7 +51,7 @@ pub fn propagate_section_nibble_bfs(
 ///
 /// Updates `nibble_data` (`byte[2048]`) in place and returns the number of voxel updates,
 /// or `-1` if the lighting module is disabled or buffers are too small.
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn propagate_section_light_raw(
     opacity: &[i8],
     emission: &[i8],
@@ -81,7 +84,7 @@ pub fn propagate_section_light_raw(
 ///
 /// Falls back cleanly (`Ok(false)`) if any emitting section contains blocks with
 /// `useShapeForLightOcclusion() == true` or missing light storage.
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn propagate_block_light_sources_object(
     ctx: &mut NativeContext,
     engine_obj: JvmObject,

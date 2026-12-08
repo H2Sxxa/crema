@@ -4,6 +4,7 @@ use mocha_jvm::mocha_native;
 use rayon::prelude::*;
 
 use crate::config::CremaModule;
+use crate::package::{pkg, root};
 use crate::stats;
 
 use super::perlin::lerp_f32;
@@ -171,7 +172,7 @@ pub fn trilinear_interpolate_volume_f32(
 
 /// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) trilinear interpolation over `float[]`.
 #[allow(clippy::too_many_arguments)]
-#[mocha_native(class = crate::package::ENGINE_NOISE)]
+#[mocha_native(class = pkg!("engine/NoiseNative"))]
 pub fn trilinear_interpolate_raw(
     coarse: &[f32],
     c_sx: i32,

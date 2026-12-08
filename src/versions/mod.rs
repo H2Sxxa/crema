@@ -16,6 +16,9 @@ use mocha_jvm::jni::objects::{JByteArray, JValue};
 use mocha_jvm::{NativeContext, mocha_native};
 
 use crate::config::CremaModule;
+use crate::package::{pkg, root};
+
+const CORE_NATIVE: &str = pkg!("core/CremaNative");
 
 /// Parsed Minecraft semantic version (supports classic `1.21.1` and calendar `26.1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -316,7 +319,7 @@ fn detect_mapping(ctx: &mut NativeContext, loader: &str, version: &McVersion) ->
 }
 
 /// Returns the detected Minecraft version string (e.g. `"1.21.1"`, `"26.1"`, or `"unknown"`).
-#[mocha_native(class = crate::package::CORE_NATIVE)]
+#[mocha_native(class = CORE_NATIVE)]
 pub fn detected_mc_version() -> String {
     ACTIVE_VERSION
         .get()
@@ -325,7 +328,7 @@ pub fn detected_mc_version() -> String {
 }
 
 /// Returns the active version profile ID (e.g. `"1.20.1"`, `"1.21.1"`, `"26.x"`, or `"generic"`).
-#[mocha_native(class = crate::package::CORE_NATIVE)]
+#[mocha_native(class = CORE_NATIVE)]
 pub fn active_version_profile() -> String {
     ACTIVE_VERSION
         .get()

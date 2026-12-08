@@ -18,9 +18,11 @@ use crate::bindings::mc_gui::{
     FABRIC_GUI, GUI_FABRIC_121, GUI_MC26, GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI, UiRect,
 };
 use crate::config::{CremaConfig, get_module_enabled, reset_config, set_module_enabled};
+use crate::package::{pkg, root};
 use crate::{stats, versions};
 
-const BUTTON_PROXY_HANDLER: &str = crate::package::CONFIG_BUTTON_HANDLER;
+const BUTTON_PROXY_HANDLER: &str = pkg!("config/CremaButtonPressHandler");
+const CONFIG_SCREEN_BRIDGE: &str = pkg!("config/CremaConfigScreenBridge");
 
 // ---------------------------------------------------------------------------
 // Layout constants (single-column vanilla-style scrollable options list)
@@ -39,7 +41,7 @@ const SCROLL_STEP_PX: i32 = 20;
 // Declarative `Screen` subclasses (`#[mocha_class]`)
 // ---------------------------------------------------------------------------
 
-#[mocha_class(crate::package::FABRIC_CONFIG_SCREEN, extends = FabricScreen)]
+#[mocha_class(pkg!("fabric/CremaFabricConfigScreen"), extends = FabricScreen)]
 pub mod fabric_config_screen {
     use crate::bindings::mc_gui::{FabricDrawContext, FabricScreen, FabricText};
 
@@ -75,7 +77,7 @@ pub mod fabric_config_screen {
     }
 }
 
-#[mocha_class(crate::package::MOJMAP_CONFIG_SCREEN, extends = MojmapScreen)]
+#[mocha_class(pkg!("neoforge/CremaMojmapConfigScreen"), extends = MojmapScreen)]
 pub mod mojmap_config_screen {
     use crate::bindings::mc_gui::{MojmapComponent, MojmapGuiGraphics, MojmapScreen};
 
@@ -109,7 +111,7 @@ pub mod mojmap_config_screen {
     }
 }
 
-#[mocha_class(crate::package::MC26_CONFIG_SCREEN, extends = MojmapScreen)]
+#[mocha_class(pkg!("mc26/CremaMc26ConfigScreen"), extends = MojmapScreen)]
 pub mod mc26_config_screen {
     use crate::bindings::mc_gui::{Mc26GuiGraphicsExtractor, MojmapComponent, MojmapScreen};
 
@@ -150,7 +152,7 @@ pub mod mc26_config_screen {
     }
 }
 
-#[mocha_class(crate::package::CONFIG_BUTTON_HANDLER, implements = [JInvocationHandler])]
+#[mocha_class(BUTTON_PROXY_HANDLER, implements = [JInvocationHandler])]
 pub mod button_press_handler {
     use mocha_jvm::{Array, Object};
     use crate::bindings::jdk::{JInvocationHandler, JMethod};
@@ -166,7 +168,7 @@ pub mod button_press_handler {
 // Zero-JNI-per-frame JVM HUD Overlay (MC 26.x)
 // ---------------------------------------------------------------------------
 
-#[mocha_class(crate::package::CONFIG_HUD_OVERLAY)]
+#[mocha_class(pkg!("config/CremaHudOverlay"))]
 pub mod hud_overlay {
     use crate::bindings::jdk::JavaSystem;
     use crate::bindings::mc_gui::{
@@ -395,7 +397,7 @@ fn sync_scrolled_buttons(env: &mut JNIEnv<'_>, gui: &GuiMapping, list_top: i32, 
     }
 }
 
-#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn register_screen_parent(
     ctx: &mut NativeContext,
     _screen_obj: JvmObject,
@@ -415,7 +417,7 @@ pub fn register_screen_parent(
     })
 }
 
-#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn on_screen_scroll(scroll_y: f64) -> bool {
     let max_scroll = MAX_SCROLL.load(Ordering::Relaxed);
     if max_scroll <= 0 {
@@ -437,7 +439,7 @@ pub fn on_screen_scroll(scroll_y: f64) -> bool {
     true
 }
 
-#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn on_screen_init(
     ctx: &mut NativeContext,
     screen_obj: JvmObject,
@@ -556,7 +558,7 @@ pub fn on_screen_init(
     })
 }
 
-#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn on_screen_render(
     ctx: &mut NativeContext,
     screen_obj: JvmObject,
@@ -755,7 +757,7 @@ fn build_hud_cache(
     }))
 }
 
-#[mocha_bind("dev/crema/config/CremaHudOverlay")]
+#[mocha_bind("io/github/h2sxxa/crema/config/CremaHudOverlay")]
 trait HudOverlayFields {
     #[field("font", setter)]
     fn set_font(val: crate::bindings::mc_gui::MojmapFont);
@@ -773,9 +775,9 @@ trait HudOverlayFields {
     fn set_r4(val: crate::bindings::mc_gui::MojmapComponent);
 }
 
-/// Refreshes the static fields of `dev.crema.config.CremaHudOverlay` for the
+/// Refreshes the static fields of `io.github.h2sxxa.crema.config.CremaHudOverlay` for the
 /// zero-JNI-per-frame JVM HUD overlay, invoked at most once per second (1 Hz).
-#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn refresh_hud_state_object(
     ctx: &mut NativeContext,
     gui_kind: i32,
@@ -837,7 +839,7 @@ pub fn refresh_hud_state_object(
 /// Disabled by default (`hud_overlay_enabled = false`). Text `Component`s and `Font`
 /// are cached as `GlobalRef`s and refreshed once per second (1 Hz) so steady-state
 /// rendering performs zero Java `String` / `Component` allocations per frame.
-#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn on_hud_render(
     ctx: &mut NativeContext,
     graphics_obj: JvmObject,
@@ -894,7 +896,7 @@ pub fn on_hud_render(
     Ok(())
 }
 
-#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn on_screen_close(
     ctx: &mut NativeContext,
     _screen_obj: JvmObject,
@@ -910,7 +912,7 @@ pub fn on_screen_close(
     gui.close_to_parent(&mut env, parent.as_ref())
 }
 
-#[mocha_native(class = crate::package::CONFIG_SCREEN_BRIDGE)]
+#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn on_button_proxy_invoke(
     ctx: &mut NativeContext,
     method: JvmObject,

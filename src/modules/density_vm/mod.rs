@@ -20,7 +20,10 @@ use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_
 use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaModule;
 use crate::modules::noise::{Vec3, VolumeGrid};
+use crate::package::{pkg, root};
 use crate::stats;
+
+const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 
 use compile::{
     DS_DESC, get_dag_by_slot, get_obj_field, get_or_compile_dag, lookup_dag_slot_by_hash,
@@ -29,7 +32,7 @@ use compile::{
 /// Zero-JNI Panama FFM (standard non-critical downcall) DAG cache lookup.
 ///
 /// Returns `>= 0` (ready slot), `-1` (miss), `-2` (unsupported), or `-3` (needs blend check).
-#[mocha_native(class = crate::package::ENGINE_NOISE)]
+#[mocha_native(class = ENGINE_NOISE)]
 pub fn get_density_dag_slot_raw(id_hash: i32) -> i32 {
     if !CremaModule::Noise.is_enabled() {
         return -2;
@@ -38,7 +41,7 @@ pub fn get_density_dag_slot_raw(id_hash: i32) -> i32 {
 }
 
 /// One-time JNI registration on the first chunk using an unseen `DensitySampler` DAG.
-#[mocha_native(class = crate::package::ENGINE_NOISE)]
+#[mocha_native(class = ENGINE_NOISE)]
 pub fn register_density_dag_object(
     ctx: &mut NativeContext,
     sampler_obj: JvmObject,
@@ -72,7 +75,7 @@ pub fn register_density_dag_object(
 /// Evaluates the precompiled SSA `CompiledDag` directly into `dst` (`DensityBuffer.values`)
 /// with 2D-hoisting, AVX2+FMA, and Rayon column parallelism — 0 JNI, 0 GC.
 #[allow(clippy::too_many_arguments)]
-#[mocha_native(class = crate::package::ENGINE_NOISE)]
+#[mocha_native(class = ENGINE_NOISE)]
 pub fn eval_density_dag_raw(
     slot: i32,
     dst: &mut [f32],
@@ -106,7 +109,7 @@ pub fn eval_density_dag_raw(
 ///
 /// Compiles the entire Java `DensitySampler` DAG once into a fused SSA register program
 /// with 2D-invariant hoisting and executes it in L1-hot Rayon columns in a single call.
-#[mocha_native(class = crate::package::ENGINE_NOISE)]
+#[mocha_native(class = ENGINE_NOISE)]
 pub fn eval_bound_density_dag_object(
     ctx: &mut NativeContext,
     bound_obj: JvmObject,

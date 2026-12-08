@@ -9,11 +9,15 @@ use std::path::{Path, PathBuf};
 
 use mocha_jvm::{mocha_native, mocha_shared};
 
+use crate::package::{pkg, root};
+
+const CORE_NATIVE: &str = pkg!("core/CremaNative");
+
 /// Zero-JNI off-heap module toggles shared between Rust and JVM bytecode.
 ///
 /// Reading any flag from JVM bytecode compiles to a single direct memory load
 /// (0 JNI overhead, 0 GC allocations), so hot-path guards cost ~1 ns.
-#[mocha_shared(class = crate::package::CORE_CONFIG)]
+#[mocha_shared(class = pkg!("core/CremaConfig"))]
 pub struct CremaConfig {
     pub master_enabled: bool,
     pub noise_enabled: bool,
@@ -269,7 +273,7 @@ pub fn save_config_to_path(path: &Path) -> Result<(), String> {
 }
 
 /// Reloads configuration from disk at runtime (invocable from JVM commands/GUI).
-#[mocha_native(class = crate::package::CORE_NATIVE)]
+#[mocha_native(class = CORE_NATIVE)]
 pub fn reload_config() -> bool {
     let path = default_config_path();
     load_or_create_config(&path);
@@ -277,7 +281,7 @@ pub fn reload_config() -> bool {
 }
 
 /// Saves current off-heap configuration to `config/crema.toml`.
-#[mocha_native(class = crate::package::CORE_NATIVE)]
+#[mocha_native(class = CORE_NATIVE)]
 pub fn save_config() -> bool {
     let path = default_config_path();
     match save_config_to_path(&path) {
@@ -290,14 +294,14 @@ pub fn save_config() -> bool {
 }
 
 /// Resets all module toggles to defaults and saves to `config/crema.toml`.
-#[mocha_native(class = crate::package::CORE_NATIVE)]
+#[mocha_native(class = CORE_NATIVE)]
 pub fn reset_config() -> bool {
     apply_defaults();
     save_config()
 }
 
 /// Queries whether a single module is currently enabled (ignoring master toggle).
-#[mocha_native(class = crate::package::CORE_NATIVE)]
+#[mocha_native(class = CORE_NATIVE)]
 pub fn get_module_enabled(module_name: String) -> bool {
     match module_name.trim().to_ascii_lowercase().as_str() {
         "master" => CremaConfig::master_enabled(),
@@ -317,7 +321,7 @@ pub fn get_module_enabled(module_name: String) -> bool {
 }
 
 /// Toggles a single module by name at runtime and persists to disk.
-#[mocha_native(class = crate::package::CORE_NATIVE)]
+#[mocha_native(class = CORE_NATIVE)]
 pub fn set_module_enabled(module_name: String, enabled: bool) -> bool {
     match module_name.trim().to_ascii_lowercase().as_str() {
         "master" => CremaConfig::set_master_enabled(enabled),
@@ -343,7 +347,7 @@ pub fn set_module_enabled(module_name: String, enabled: bool) -> bool {
 }
 
 /// Updates `worker_threads` (0 = auto) and persists to `config/crema.toml`.
-#[mocha_native(class = crate::package::CORE_NATIVE)]
+#[mocha_native(class = CORE_NATIVE)]
 pub fn set_worker_threads(threads: i32) {
     CremaConfig::set_worker_threads(threads.max(0));
     let _ = save_config_to_path(&default_config_path());

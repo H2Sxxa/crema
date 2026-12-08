@@ -21,7 +21,10 @@ use crate::bindings::mc::{
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
 use crate::modules::bitstorage::unpack_bit_storage;
+use crate::package::{pkg, root};
 use crate::stats;
+
+const ENGINE_LIGHTING: &str = pkg!("engine/LightingNative");
 
 thread_local! {
     /// Reusable per-thread BFS queue so steady-state lighting performs zero heap allocations.
@@ -166,7 +169,7 @@ pub fn propagate_block_light(opacity: &[u8], light: &mut [u8], height: usize) ->
 /// chunk using two `DirectByteBuffer`s (`opacity` and in-place `light`).
 ///
 /// Returns the number of light updates, or `-1` if the lighting module is disabled.
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn propagate_chunk_light(
     ctx: &mut NativeContext,
     opacity_buf: JvmObject,
@@ -208,7 +211,7 @@ pub fn propagate_chunk_light(
 /// Unpacks `SimpleBitStorage` `data` (`long[]`) of width `bits` (1..=8), checks each
 /// palette ID against the 256-bit `emit_bits` mask (4 × `u64`), and writes matching
 /// block indices (`0..4096`) into `out_indices`. Returns hit count, or `-1` if disabled.
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn scan_light_section_raw(
     data: &[u64],
     bits: i32,
@@ -241,7 +244,7 @@ pub fn scan_light_section_raw(
 /// Uses declarative `#[mocha_bind]` cached JNI bindings: checks each section's tiny
 /// `Palette` first — skipping all 4,096 blocks in sections with zero light emitters,
 /// and running a SWAR `SimpleBitStorage` unpack + filter on sections that have emitters.
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn find_chunk_block_light_sources_object(
     ctx: &mut NativeContext,
     chunk_obj: JvmObject,
@@ -418,7 +421,7 @@ pub fn find_chunk_block_light_sources_object(
 /// a top-down palette-first SWAR scan that skips empty air sections in $O(|\text{palette}|)$
 /// and stops as soon as all 256 `(x, z)` columns hit a solid sky-blocking block,
 /// packing the 256 resolved heights directly into `heightmap.data` (`long[]`).
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn fill_sky_light_sources_object(
     ctx: &mut NativeContext,
     sources_obj: JvmObject,
@@ -616,7 +619,7 @@ thread_local! {
 }
 
 /// Resets the thread-local 256-column sky-light scratch before a chunk scan (0-JNI FFM).
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn sky_light_begin_raw(min_y: i32) {
     SKY_LIGHT_SCRATCH.with(|cell| {
         let mut s = cell.borrow_mut();
@@ -627,7 +630,7 @@ pub fn sky_light_begin_raw(min_y: i32) {
 }
 
 /// Marks all remaining unresolved columns at `top_y` for a uniform opaque section (0-JNI FFM).
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn sky_light_fill_solid_raw(top_y: i32) -> i32 {
     SKY_LIGHT_SCRATCH.with(|cell| {
         let mut s = cell.borrow_mut();
@@ -644,7 +647,7 @@ pub fn sky_light_fill_solid_raw(top_y: i32) -> i32 {
 
 /// Unpacks a `SimpleBitStorage` section (`long[]`) and scans top-down against the 256-bit
 /// `blocks_sky` bitmask (`m0..m3`) via 0-JNI Panama FFM (`critical(true)`).
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn sky_light_scan_section_raw(
     raw: &[i64],
     bits: i32,
@@ -688,7 +691,7 @@ pub fn sky_light_scan_section_raw(
 }
 
 /// Packs the 256 resolved sky-light heights directly into `heightmap.data` (`long[]`) via 0-JNI FFM.
-#[mocha_native(class = crate::package::ENGINE_LIGHTING)]
+#[mocha_native(class = ENGINE_LIGHTING)]
 pub fn sky_light_finish_raw(hm_raw: &mut [i64], hm_bits: i32, min_y: i32) -> bool {
     if !(1..=16).contains(&hm_bits) {
         return false;

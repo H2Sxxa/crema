@@ -39,9 +39,9 @@ Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**—�
 
 | 加载器 | 元数据文件 | 入口类 |
 |---|---|---|
-| Fabric / Quilt (1.20.x–26.x) | `fabric.mod.json` | `dev.crema.fabric.CremaFabricMod` + `CremaModMenu` |
-| NeoForge (1.20.4+ / 1.21.x / 26.x) | `META-INF/neoforge.mods.toml` | `dev.crema.neoforge.CremaNeoForgeMod` |
-| Forge (1.13+ / 1.20.x / 1.21.x) | `META-INF/mods.toml` | `dev.crema.forge.CremaForgeMod` |
+| Fabric / Quilt (1.20.x–26.x) | `fabric.mod.json` | `io.github.h2sxxa.crema.fabric.CremaFabricMod` + `CremaModMenu` |
+| NeoForge (1.20.4+ / 1.21.x / 26.x) | `META-INF/neoforge.mods.toml` | `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod` |
+| Forge (1.13+ / 1.20.x / 1.21.x) | `META-INF/mods.toml` | `io.github.h2sxxa.crema.forge.CremaForgeMod` |
 
 > 包名集中定义于 [`src/package.rs`](src/package.rs)（`root!()`）。
 

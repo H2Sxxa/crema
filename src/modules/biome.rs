@@ -23,11 +23,14 @@ use crate::bindings::mc::{
     McDensitySamplerBound, McDensityVolume, McMultiNoiseBiomeSource,
 };
 use crate::config::CremaModule;
+use crate::package::{pkg, root};
 use crate::stats;
+
+const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
 
 /// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
 /// for O(1) zero-JNI, zero-allocation chunk biome lookup.
-#[mocha_class(crate::package::ENGINE_BIOME_RESOLVER, implements = [McBiomeResolver])]
+#[mocha_class(ENGINE_BIOME_RESOLVER, implements = [McBiomeResolver])]
 pub mod chunk_biome_resolver {
     use mocha_jvm::Array;
     use crate::bindings::mc::{McBiomeResolver, McHolder};
@@ -555,7 +558,7 @@ fn get_or_compile_biome_bvh(
 /// `DensityDagMixin`), resolves all chunk biome cells in a single AVX2 flat-BVH batch, and
 /// returns a pure-JVM `CremaChunkBiomeResolver` (O(1) array lookup, zero per-query JNI).
 #[allow(clippy::too_many_arguments)]
-#[mocha_native(class = crate::package::ENGINE_BIOME)]
+#[mocha_native(class = pkg!("engine/BiomeNative"))]
 pub fn create_chunk_biome_resolver_object(
     ctx: &mut NativeContext,
     source_obj: JvmObject,
@@ -666,7 +669,7 @@ pub fn create_chunk_biome_resolver_object(
                 Ok(arr)
             })?;
 
-            let resolver_cls = env.find_class(crate::package::ENGINE_BIOME_RESOLVER)?;
+            let resolver_cls = env.find_class(ENGINE_BIOME_RESOLVER)?;
             let resolver = env.new_object(
                 resolver_cls,
                 "(IIIII[Lnet/minecraft/core/Holder;[I)V",

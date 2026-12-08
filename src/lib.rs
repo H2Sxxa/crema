@@ -2,9 +2,9 @@
 //! Rust with Mocha.
 //!
 //! One `.jar` works across:
-//! - **Fabric / Quilt** (`fabric.mod.json` → `dev.crema.fabric.CremaFabricMod`)
-//! - **NeoForge** (`META-INF/neoforge.mods.toml` → `dev.crema.neoforge.CremaNeoForgeMod`)
-//! - **Forge 1.13+** (`META-INF/mods.toml` → `dev.crema.forge.CremaForgeMod`)
+//! - **Fabric / Quilt** (`fabric.mod.json` → `io.github.h2sxxa.crema.fabric.CremaFabricMod`)
+//! - **NeoForge** (`META-INF/neoforge.mods.toml` → `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod`)
+//! - **Forge 1.13+** (`META-INF/mods.toml` → `io.github.h2sxxa.crema.forge.CremaForgeMod`)
 //!
 //! Every acceleration subsystem (`noise`, `lighting`, `compression`,
 //! `bitstorage`, `meshing`, `dynamic_mixin`) is modular and independently
@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use mocha_jvm::{NativeContext, mocha_native, mocha_shared};
 
 use crate::config::{CremaConfig, CremaModule, default_config_path, load_or_create_config};
+use crate::package::{pkg, root};
 
 // Auto-exports `JNI_OnLoad` and `mocha_pack_jar_v1` for every item in this crate.
 mocha_jvm::export!();
@@ -36,7 +37,7 @@ mocha_jvm::export!();
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Zero-JNI off-heap shared state accessible from both Rust and JVM bytecode.
-#[mocha_shared(class = crate::package::CORE_STATE)]
+#[mocha_shared(class = pkg!("core/CremaState"))]
 pub struct CremaState {
     pub initialized: bool,
     pub loader_kind: i32,
@@ -48,7 +49,7 @@ pub const LOADER_NEOFORGE: i32 = 2;
 pub const LOADER_FORGE: i32 = 3;
 
 /// Universal Rust entrypoint invoked by whichever mod loader boots Crema.
-#[mocha_native(class = crate::package::CORE_NATIVE)]
+#[mocha_native(class = pkg!("core/CremaNative"))]
 pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     if INITIALIZED.swap(true, Ordering::SeqCst) {
         return;
@@ -74,7 +75,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     let ver_info = versions::init_version_profile(ctx, &loader);
 
     // Best-effort universal Mod Config screen registration (NeoForge / Forge).
-    // Fabric / Quilt uses the isolated `dev.crema.fabric.CremaModMenu` entrypoint.
+    // Fabric / Quilt uses the isolated `io.github.h2sxxa.crema.fabric.CremaModMenu` entrypoint.
     config_ui::try_register_loader_config_screen(ctx, &loader);
 
     eprintln!(

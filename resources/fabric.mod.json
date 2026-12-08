@@ -4,16 +4,24 @@
   "version": "0.1.0",
   "name": "Crema",
   "icon": "assets/crema/icon.png",
-  "description": "Universal cross-loader, cross-version Minecraft mod built in Rust with Mocha.",
-  "authors": ["Crema"],
-  "license": "MIT",
+  "description": "Native Rust performance engine for Minecraft — accelerating SIMD/AVX2, zero-GC, Panama FFM & micro-JIT compute hotspots where Rust outperforms the JVM.",
+  "authors": ["H2Sxxa <h2sxxa0w0@gmail.com>"],
+  "contact": {
+    "homepage": "https://github.com/H2Sxxa/crema",
+    "sources": "https://github.com/H2Sxxa/crema",
+    "issues": "https://github.com/H2Sxxa/crema/issues"
+  },
+  "license": "AGPL-3.0-only",
   "environment": "*",
+  "depends": {
+    "minecraft": ">=1.20.1"
+  },
   "entrypoints": {
     "main": [
-      "dev.crema.fabric.CremaFabricMod"
+      "io.github.h2sxxa.crema.fabric.CremaFabricMod"
     ],
     "modmenu": [
-      "dev.crema.fabric.CremaModMenu"
+      "io.github.h2sxxa.crema.fabric.CremaModMenu"
     ]
   },
   "mixins": [

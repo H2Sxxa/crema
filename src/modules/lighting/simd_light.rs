@@ -211,7 +211,7 @@ unsafe fn relax_x_pass_avx2(levels: &mut [u8; 4096], opacity: &[u8; 4096]) -> bo
         off += 32;
     }
 
-    scalar_diff != 0 || unsafe { _mm256_testz_si256(diff_acc, diff_acc) == 0 }
+    scalar_diff != 0 || _mm256_testz_si256(diff_acc, diff_acc) == 0
 }
 
 fn relax_yz_pass_scalar(levels: &mut [u8; 4096], opacity: &[u8; 4096]) -> bool {

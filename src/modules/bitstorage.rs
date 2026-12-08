@@ -25,7 +25,10 @@ use crate::bindings::mc::{
 
 use crate::buffer::{read_i64_ne, with_direct_bytes, with_direct_bytes_mut, write_i32_ne};
 use crate::config::CremaModule;
+use crate::package::{pkg, root};
 use crate::stats;
+
+const ENGINE_BITSTORAGE: &str = pkg!("engine/BitStorageNative");
 
 thread_local! {
     static REENCODE_SCRATCH: RefCell<Vec<i32>> = RefCell::new(Vec::with_capacity(4096));
@@ -93,7 +96,7 @@ fn unpack_fixed<const BITS: u32, const PER_WORD: usize>(
 /// into `i32` palette indices in `out_buf`.
 ///
 /// Returns number of unpacked entries, or `-1` if the bitstorage module is disabled.
-#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
+#[mocha_native(class = ENGINE_BITSTORAGE)]
 pub fn unpack_direct(
     ctx: &mut NativeContext,
     in_buf: JvmObject,
@@ -261,7 +264,7 @@ fn resolve_packed_array_fields(
 /// function via FFM `critical(true)` with zero-copy `MemorySegment.ofArray`
 /// pointers and zero JNI crossings. On Java 17–21 it automatically falls back
 /// to `GetPrimitiveArrayCritical` JNI.
-#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
+#[mocha_native(class = ENGINE_BITSTORAGE)]
 pub fn unpack_bit_storage_raw(data: &[u64], bits: i32, size: i32, out: &mut [i32]) -> bool {
     if !CremaModule::BitStorage.is_enabled() || !(1..=16).contains(&bits) || size <= 0 {
         return false;
@@ -277,7 +280,7 @@ pub fn unpack_bit_storage_raw(data: &[u64], bits: i32, size: i32, out: &mut [i32
 ///
 /// Uses cached `jfieldID`s (zero JNI string lookups) and `GetPrimitiveArrayCritical`
 /// to unpack directly from Java's `long[]` into Java's `int[]` with SWAR specialization.
-#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
+#[mocha_native(class = ENGINE_BITSTORAGE)]
 pub fn unpack_packed_array_object(
     ctx: &mut NativeContext,
     packed_obj: JvmObject,
@@ -456,7 +459,7 @@ pub fn count_bit_storage_histogram(words: &[u64], bits: u32, count: usize, hist:
 /// Eliminates `Int2IntOpenHashMap` heap allocation and 4,096 virtual
 /// `IntConsumer` calls per chunk section using a stack-allocated SWAR histogram
 /// and declarative `#[mocha_bind]` cached JNI bindings.
-#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
+#[mocha_native(class = ENGINE_BITSTORAGE)]
 pub fn count_paletted_container_object(
     ctx: &mut NativeContext,
     container_obj: JvmObject,
@@ -537,7 +540,7 @@ pub fn count_paletted_container_object(
 /// Replaces vanilla's `storage.unpack(arr)` + up to 4,096 hash-palette lookups
 /// with one SWAR unpack, a deduplicated 256-entry LUT, and declarative
 /// `#[mocha_bind]` cached JNI bindings.
-#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
+#[mocha_native(class = ENGINE_BITSTORAGE)]
 pub fn reencode_paletted_contents_object(
     ctx: &mut NativeContext,
     storage_obj: JvmObject,
@@ -623,7 +626,7 @@ pub fn reencode_paletted_contents_object(
 /// palette-first SWAR pass — evaluating `Predicate.test` only on the tiny palette
 /// (4–15 states per section instead of 4,096 blocks × N heightmaps) and stopping as
 /// soon as all columns are resolved.
-#[mocha_native(class = crate::package::ENGINE_BITSTORAGE)]
+#[mocha_native(class = ENGINE_BITSTORAGE)]
 pub fn prime_heightmaps_object(
     ctx: &mut NativeContext,
     chunk_obj: JvmObject,

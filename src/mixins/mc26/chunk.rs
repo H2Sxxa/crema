@@ -2,7 +2,9 @@
 
 use mocha_jvm::mocha_class;
 
-#[mocha_class(crate::package::MIXIN_MC26_BITSTORAGE)]
+use crate::package::{pkg, root};
+
+#[mocha_class(pkg!("mixin/mc26/BitStorageMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
 pub mod mc26_bitstorage_mixin {
     use mocha_jvm::Array;
@@ -35,7 +37,7 @@ pub mod mc26_bitstorage_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_PALETTED_COUNT)]
+#[mocha_class(pkg!("mixin/mc26/PalettedContainerCountMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mc26_paletted_count_mixin {
     use crate::bindings::mc::{
@@ -74,7 +76,7 @@ pub mod mc26_paletted_count_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_HEIGHTMAP_PRIME)]
+#[mocha_class(pkg!("mixin/mc26/HeightmapPrimeMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.levelgen.Heightmap"] })]
 pub mod mc26_heightmap_prime_mixin {
     use crate::bindings::mc::McChunkAccess;
@@ -101,7 +103,7 @@ pub mod mc26_heightmap_prime_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_COMPRESSION)]
+#[mocha_class(pkg!("mixin/mc26/CompressionMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
 pub mod mc26_compression_mixin {
     use crate::bindings::mixin::{
@@ -160,7 +162,7 @@ pub mod mc26_compression_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_COMPRESSION_DECODER)]
+#[mocha_class(pkg!("mixin/mc26/CompressionDecoderMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.network.CompressionDecoder"] })]
 pub mod mc26_compression_decoder_mixin {
     use crate::bindings::mixin::{
@@ -242,7 +244,7 @@ pub mod mc26_compression_decoder_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_REGION_DECOMPRESS)]
+#[mocha_class(pkg!("mixin/mc26/RegionDecompressMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mc26_region_decompress_mixin {
     use mocha_jvm::Object;
@@ -270,7 +272,7 @@ pub mod mc26_region_decompress_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_REGION_COMPRESS)]
+#[mocha_class(pkg!("mixin/mc26/RegionCompressMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mc26_region_compress_mixin {
     use mocha_jvm::Object;

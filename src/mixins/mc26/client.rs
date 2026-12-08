@@ -2,7 +2,9 @@
 
 use mocha_jvm::mocha_class;
 
-#[mocha_class(crate::package::MIXIN_MC26_VIS_GRAPH)]
+use crate::package::{pkg, root};
+
+#[mocha_class(pkg!("mixin/mc26/VisGraphMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
 pub mod mc26_vis_graph_mixin {
     use mocha_jvm::Object;
@@ -30,7 +32,7 @@ pub mod mc26_vis_graph_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_SECTION_COMPILER)]
+#[mocha_class(pkg!("mixin/mc26/SectionCompilerMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.renderer.chunk.SectionCompiler"] })]
 pub mod mc26_section_compiler_mixin {
     use mocha_jvm::Object;
@@ -68,7 +70,7 @@ pub mod mc26_section_compiler_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_FRUSTUM)]
+#[mocha_class(pkg!("mixin/mc26/FrustumMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.renderer.culling.Frustum"] })]
 pub mod mc26_frustum_mixin {
     use crate::bindings::mc::{JomlMatrix4f, McFrustum};
@@ -82,7 +84,7 @@ pub mod mc26_frustum_mixin {
     }
 }
 
-#[mocha_class(crate::package::ENGINE_OCCLUSION_HELPER)]
+#[mocha_class(pkg!("engine/CremaOcclusionHelper"))]
 pub mod mc26_occlusion_helper {
     use mocha_jvm::{Array, Object};
     use crate::bindings::mc::{JomlMatrix4f, McDirection, McFrustum, McRenderSection, McSectionMesh};
@@ -238,7 +240,7 @@ pub mod mc26_occlusion_helper {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_OCCLUSION_GRAPH)]
+#[mocha_class(pkg!("mixin/mc26/SectionOcclusionGraphMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.renderer.SectionOcclusionGraph"] })]
 pub mod mc26_occlusion_graph_mixin {
     use crate::bindings::mc::McFrustum;
@@ -268,7 +270,7 @@ pub mod mc26_occlusion_graph_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_HUD_OVERLAY)]
+#[mocha_class(pkg!("mixin/mc26/HudOverlayMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.gui.Hud"] })]
 pub mod mc26_hud_overlay_mixin {
     use crate::bindings::mc_gui::{Mc26GuiGraphicsExtractor, MojmapDeltaTracker};

@@ -2,7 +2,9 @@
 
 use mocha_jvm::mocha_class;
 
-#[mocha_class(crate::package::MIXIN_MC26_LIGHT_SCAN)]
+use crate::package::{pkg, root};
+
+#[mocha_class(pkg!("mixin/mc26/LightSourceScanMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
 pub mod mc26_light_scan_mixin {
     use crate::bindings::mixin::{At, CallbackInfo, Inject, JavaBiConsumer, Mixin};
@@ -28,7 +30,7 @@ pub mod mc26_light_scan_mixin {
     }
 }
 
-#[mocha_class(crate::package::ENGINE_SKY_LIGHT_HELPER)]
+#[mocha_class(pkg!("engine/CremaSkyLightHelper"))]
 pub mod mc26_sky_light_helper {
     use mocha_jvm::{Array, Object};
     use crate::bindings::mc::{
@@ -160,7 +162,7 @@ pub mod mc26_sky_light_helper {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_SKY_LIGHT_SOURCES)]
+#[mocha_class(pkg!("mixin/mc26/SkyLightSourcesMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.lighting.ChunkSkyLightSources"] })]
 pub mod mc26_sky_light_sources_mixin {
     use crate::bindings::mc::{McChunkAccess, McChunkSkyLightSources};
@@ -190,7 +192,7 @@ pub mod mc26_sky_light_sources_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_BLOCK_LIGHT_PROPAGATE)]
+#[mocha_class(pkg!("mixin/mc26/BlockLightPropagateMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.lighting.BlockLightEngine"] })]
 pub mod mc26_block_light_propagate_mixin {
     use crate::bindings::mc::McChunkPos;

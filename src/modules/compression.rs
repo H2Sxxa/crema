@@ -28,6 +28,10 @@ use crate::bindings::jdk::{
 use crate::bindings::mc::McRegionFileVersion;
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
+use crate::package::{pkg, root};
+
+const ENGINE_COMPRESSION: &str = pkg!("engine/CompressionNative");
+const ENGINE_DEFLATE_STREAM: &str = pkg!("engine/CremaDeflateOutputStream");
 use crate::stats;
 
 thread_local! {
@@ -72,7 +76,7 @@ pub fn zlib_decompress_into(input: &[u8], output: &mut [u8]) -> Result<usize, St
 /// Zero-copy JNI Zlib compression between two `DirectByteBuffer`s.
 ///
 /// Returns compressed byte length, or `-1` if the compression module is disabled.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn compress_zlib_direct(
     ctx: &mut NativeContext,
     in_buf: JvmObject,
@@ -109,7 +113,7 @@ pub fn compress_zlib_direct(
 /// Zero-copy JNI Zlib decompression between two `DirectByteBuffer`s.
 ///
 /// Returns decompressed byte length, or `-1` if the compression module is disabled.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn decompress_zlib_direct(
     ctx: &mut NativeContext,
     in_buf: JvmObject,
@@ -191,7 +195,7 @@ fn resolve_int_field_id(
 ///
 /// Compresses `input[..len]` with `zlib-rs` `Compression::fast()` into `out`.
 /// Returns compressed byte length, or `-1` if disabled / `out` too small.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn deflate_zlib_raw(input: &[u8], len: i32, out: &mut [u8]) -> i32 {
     if !CremaModule::Compression.is_enabled() || len < 0 {
         return -1;
@@ -217,7 +221,7 @@ pub fn deflate_zlib_raw(input: &[u8], len: i32, out: &mut [u8]) -> i32 {
 ///
 /// Decompresses `input[..len]` with `zlib-rs` into `out`.
 /// Returns decompressed byte length, or `-1` if disabled / corrupt / `out` too small.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn inflate_zlib_raw(input: &[u8], len: i32, out: &mut [u8]) -> i32 {
     if !CremaModule::Compression.is_enabled() || len < 0 {
         return -1;
@@ -286,7 +290,7 @@ pub fn read_varint(bytes: &[u8]) -> Option<(i32, usize)> {
 /// `out_addr` with zero `byte[]` copies, zero `Vec` scratch copies, and zero GC allocations.
 /// Uses a non-critical FFM downcall so long Zlib passes never stall JVM safepoints/GC.
 /// Returns total bytes written, or `-1` if disabled/invalid/insufficient capacity.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn compress_netty_direct_raw(in_addr: i64, in_len: i32, out_addr: i64, out_cap: i32) -> i32 {
     if !CremaModule::Compression.is_enabled()
         || in_addr == 0
@@ -335,7 +339,7 @@ pub fn compress_netty_direct_raw(in_addr: i64, in_len: i32, out_addr: i64, out_c
 /// Zero-JNI Panama FFM (`critical(false)`) VarInt peek on direct off-heap Netty memory.
 ///
 /// Returns `((varint_len as i64) << 32) | ((value as u32) as i64)`, or `-1` if invalid/disabled.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION, ffm = "critical")]
+#[mocha_native(class = ENGINE_COMPRESSION, ffm = "critical")]
 pub fn peek_varint_direct_raw(in_addr: i64, in_len: i32) -> i64 {
     if !CremaModule::Compression.is_enabled() || in_addr == 0 || in_len <= 0 {
         return -1;
@@ -352,7 +356,7 @@ pub fn peek_varint_direct_raw(in_addr: i64, in_len: i32) -> i64 {
 /// Decompresses `in_addr[..in_len]` directly into `out_addr[..expected_out_len]` via `zlib-rs`
 /// SIMD with zero `byte[]` copies and zero GC. Uses a non-critical FFM downcall so long Zlib
 /// passes never stall JVM safepoints/GC. Returns bytes written, or `-1` on mismatch/error.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn decompress_netty_direct_raw(
     in_addr: i64,
     in_len: i32,
@@ -385,7 +389,7 @@ pub fn decompress_netty_direct_raw(
 /// Uses zero-copy off-heap Netty direct memory (`hasMemoryAddress()` / `memoryAddress()`)
 /// whenever available to avoid JVM `byte[]` allocations and GC churn, falling back cleanly
 /// to heap arrays for non-direct `ByteBuf`s.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn encode_netty_packet(
     ctx: &mut NativeContext,
     encoder_obj: JvmObject,
@@ -536,7 +540,7 @@ pub fn encode_netty_packet(
 /// [`CremaStats`], and returns a `ByteArrayInputStream` over the decompressed
 /// NBT bytes. Returns `null` for non-Deflate formats or when disabled so vanilla
 /// handles them untouched.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn decompress_region_input_stream(
     ctx: &mut NativeContext,
     version_obj: JvmObject,
@@ -603,7 +607,7 @@ pub fn decompress_region_input_stream(
 /// Pure-JVM `ByteArrayOutputStream` subclass that buffers uncompressed chunk
 /// NBT bytes with zero JNI calls per `write()`, then compresses the entire
 /// chunk in one `zlib-rs` SIMD pass on `close()`.
-#[mocha_class(crate::package::ENGINE_DEFLATE_STREAM, extends = JavaByteArrayOutputStream)]
+#[mocha_class(ENGINE_DEFLATE_STREAM, extends = JavaByteArrayOutputStream)]
 pub mod crema_deflate_output_stream {
     #[super_args(1)]
     pub fn new(initial_size: i32) {}
@@ -630,7 +634,7 @@ fn active_deflate_streams() -> &'static Mutex<Vec<ActiveDeflateTarget>> {
 /// For `VERSION_DEFLATE` (`id == 2`), returns a `CremaDeflateOutputStream` that
 /// buffers chunk writes in JVM memory and compresses them in one `zlib-rs`
 /// `Compression::fast()` pass on `close()`.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn compress_region_output_stream(
     ctx: &mut NativeContext,
     version_obj: JvmObject,
@@ -653,7 +657,7 @@ pub fn compress_region_output_stream(
                 return Ok(JObject::null());
             }
             let stream = env.new_object(
-                crate::package::ENGINE_DEFLATE_STREAM,
+                ENGINE_DEFLATE_STREAM,
                 "(I)V",
                 &[JValue::Int(8192)],
             )?;
@@ -690,7 +694,7 @@ pub fn compress_region_output_stream(
 /// Called from `CremaDeflateOutputStream#close()` to compress buffered chunk
 /// bytes with `zlib-rs` SIMD level-1, write to the underlying `OutputStream`,
 /// and close it.
-#[mocha_native(class = crate::package::ENGINE_COMPRESSION)]
+#[mocha_native(class = ENGINE_COMPRESSION)]
 pub fn finish_deflate_stream(
     ctx: &mut NativeContext,
     stream_obj: JvmObject,

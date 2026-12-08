@@ -6,7 +6,9 @@
 
 use mocha_jvm::mocha_class;
 
-#[mocha_class(crate::package::FABRIC_MOD, implements = [FabricModInitializer])]
+use crate::package::{pkg, root};
+
+#[mocha_class(pkg!("fabric/CremaFabricMod"), implements = [FabricModInitializer])]
 pub mod fabric_mod {
     use crate::bindings::loaders::FabricModInitializer;
 
@@ -19,7 +21,7 @@ pub mod fabric_mod {
 }
 
 /// Optional Fabric / Quilt Mod Menu entrypoint (loaded only when Mod Menu is present).
-#[mocha_class(crate::package::FABRIC_MODMENU, implements = [FabricModMenuApi])]
+#[mocha_class(pkg!("fabric/CremaModMenu"), implements = [FabricModMenuApi])]
 pub mod fabric_modmenu {
     use crate::bindings::loaders::{FabricConfigScreenFactory, FabricModMenuApi};
 
@@ -31,7 +33,7 @@ pub mod fabric_modmenu {
     }
 }
 
-#[mocha_class(crate::package::NEOFORGE_MOD)]
+#[mocha_class(pkg!("neoforge/CremaNeoForgeMod"))]
 #[annotate(NeoForgeMod(crate::package::MOD_ID))]
 pub mod neoforge_mod {
     use crate::bindings::loaders::NeoForgeMod;
@@ -41,7 +43,7 @@ pub mod neoforge_mod {
     }
 }
 
-#[mocha_class(crate::package::FORGE_MOD)]
+#[mocha_class(pkg!("forge/CremaForgeMod"))]
 #[annotate(ForgeMod(crate::package::MOD_ID))]
 pub mod forge_mod {
     use crate::bindings::loaders::ForgeMod;

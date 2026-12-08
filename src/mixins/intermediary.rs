@@ -1,8 +1,10 @@
-//! Fabric 1.20.x–1.21.x (Intermediary) Mixin classes (dev.crema.mixin.intermediary.*).
+//! Fabric 1.20.x–1.21.x (Intermediary) Mixin classes (io.github.h2sxxa.crema.mixin.intermediary.*).
 
 use mocha_jvm::mocha_class;
 
-#[mocha_class(crate::package::MIXIN_INTERMEDIARY_BITSTORAGE)]
+use crate::package::{pkg, root};
+
+#[mocha_class(pkg!("mixin/intermediary/BitStorageMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.class_3508"] })]
 pub mod intermediary_bitstorage_mixin {
     use mocha_jvm::Array;
@@ -29,7 +31,7 @@ pub mod intermediary_bitstorage_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_INTERMEDIARY_COMPRESSION)]
+#[mocha_class(pkg!("mixin/intermediary/CompressionMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.class_2532"] })]
 pub mod intermediary_compression_mixin {
     use crate::bindings::mixin::{
@@ -63,7 +65,7 @@ pub mod intermediary_compression_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_INTERMEDIARY_HUD_OVERLAY)]
+#[mocha_class(pkg!("mixin/intermediary/HudOverlayMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.class_329"] })]
 pub mod intermediary_hud_overlay_mixin {
     use crate::bindings::mc_gui::{FabricDrawContext, FabricRenderTickCounter};

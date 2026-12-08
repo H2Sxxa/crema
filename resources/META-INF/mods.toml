@@ -1,13 +1,30 @@
 modLoader="javafml"
 loaderVersion="[1,)"
-license="MIT"
+license="AGPL-3.0-only"
+issueTrackerURL="https://github.com/H2Sxxa/crema/issues"
 
 [[mods]]
 modId="crema"
 version="0.1.0"
 displayName="Crema"
+displayURL="https://github.com/H2Sxxa/crema"
+authors="H2Sxxa <h2sxxa0w0@gmail.com>"
 logoFile="assets/crema/icon.png"
 logoBlur=false
 description='''
-Universal cross-loader, cross-version Minecraft mod built in Rust with Mocha.
+Native Rust performance engine for Minecraft — accelerating SIMD/AVX2, zero-GC, Panama FFM & micro-JIT compute hotspots where Rust outperforms the JVM.
 '''
+
+[[dependencies.crema]]
+modId="forge"
+mandatory=true
+versionRange="[0,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.crema]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,)"
+ordering="NONE"
+side="BOTH"

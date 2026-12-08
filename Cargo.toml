@@ -3,6 +3,7 @@ name = "crema"
 version = "0.1.0"
 edition = "2024"
 description = "Universal cross-loader, cross-version Minecraft mod built in Rust with Mocha."
+license = "AGPL-3.0-only"
 
 [lib]
 name = "crema"

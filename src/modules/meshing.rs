@@ -21,7 +21,10 @@ use crate::bindings::mc::{
 };
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
+use crate::package::{pkg, root};
 use crate::stats;
+
+const ENGINE_MESHING: &str = pkg!("engine/MeshingNative");
 
 /// Padded section dimension: 16 interior + 2 border voxels per axis.
 pub const PADDED_DIM: usize = 18;
@@ -123,7 +126,7 @@ pub fn mesh_chunk_section(padded_blocks: &[u8], out_quads: &mut [u64]) -> usize 
 /// writes compact 8-byte quads directly into a Vulkan/OpenGL-ready `DirectByteBuffer`.
 ///
 /// Returns emitted quad count, or `-1` if the meshing module is disabled.
-#[mocha_native(class = crate::package::ENGINE_MESHING)]
+#[mocha_native(class = ENGINE_MESHING)]
 pub fn mesh_section_direct(
     ctx: &mut NativeContext,
     padded_blocks_buf: JvmObject,
@@ -406,7 +409,7 @@ pub fn solve_vis_graph_bits(opaque_words: &[u64; 64], empty_count: i32) -> u64 {
 /// `VisGraph#resolve()` given raw 64-bit `BitSet` words.
 ///
 /// Returns the 36-bit `VisibilitySet` bitmask (`d1 + d2 * 6`), or `-1` if disabled.
-#[mocha_native(class = crate::package::ENGINE_MESHING)]
+#[mocha_native(class = ENGINE_MESHING)]
 pub fn resolve_vis_graph_raw(words: &[u64], empty_count: i32) -> i64 {
     if !CremaModule::Meshing.is_enabled() {
         return -1;
@@ -432,7 +435,7 @@ pub fn resolve_vis_graph_raw(words: &[u64], empty_count: i32) -> i64 {
 /// Replaces Java's `IntArrayFIFOQueue` + `EnumSet<Direction>` + 4,096 `BitSet`
 /// calls per chunk section mesh rebuild with a stack-allocated 64-bit bitwise
 /// flood-fill BFS in native Rust (powered by declarative `#[mocha_bind]` bindings).
-#[mocha_native(class = crate::package::ENGINE_MESHING)]
+#[mocha_native(class = ENGINE_MESHING)]
 pub fn resolve_vis_graph_object(
     ctx: &mut NativeContext,
     vis_graph_obj: JvmObject,
@@ -511,7 +514,7 @@ pub fn resolve_vis_graph_object(
 ///   bit 0 = `-X`, bit 1 = `+X`, bit 2 = `-Z`, bit 3 = `+Z`, bit 4 = `-Y`, bit 5 = `+Y`.
 ///
 /// Returns the total number of visible faces, or `-1` if disabled/invalid.
-#[mocha_native(class = crate::package::ENGINE_MESHING)]
+#[mocha_native(class = ENGINE_MESHING)]
 pub fn cull_section_faces_raw(padded_opaque: &[i8], out_face_masks: &mut [i8]) -> i32 {
     if !CremaModule::Meshing.is_enabled()
         || padded_opaque.len() < PADDED_VOLUME
@@ -628,7 +631,7 @@ fn inspect_section_copy_palette(
 ///   with `visibilitySet.setAll(false)` (< 10 µs, skipping 4,096 model lookups & 24,576 face checks).
 ///
 /// Returns `null` for mixed/surface sections so vanilla `SectionCompiler#compile` runs normally.
-#[mocha_native(class = crate::package::ENGINE_MESHING)]
+#[mocha_native(class = ENGINE_MESHING)]
 pub fn try_fast_compile_section_object(
     ctx: &mut NativeContext,
     region_obj: JvmObject,

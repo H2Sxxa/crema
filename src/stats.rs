@@ -1,6 +1,6 @@
 //! Zero-JNI off-heap live performance & interception counters.
 //!
-//! Exposed to JVM bytecode via `dev.crema.core.CremaStats` and displayed inside
+//! Exposed to JVM bytecode via `io.github.h2sxxa.crema.core.CremaStats` and displayed inside
 //! the in-game `CremaFabricConfigScreen` so players can directly verify that
 //! Rust acceleration is actively intercepting Minecraft calls in real time.
 
@@ -8,8 +8,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use mocha_jvm::mocha_shared;
 
+use crate::package::{pkg, root};
+
 /// Zero-JNI off-heap counters readable from JVM bytecode or in-game HUD/Config UI.
-#[mocha_shared(class = crate::package::CORE_STATS)]
+#[mocha_shared(class = pkg!("core/CremaStats"))]
 pub struct CremaStats {
     pub bitstorage_calls: i64,
     pub bitstorage_entries: i64,

@@ -16,7 +16,10 @@ use std::cell::RefCell;
 use mocha_jvm::{NativeContext, NativeError, mocha_bind, mocha_native};
 
 use crate::config::CremaModule;
+use crate::package::{pkg, root};
 use crate::stats;
+
+const ENGINE_MESHING: &str = pkg!("engine/MeshingNative");
 
 const W0: usize = 128;
 const H0: usize = 72;
@@ -549,7 +552,7 @@ thread_local! {
 ///
 /// Returns the number of occluded sections marked `0` in `out_visible`, or `-1` if disabled.
 #[allow(clippy::too_many_arguments)]
-#[mocha_native(class = crate::package::ENGINE_MESHING)]
+#[mocha_native(class = ENGINE_MESHING)]
 pub fn cull_sections_hiz_raw(
     matrix16: &[f32],
     cam_x: f64,
@@ -584,7 +587,9 @@ pub fn cull_sections_hiz_raw(
     culled as i32
 }
 
-#[mocha_bind("dev/crema/engine/CremaOcclusionHelper")]
+// `mocha_bind` only accepts string literals; keep this in sync with
+// `ENGINE_OCCLUSION_HELPER` in `src/mixins/mc26/client.rs`.
+#[mocha_bind("io/github/h2sxxa/crema/engine/CremaOcclusionHelper")]
 trait OcclusionScratchFields {
     #[field("cremaMat16")]
     fn mat16() -> mocha_jvm::Array<f32>;
@@ -603,7 +608,7 @@ trait OcclusionScratchFields {
 /// Allocates or geometrically grows (`2048 -> 4096 -> 8192 -> ... -> 262144`) reusable
 /// primitive scratch arrays for `SectionOcclusionGraphMixin` so steady-state frames run
 /// with 0 JNI and 0 GC across 12 / 32 / 64 / 128+ render distances.
-#[mocha_native(class = crate::package::ENGINE_MESHING)]
+#[mocha_native(class = ENGINE_MESHING)]
 pub fn init_occlusion_scratch(ctx: &mut NativeContext, required: i32) -> Result<bool, NativeError> {
     let cap = (required.max(2048) as usize)
         .next_power_of_two()

@@ -2,7 +2,9 @@
 
 use mocha_jvm::mocha_class;
 
-#[mocha_class(crate::package::MIXIN_MC26_DENSITY_BUFFER)]
+use crate::package::{pkg, root};
+
+#[mocha_class(pkg!("mixin/mc26/DensityBufferMixin"))]
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensityBuffer"],
 })]
@@ -19,7 +21,7 @@ pub mod mc26_density_buffer_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_DENSITY_DAG)]
+#[mocha_class(pkg!("mixin/mc26/DensityDagMixin"))]
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensitySampler$Bound"],
 })]
@@ -82,7 +84,7 @@ pub mod mc26_density_dag_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_NOISE_STACK)]
+#[mocha_class(pkg!("mixin/mc26/NoiseStackMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.levelgen.synth.NoiseStack"] })]
 pub mod mc26_noise_stack_mixin {
     use crate::bindings::mixin::{
@@ -118,7 +120,7 @@ pub mod mc26_noise_stack_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_SMEARED_NOISE)]
+#[mocha_class(pkg!("mixin/mc26/SmearedPerlinNoiseMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.levelgen.synth.SmearedPerlinNoise"] })]
 pub mod mc26_smeared_noise_mixin {
     use crate::bindings::mc::{
@@ -176,7 +178,7 @@ pub mod mc26_smeared_noise_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_NOISE)]
+#[mocha_class(pkg!("mixin/mc26/NoiseMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.levelgen.synth.PerlinNoise"] })]
 pub mod mc26_noise_mixin {
     use crate::bindings::mc::{McDensityBuffer, McDensityVolume, McPerlinNoise};
@@ -231,7 +233,7 @@ pub mod mc26_noise_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_INTERPOLATED_SAMPLER)]
+#[mocha_class(pkg!("mixin/mc26/InterpolatedSamplerMixin"))]
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.op.InterpolatedFunction$Sampler"],
 })]
@@ -356,7 +358,7 @@ pub mod mc26_interpolated_sampler_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MC26_BIOME_SOURCE)]
+#[mocha_class(pkg!("mixin/mc26/MultiNoiseBiomeSourceMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.biome.MultiNoiseBiomeSource"] })]
 pub mod mc26_biome_source_mixin {
     use mocha_jvm::Object;

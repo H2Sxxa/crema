@@ -5,6 +5,7 @@ use rayon::prelude::*;
 
 use crate::buffer::with_direct_bytes_mut;
 use crate::config::CremaModule;
+use crate::package::{pkg, root};
 use crate::stats;
 
 use super::Vec3;
@@ -228,7 +229,7 @@ pub fn fill_octave_noise_3d(
 ///
 /// Returns the number of samples written, or `-1` if the noise module is disabled.
 #[allow(clippy::too_many_arguments)]
-#[mocha_native(class = crate::package::ENGINE_NOISE)]
+#[mocha_native(class = pkg!("engine/NoiseNative"))]
 pub fn fill_chunk_noise(
     ctx: &mut NativeContext,
     out_buf: JvmObject,

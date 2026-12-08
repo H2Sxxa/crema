@@ -7,6 +7,8 @@ use mocha_jvm::{NativeError, mocha_bind};
 
 use super::jdk;
 
+use crate::package::{pkg, root};
+
 // ---------------------------------------------------------------------------
 // Declarative Minecraft GUI class bindings (`#[mocha_bind]`)
 // ---------------------------------------------------------------------------
@@ -128,7 +130,7 @@ pub struct GuiMapping {
 }
 
 pub const FABRIC_GUI: GuiMapping = GuiMapping {
-    generated_screen: crate::package::FABRIC_CONFIG_SCREEN,
+    generated_screen: pkg!("fabric/CremaFabricConfigScreen"),
     probe_class: "net/minecraft/class_4185$class_7840",
     screen_class: "net/minecraft/class_437",
     screen_desc: "Lnet/minecraft/class_437;",
@@ -179,7 +181,7 @@ pub const FABRIC_GUI: GuiMapping = GuiMapping {
 };
 
 pub const MOJMAP_GUI: GuiMapping = GuiMapping {
-    generated_screen: crate::package::MOJMAP_CONFIG_SCREEN,
+    generated_screen: pkg!("neoforge/CremaMojmapConfigScreen"),
     probe_class: "net/minecraft/client/gui/components/Button$Builder",
     screen_class: "net/minecraft/client/gui/screens/Screen",
     screen_desc: "Lnet/minecraft/client/gui/screens/Screen;",
@@ -230,7 +232,7 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
 };
 
 pub const MC26_GUI: GuiMapping = GuiMapping {
-    generated_screen: crate::package::MC26_CONFIG_SCREEN,
+    generated_screen: pkg!("mc26/CremaMc26ConfigScreen"),
     probe_class: "net/minecraft/client/gui/GuiGraphicsExtractor",
     render_method: "extractRenderState",
     render_desc: "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",

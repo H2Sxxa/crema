@@ -1,8 +1,10 @@
-//! NeoForge 1.21.x (Mojmap) Mixin classes (dev.crema.mixin.mojmap121.*).
+//! NeoForge 1.21.x (Mojmap) Mixin classes (io.github.h2sxxa.crema.mixin.mojmap121.*).
 
 use mocha_jvm::mocha_class;
 
-#[mocha_class(crate::package::MIXIN_MOJMAP121_BITSTORAGE)]
+use crate::package::{pkg, root};
+
+#[mocha_class(pkg!("mixin/mojmap121/BitStorageMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
 pub mod mojmap121_bitstorage_mixin {
     use mocha_jvm::Array;
@@ -35,7 +37,7 @@ pub mod mojmap121_bitstorage_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MOJMAP121_PALETTED_COUNT)]
+#[mocha_class(pkg!("mixin/mojmap121/PalettedContainerCountMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mojmap121_paletted_count_mixin {
     use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin, MojmapCountConsumer};
@@ -61,7 +63,7 @@ pub mod mojmap121_paletted_count_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MOJMAP121_PALETTED_REENCODE)]
+#[mocha_class(pkg!("mixin/mojmap121/PalettedReencodeMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mojmap121_paletted_reencode_mixin {
     use mocha_jvm::Object;
@@ -97,7 +99,7 @@ pub mod mojmap121_paletted_reencode_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MOJMAP121_COMPRESSION)]
+#[mocha_class(pkg!("mixin/mojmap121/CompressionMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
 pub mod mojmap121_compression_mixin {
     use crate::bindings::mixin::{
@@ -131,7 +133,7 @@ pub mod mojmap121_compression_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MOJMAP121_REGION_DECOMPRESS)]
+#[mocha_class(pkg!("mixin/mojmap121/RegionDecompressMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mojmap121_region_decompress_mixin {
     use mocha_jvm::Object;
@@ -159,7 +161,7 @@ pub mod mojmap121_region_decompress_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MOJMAP121_LIGHT_SCAN)]
+#[mocha_class(pkg!("mixin/mojmap121/LightSourceScanMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
 pub mod mojmap121_light_scan_mixin {
     use crate::bindings::mixin::{At, CallbackInfo, Inject, JavaBiConsumer, Mixin};
@@ -185,7 +187,7 @@ pub mod mojmap121_light_scan_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MOJMAP121_VIS_GRAPH)]
+#[mocha_class(pkg!("mixin/mojmap121/VisGraphMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
 pub mod mojmap121_vis_graph_mixin {
     use mocha_jvm::Object;
@@ -213,7 +215,7 @@ pub mod mojmap121_vis_graph_mixin {
     }
 }
 
-#[mocha_class(crate::package::MIXIN_MOJMAP121_HUD_OVERLAY)]
+#[mocha_class(pkg!("mixin/mojmap121/HudOverlayMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.gui.Gui"] })]
 pub mod mojmap121_hud_overlay_mixin {
     use crate::bindings::mc_gui::{MojmapDeltaTracker, MojmapGuiGraphics};

@@ -13,7 +13,10 @@ use crate::bindings::mc::{
     McSmearedPerlinNoise,
 };
 use crate::config::CremaModule;
+use crate::package::{pkg, root};
 use crate::stats;
+
+const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 
 use super::perlin::{
     GRAD_XF, GRAD_YF, GRAD_ZF, compute_fudge_y, grad_dot_xz_f32, grad_y_f32, lerp_f32,
@@ -595,7 +598,7 @@ pub fn add_perlin_to_volume_f32(
 
 /// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) `PerlinNoise#addToVolume`.
 #[allow(clippy::too_many_arguments)]
-#[mocha_native(class = crate::package::ENGINE_NOISE)]
+#[mocha_native(class = ENGINE_NOISE)]
 pub fn add_perlin_to_volume_raw(
     perms: &[i8],
     offset_x: f64,
@@ -645,7 +648,7 @@ pub fn add_perlin_to_volume_raw(
 
 /// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) `SmearedPerlinNoise#addToVolume`.
 #[allow(clippy::too_many_arguments)]
-#[mocha_native(class = crate::package::ENGINE_NOISE)]
+#[mocha_native(class = ENGINE_NOISE)]
 pub fn add_smeared_perlin_to_volume_raw(
     perms: &[i8],
     offset_x: f64,
@@ -814,7 +817,7 @@ fn extract_or_lookup_stack_layers(
 /// **one** JNI call, **one** `GlobalRef` cache lookup, **one**
 /// `GetPrimitiveArrayCritical` pin, and **one** L1-cache-hot AVX2+FMA+Rayon pass.
 #[allow(clippy::too_many_arguments)]
-#[mocha_native(class = crate::package::ENGINE_NOISE)]
+#[mocha_native(class = ENGINE_NOISE)]
 pub fn add_noise_stack_to_volume_object(
     ctx: &mut NativeContext,
     stack_obj: JvmObject,

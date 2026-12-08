@@ -1,11 +1,11 @@
 //! Version-aware `IMixinConfigPlugin` and runtime bytecode transformer bridge.
 //!
-//! `dev.crema.core.CremaMixinPlugin` gates every Mixin by both:
+//! `io.github.h2sxxa.crema.core.CremaMixinPlugin` gates every Mixin by both:
 //! 1. **Version / mapping namespace** (detected via `ClassLoader.getResource`,
 //!    never loading Minecraft classes prematurely during Mixin preparation):
-//!    - `dev.crema.mixin.mc26.*`         → MC 26.x (`GuiGraphicsExtractor.class` present)
-//!    - `dev.crema.mixin.intermediary.*` → Fabric 1.20.x–1.21.x (`class_3508.class` present)
-//!    - `dev.crema.mixin.mojmap121.*`    → NeoForge 1.21.x (`GuiGraphics.class` present)
+//!    - `io.github.h2sxxa.crema.mixin.mc26.*`         → MC 26.x (`GuiGraphicsExtractor.class` present)
+//!    - `io.github.h2sxxa.crema.mixin.intermediary.*` → Fabric 1.20.x–1.21.x (`class_3508.class` present)
+//!    - `io.github.h2sxxa.crema.mixin.mojmap121.*`    → NeoForge 1.21.x (`GuiGraphics.class` present)
 //! 2. **Module toggle** in [`CremaConfig`] (loads `config/crema.toml` early so
 //!    disabled modules are never woven into target classes).
 
@@ -15,7 +15,10 @@ use mocha_jvm::jni::objects::JValue;
 use mocha_jvm::{NativeContext, NativeError, mocha_class, mocha_native};
 
 use crate::config::{CremaConfig, default_config_path, load_or_create_config};
+use crate::package::{pkg, root};
 use crate::versions;
+
+const CORE_TRANSFORMER: &str = pkg!("core/CremaTransformer");
 
 /// Runtime Mixin namespace selected without loading any Minecraft classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,10 +136,10 @@ fn namespace_for_mixin_class(mixin_class: &str) -> Option<MixinNamespace> {
 }
 
 // ---------------------------------------------------------------------------
-// Declarative `IMixinConfigPlugin` (`dev.crema.core.CremaMixinPlugin`)
+// Declarative `IMixinConfigPlugin` (`io.github.h2sxxa.crema.core.CremaMixinPlugin`)
 // ---------------------------------------------------------------------------
 
-#[mocha_class(crate::package::CORE_MIXIN_PLUGIN, implements = [IMixinConfigPlugin])]
+#[mocha_class(pkg!("core/CremaMixinPlugin"), implements = [IMixinConfigPlugin])]
 pub mod crema_mixin_plugin {
     use crate::bindings::mixin::{
         AsmClassNode, IMixinConfigPlugin, IMixinInfo, JavaList, JavaSet,
@@ -188,17 +191,17 @@ pub mod crema_mixin_plugin {
     }
 }
 
-#[mocha_native(class = crate::package::CORE_TRANSFORMER)]
+#[mocha_native(class = CORE_TRANSFORMER)]
 pub fn null_string() -> Option<String> {
     None
 }
 
-#[mocha_native(class = crate::package::CORE_TRANSFORMER)]
+#[mocha_native(class = CORE_TRANSFORMER)]
 pub fn null_list() -> crate::bindings::jdk::JavaUtilList {
     crate::bindings::jdk::JavaUtilList::null()
 }
 
-#[mocha_native(class = crate::package::CORE_TRANSFORMER)]
+#[mocha_native(class = CORE_TRANSFORMER)]
 pub fn on_mixin_plugin_load(ctx: &mut NativeContext, mixin_package: String) {
     ensure_early_config();
     let ns = detect_mixin_namespace(ctx);
@@ -215,7 +218,7 @@ pub fn on_mixin_plugin_load(ctx: &mut NativeContext, mixin_package: String) {
 /// (including `master_enabled`) are NOT gated at classload time because every woven
 /// Mixin checks `CremaConfig::master_enabled() && CremaConfig::<mod>_enabled()` in
 /// ~1 ns zero-JNI off-heap bytecode, allowing live OFF → ON toggling without restart.
-#[mocha_native(class = crate::package::CORE_TRANSFORMER)]
+#[mocha_native(class = CORE_TRANSFORMER)]
 pub fn should_apply_mixin(
     ctx: &mut NativeContext,
     _target_class: String,
@@ -236,7 +239,7 @@ pub fn should_apply_mixin(
 
 /// Returns `true` if `class_name` is targeted by any enabled optimization hook
 /// in the currently active [`crate::versions::VersionProfile`].
-#[mocha_native(class = crate::package::CORE_TRANSFORMER)]
+#[mocha_native(class = CORE_TRANSFORMER)]
 pub fn is_target_class(class_name: String) -> bool {
     if !CremaConfig::dynamic_mixin_enabled() {
         return false;

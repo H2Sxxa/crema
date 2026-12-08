@@ -1,5 +1,5 @@
-import dev.crema.core.CremaConfig;
-import dev.crema.core.CremaNative;
+import io.github.h2sxxa.crema.core.CremaConfig;
+import io.github.h2sxxa.crema.core.CremaNative;
 
 import java.util.List;
 

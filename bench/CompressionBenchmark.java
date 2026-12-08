@@ -1,4 +1,4 @@
-import dev.crema.engine.CompressionNative;
+import io.github.h2sxxa.crema.engine.CompressionNative;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.foreign.Arena;
