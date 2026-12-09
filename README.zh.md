@@ -49,7 +49,7 @@ Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**—�
 
 ```bash
 mocha pack --release               # -> target/crema-universal.jar
-cargo test --lib frontier_smoke    # 原生内核冒烟验证
+cargo test --lib native_kernel_tests    # 原生内核回归测试
 ```
 
 - [技术细节与架构说明](docs/TECHNICAL_DETAILS.md)

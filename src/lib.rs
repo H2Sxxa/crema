@@ -100,7 +100,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
 }
 
 #[cfg(test)]
-mod frontier_smoke {
+mod native_kernel_tests {
     use crate::modules::biome::{BiomeLeaf, ClimateBatch, FlatBiomeBvh, FlatBvhNode};
     use crate::modules::compression::{
         compress_netty_direct_raw, decompress_netty_direct_raw, peek_varint_direct_raw,

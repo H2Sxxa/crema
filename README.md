@@ -49,7 +49,7 @@ Single Java 8 bytecode JAR with isolated entrypoints (tested on Windows x86_64 +
 
 ```bash
 mocha pack --release               # -> target/crema-universal.jar
-cargo test --lib frontier_smoke    # native kernel verification
+cargo test --lib native_kernel_tests    # native kernel regression tests
 ```
 
 - [Technical Details & Architecture](docs/TECHNICAL_DETAILS.md)

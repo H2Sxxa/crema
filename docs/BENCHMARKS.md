@@ -69,7 +69,7 @@ Important caveats:
 
 ---
 
-## 3. Native Engine Verification (`cargo test --lib frontier_smoke`)
+## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
 
 | Engine | Algorithm Provenance | Verified Behavior |
 |---|---|---|
@@ -84,42 +84,47 @@ Important caveats:
 
 ## 4. Reproducing
 
+Run all commands from the repository root. The examples use a POSIX-compatible shell (`bash`, `zsh`, Git Bash, or WSL) and a JDK 22+ installation exposed through `JAVA_HOME`.
+
 The suite entry point is `CremaBenchmark`; all `bench/*.java` files must be compiled together.
 
-```powershell
+```bash
+export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 22+ installation}"
+export RAYON_NUM_THREADS=1
+CP_SEP="$("$JAVA_HOME/bin/java" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *path.separator = //p')"
+BENCH_CP="target/bench${CP_SEP}target/crema-universal-bench.jar"
+
 mocha pack --release -o target/crema-universal-bench.jar
-cargo test --lib frontier_smoke
+cargo test --lib native_kernel_tests
 
-$bench = Get-ChildItem bench -Filter '*.java' | ForEach-Object { $_.FullName }
-& 'C:\SDK\Java\Zulu\25\bin\javac.exe' -cp target/crema-universal-bench.jar -d target/bench $bench
-
-$env:RAYON_NUM_THREADS = '1'
-& 'C:\SDK\Java\Zulu\25\bin\java.exe' --enable-native-access=ALL-UNNAMED `
-    -cp 'target/bench;target/crema-universal-bench.jar' CremaBenchmark --seed=20261208
+mkdir -p target/bench
+"$JAVA_HOME/bin/javac" -cp target/crema-universal-bench.jar -d target/bench bench/*.java
+"$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED \
+    -cp "$BENCH_CP" CremaBenchmark --seed=20261208
 ```
 
-Run a single suite, or a quick smoke pass:
+Run a single suite, or a quick smoke pass (with the variables above still exported):
 
-```powershell
-& 'C:\SDK\Java\Zulu\25\bin\java.exe' --enable-native-access=ALL-UNNAMED `
-    -cp 'target/bench;target/crema-universal-bench.jar' CremaBenchmark visgraph --seed=20261208
+```bash
+"$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED \
+    -cp "$BENCH_CP" CremaBenchmark visgraph --seed=20261208
 
-& 'C:\SDK\Java\Zulu\25\bin\java.exe' --enable-native-access=ALL-UNNAMED `
-    -cp 'target/bench;target/crema-universal-bench.jar' CremaBenchmark --quick
+"$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED \
+    -cp "$BENCH_CP" CremaBenchmark --quick
 ```
 
 Available options: `--quick`, `--rounds=N`, `--warmup=MS`, `--target=MS`, `--cases=N`, `--seed=N`, `--list`. Suites: `all`, `compression`, `bitstorage`, `trilinear`, `noise`, `lighting`, `visgraph`, `density`.
 
-To include the density suite, add the Minecraft 26.3 jar and libraries:
+To include the density suite, set `MC_HOME` to the Minecraft installation directory and optionally override `MC_VERSION`:
 
-```powershell
-$mc = 'C:\WorkSpace\rust\Particle\.minecraft\versions\26.3-26.3.0.119\26.3-26.3.0.119.jar'
-$libs = (Get-ChildItem 'C:\WorkSpace\rust\Particle\.minecraft\libraries' -Recurse -Filter '*.jar' |
-    ForEach-Object { $_.FullName }) -join ';'
-$cp = "target/bench;target/crema-universal-bench.jar;$mc;$libs"
+```bash
+: "${MC_HOME:?set MC_HOME to the Minecraft installation directory}"
+MC_VERSION="${MC_VERSION:-26.3-26.3.0.119}"
+MC_JAR="$MC_HOME/versions/$MC_VERSION/$MC_VERSION.jar"
+MC_LIBS="$(find "$MC_HOME/libraries" -name '*.jar' -print | paste -sd"$CP_SEP" -)"
+CP="${BENCH_CP}${CP_SEP}${MC_JAR}${CP_SEP}${MC_LIBS}"
 
-$env:RAYON_NUM_THREADS = '1'
-& 'C:\SDK\Java\Zulu\25\bin\java.exe' --enable-native-access=ALL-UNNAMED -cp $cp CremaBenchmark --seed=20261208
+"$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED -cp "$CP" CremaBenchmark --seed=20261208
 ```
 
-Java 22+ is required for `java.lang.foreign`; use the Java 25 binary explicitly because the system `java` on this machine is Java 17.
+Java 22+ is required for `java.lang.foreign`; always point `JAVA_HOME` at a compatible JDK rather than relying on whichever `java` happens to be on `PATH`.
