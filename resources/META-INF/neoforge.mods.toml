@@ -5,7 +5,7 @@ issueTrackerURL="https://github.com/H2Sxxa/crema/issues"
 
 [[mods]]
 modId="crema"
-version="0.1.0-alpha.1"
+version="${version}"
 displayName="Crema"
 displayURL="https://github.com/H2Sxxa/crema"
 authors="H2Sxxa <h2sxxa0w0@gmail.com>"
