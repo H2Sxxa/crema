@@ -131,7 +131,7 @@ pub mod mc26_compression_mixin {
         if CremaConfig::master_enabled() {
             if CremaConfig::compression_enabled() {
                 let readable: i32 = NettyByteBuf::readable_bytes(msg);
-                let threshold: i32 = McCompressionEncoder::get_threshold(self);
+                let threshold: i32 = McCompressionEncoder::threshold(self);
                 if readable >= threshold {
                     if NettyByteBuf::has_memory_address(msg) {
                         if NettyByteBuf::has_memory_address(out) {

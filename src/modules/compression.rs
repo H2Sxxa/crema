@@ -12,12 +12,9 @@ use flate2::{
     Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status,
     read::ZlibDecoder, write::ZlibEncoder,
 };
-use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{
-    GlobalRef, JByteArray, JFieldID, JObject, JObjectArray, JString, JValue,
+    GlobalRef, JByteArray, JObject, JValue,
 };
-use mocha_jvm::jni::signature::{Primitive, ReturnType};
-use mocha_jvm::jni::sys::jfieldID;
 use mocha_jvm::{
     JvmObject, NativeContext, NativeError, mocha_class, mocha_native, with_array_critical,
 };
@@ -26,6 +23,7 @@ use crate::bindings::jdk::{
     JavaByteArrayOutputStream, JavaInputStream, JavaOutputStream, JavaSystem,
 };
 use crate::bindings::mc::McRegionFileVersion;
+use crate::bindings::mixin::McCompressionEncoder;
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
 use crate::package::{pkg, root};
@@ -145,50 +143,6 @@ pub fn decompress_zlib_direct(
             Ok(written as i32)
         })
     })
-}
-
-struct CachedFieldId(jfieldID);
-unsafe impl Send for CachedFieldId {}
-unsafe impl Sync for CachedFieldId {}
-
-/// Resolves and caches the `threshold` (`jfieldID`) on `CompressionEncoder` once.
-static ENCODER_THRESHOLD_ID: OnceLock<Option<CachedFieldId>> = OnceLock::new();
-
-fn resolve_int_field_id(
-    env: &mut JNIEnv<'_>,
-    obj: &JObject<'_>,
-    cache: &'static OnceLock<Option<CachedFieldId>>,
-) -> Option<jfieldID> {
-    cache
-        .get_or_init(|| {
-            let cls = env.get_object_class(obj).ok()?;
-            let fields_obj = env
-                .call_method(&cls, "getDeclaredFields", "()[Ljava/lang/reflect/Field;", &[])
-                .ok()?
-                .l()
-                .ok()?;
-            let fields = JObjectArray::from(fields_obj);
-            let len = env.get_array_length(&fields).ok()?;
-            for i in 0..len {
-                let f = env.get_object_array_element(&fields, i).ok()?;
-                let mods = env.call_method(&f, "getModifiers", "()I", &[]).ok()?.i().ok()?;
-                if (mods & 0x0008) != 0 {
-                    continue;
-                }
-                let ty = env.call_method(&f, "getType", "()Ljava/lang/Class;", &[]).ok()?.l().ok()?;
-                let ty_name_obj = env.call_method(&ty, "getName", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
-                let ty_name: String = env.get_string(&JString::from(ty_name_obj)).ok()?.into();
-                if ty_name == "int" {
-                    let name_obj = env.call_method(&f, "getName", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
-                    let name: String = env.get_string(&JString::from(name_obj)).ok()?.into();
-                    let fid = env.get_field_id(&cls, &name, "I").ok()?.into_raw();
-                    return Some(CachedFieldId(fid));
-                }
-            }
-            None
-        })
-        .as_ref()
-        .map(|c| c.0)
 }
 
 /// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) Zlib compression over `byte[]`.
@@ -404,17 +358,14 @@ pub fn encode_netty_packet(
         if encoder.is_null() {
             return Ok::<_, NativeError>(false);
         }
-        let Some(thresh_id) = resolve_int_field_id(&mut env, encoder, &ENCODER_THRESHOLD_ID) else {
-            return Ok(false);
-        };
-        // SAFETY: `thresh_id` was resolved from `encoder`'s exact class.
-        let threshold = unsafe {
-            env.get_field_unchecked(
-                encoder,
-                JFieldID::from_raw(thresh_id),
-                ReturnType::Primitive(Primitive::Int),
-            )?
-            .i()?
+        let threshold = match McCompressionEncoder::threshold(&mut env, encoder) {
+            Ok(threshold) => threshold,
+            Err(_) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                return Ok(false);
+            }
         };
 
         msg_buf.with_jobject(|msg| {

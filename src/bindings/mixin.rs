@@ -110,8 +110,8 @@ pub trait NettyByteBuf {
 /// MC `net.minecraft.network.CompressionEncoder`.
 #[mocha_bind("net/minecraft/network/CompressionEncoder")]
 pub trait McCompressionEncoder {
-    #[rename("getThreshold")]
-    fn get_threshold(&self) -> i32;
+    #[field("threshold")]
+    fn threshold(&self) -> i32;
 }
 
 /// MC `net.minecraft.network.CompressionDecoder`.

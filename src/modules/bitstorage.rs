@@ -7,11 +7,8 @@
 //! words in tight auto-vectorized loops.
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
 
-use mocha_jvm::jni::objects::{JFieldID, JIntArray, JObject, JObjectArray};
-use mocha_jvm::jni::signature::{Primitive, ReturnType};
-use mocha_jvm::jni::sys::jfieldID;
+use mocha_jvm::jni::objects::{JIntArray, JObject, JObjectArray};
 use mocha_jvm::{
     JvmObject, NativeContext, NativeError, mocha_native, with_array_critical,
     with_array_critical_mut, with_two_arrays_critical,
@@ -161,102 +158,6 @@ pub fn unpack_direct(
     })
 }
 
-/// Cached `jfieldID`s for `PackedIntegerArray` (`SimpleBitStorage`) — eliminates
-/// all per-call JNI string field lookups across MC 1.20.x–26.x.
-struct PackedArrayFields {
-    data_id: jfieldID,
-    bits_id: jfieldID,
-    size_id: jfieldID,
-}
-
-unsafe impl Send for PackedArrayFields {}
-unsafe impl Sync for PackedArrayFields {}
-
-static PACKED_FIELDS: OnceLock<Option<PackedArrayFields>> = OnceLock::new();
-
-fn resolve_packed_array_fields(
-    env: &mut mocha_jvm::jni::JNIEnv<'_>,
-    packed_obj: &JObject<'_>,
-) -> Option<&'static PackedArrayFields> {
-    PACKED_FIELDS
-        .get_or_init(|| {
-            let cls = env.get_object_class(packed_obj).ok()?;
-            let fields_obj = env
-                .call_method(&cls, "getDeclaredFields", "()[Ljava/lang/reflect/Field;", &[])
-                .ok()?
-                .l()
-                .ok()?;
-            let fields = JObjectArray::from(fields_obj);
-            let len = env.get_array_length(&fields).ok()?;
-
-            let mut data_field: Option<String> = None;
-            let mut int_fields: Vec<(String, i32)> = Vec::new();
-
-            for i in 0..len {
-                let field = env.get_object_array_element(&fields, i).ok()?;
-                let mods = env.call_method(&field, "getModifiers", "()I", &[]).ok()?.i().ok()?;
-                if (mods & 0x0008) != 0 {
-                    continue;
-                }
-                let type_obj = env
-                    .call_method(&field, "getType", "()Ljava/lang/Class;", &[])
-                    .ok()?
-                    .l()
-                    .ok()?;
-                let type_name_obj = env
-                    .call_method(&type_obj, "getName", "()Ljava/lang/String;", &[])
-                    .ok()?
-                    .l()
-                    .ok()?;
-                let type_name: String = env
-                    .get_string(&mocha_jvm::jni::objects::JString::from(type_name_obj))
-                    .ok()?
-                    .into();
-                let name_obj = env
-                    .call_method(&field, "getName", "()Ljava/lang/String;", &[])
-                    .ok()?
-                    .l()
-                    .ok()?;
-                let field_name: String = env
-                    .get_string(&mocha_jvm::jni::objects::JString::from(name_obj))
-                    .ok()?
-                    .into();
-
-                if type_name == "[J" && data_field.is_none() {
-                    data_field = Some(field_name);
-                } else if type_name == "int" {
-                    let val = env.get_field(packed_obj, &field_name, "I").ok()?.i().ok()?;
-                    int_fields.push((field_name, val));
-                }
-            }
-
-            let data_field_name = data_field?;
-            let bits_field_name = int_fields
-                .iter()
-                .find(|(_, v)| (1..=16).contains(v))
-                .map(|(n, _)| n.clone())?;
-            let size_field_name = int_fields
-                .iter()
-                .find(|(n, v)| n != &bits_field_name && (*v == 4096 || *v == 64 || *v >= 256))
-                .or_else(|| int_fields.iter().find(|(n, _)| n != &bits_field_name))
-                .map(|(n, _)| n.clone())?;
-
-            let data_id = env.get_field_id(&cls, &data_field_name, "[J").ok()?.into_raw();
-            let bits_id = env.get_field_id(&cls, &bits_field_name, "I").ok()?.into_raw();
-            let size_id = env.get_field_id(&cls, &size_field_name, "I").ok()?.into_raw();
-
-            eprintln!(
-                "[crema] bound PackedIntegerArray jfieldIDs: data={data_field_name} bits={bits_field_name} size={size_field_name}"
-            );
-            Some(PackedArrayFields {
-                data_id,
-                bits_id,
-                size_id,
-            })
-        })
-        .as_ref()
-}
-
 /// Zero-JNI Panama FFM (`Linker.Option.critical(true)`) entrypoint for
 /// `SimpleBitStorage#unpack(int[])`.
 ///
@@ -278,8 +179,8 @@ pub fn unpack_bit_storage_raw(data: &[u64], bits: i32, size: i32, out: &mut [i32
 /// Real Minecraft Mixin entrypoint for `PackedIntegerArray.writePaletteIndices(int[] out)`
 /// (`SimpleBitStorage.unpack(int[])`).
 ///
-/// Uses cached `jfieldID`s (zero JNI string lookups) and `GetPrimitiveArrayCritical`
-/// to unpack directly from Java's `long[]` into Java's `int[]` with SWAR specialization.
+/// Uses typed `SimpleBitStorage` bindings and `GetPrimitiveArrayCritical` to unpack
+/// directly from Java's `long[]` into Java's `int[]` with SWAR specialization.
 #[mocha_native(class = ENGINE_BITSTORAGE)]
 pub fn unpack_packed_array_object(
     ctx: &mut NativeContext,
@@ -294,39 +195,38 @@ pub fn unpack_packed_array_object(
         if this_obj.is_null() {
             return Ok::<_, NativeError>(false);
         }
-        let Some(fields) = resolve_packed_array_fields(&mut env, this_obj) else {
-            return Ok(false);
-        };
-        // SAFETY: `fields` were resolved from `this_obj`'s exact class.
-        let bits = unsafe {
-            env.get_field_unchecked(
-                this_obj,
-                JFieldID::from_raw(fields.bits_id),
-                ReturnType::Primitive(Primitive::Int),
-            )?
-            .i()?
+        let bits = match McSimpleBitStorage::bits(&mut env, this_obj) {
+            Ok(bits) => bits,
+            Err(_) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                return Ok(false);
+            }
         };
         if !(1..=16).contains(&bits) {
             return Ok(false);
         }
-        let size = unsafe {
-            env.get_field_unchecked(
-                this_obj,
-                JFieldID::from_raw(fields.size_id),
-                ReturnType::Primitive(Primitive::Int),
-            )?
-            .i()?
+        let size = match McSimpleBitStorage::size(&mut env, this_obj) {
+            Ok(size) => size,
+            Err(_) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                return Ok(false);
+            }
         };
         if size <= 0 {
             return Ok(false);
         }
-        let data_obj = unsafe {
-            env.get_field_unchecked(
-                this_obj,
-                JFieldID::from_raw(fields.data_id),
-                ReturnType::Array,
-            )?
-            .l()?
+        let data_obj = match McSimpleBitStorage::data(&mut env, this_obj) {
+            Ok(data) => data,
+            Err(_) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                return Ok(false);
+            }
         };
         if data_obj.is_null() {
             return Ok(false);
