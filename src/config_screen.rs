@@ -21,6 +21,10 @@ use crate::config::{CremaConfig, get_module_enabled, reset_config, set_module_en
 use crate::package::{pkg, root};
 use crate::{stats, versions};
 
+mod batch;
+
+use batch::GuiBatch;
+
 const BUTTON_PROXY_HANDLER: &str = pkg!("config/CremaButtonPressHandler");
 const CONFIG_SCREEN_BRIDGE: &str = pkg!("config/CremaConfigScreenBridge");
 
@@ -593,41 +597,47 @@ pub fn on_screen_render(
                 return Ok::<_, NativeError>(());
             }
 
+            let mut batch = GuiBatch::new();
             let cx = width / 2;
             let x1 = cx - LIST_WIDTH / 2;
             let x2 = cx + LIST_WIDTH / 2;
             let left_tile_x2 = x2 - TOGGLE_BTN_W - 8;
 
             // --- Fixed Header Bar ---
-            gui.fill_rect(&mut env, graphics, 0, 0, width, HEADER_HEIGHT, 0xCC0D_1017)?;
-            gui.fill_rect(&mut env, graphics, 0, 0, width, 2, 0xFFF9_7316)?;
-            gui.fill_rect(&mut env, graphics, 0, HEADER_HEIGHT - 1, width, HEADER_HEIGHT, 0x8833_4155)?;
+            batch.fill(0, 0, width, HEADER_HEIGHT, 0xCC0D_1017);
+            batch.fill(0, 0, width, 2, 0xFFF9_7316);
+            batch.fill(0, HEADER_HEIGHT - 1, width, HEADER_HEIGHT, 0x8833_4155);
 
             let title = gui.translatable(&mut env, "crema.config.title")?;
-            gui.draw_centered_text(&mut env, graphics, &font, &title, cx, 9, 0xFFFF_FFFF)?;
+            batch.text_centered(title, cx, 9, 0xFFFF_FFFF);
 
             let env_line = env_text(&mut env, gui)?;
-            gui.draw_centered_text(&mut env, graphics, &font, &env_line, cx, 23, 0xFF94_A3B8)?;
+            batch.text_centered(env_line, cx, 23, 0xFF94_A3B8);
 
             let stats_line = stats_text(&mut env, gui)?;
-            gui.draw_centered_text(&mut env, graphics, &font, &stats_line, cx, 37, 0xFF4A_DE80)?;
+            batch.text_centered(stats_line, cx, 37, 0xFF4A_DE80);
 
             // --- Scrollable Section Headers ---
-            let draw_section = |env: &mut JNIEnv<'_>, content_y: i32, key: &str| -> Result<(), NativeError> {
+            let draw_section = |env: &mut JNIEnv<'_>, batch: &mut GuiBatch, content_y: i32, key: &str| -> Result<(), NativeError> {
                 let y = list_top + content_y - scroll;
                 if y >= list_top && y + 10 <= list_bottom {
                     let hdr = gui.translatable(env, key)?;
-                    gui.draw_left_text(env, graphics, &font, &hdr, x1 + 4, y + 3, 0xFFF5_9E0B)?;
-                    gui.fill_rect(env, graphics, x1 + 4, y + 13, x2 - 4, y + 14, 0x4447_5569)?;
+                    batch.text_left(hdr, x1 + 4, y + 3, 0xFFF5_9E0B);
+                    batch.fill(x1 + 4, y + 13, x2 - 4, y + 14, 0x4447_5569);
                 }
                 Ok(())
             };
-            draw_section(&mut env, core_hdr_y, "crema.config.section.core")?;
-            draw_section(&mut env, mod_hdr_y, "crema.config.section.modules")?;
+            draw_section(&mut env, &mut batch, core_hdr_y, "crema.config.section.core")?;
+            draw_section(
+                &mut env,
+                &mut batch,
+                mod_hdr_y,
+                "crema.config.section.modules",
+            )?;
 
             // --- Scrollable Single-Column Tiles (left card + label; right button drawn by super) ---
             let draw_tile =
-                |env: &mut JNIEnv<'_>, content_y: i32, key: &str, lang_key: &str| -> Result<(), NativeError> {
+                |env: &mut JNIEnv<'_>, batch: &mut GuiBatch, content_y: i32, key: &str, lang_key: &str| -> Result<(), NativeError> {
                     let row_y = list_top + content_y - scroll;
                     if row_y < list_top || row_y + ROW_HEIGHT > list_bottom {
                         return Ok(());
@@ -640,52 +650,56 @@ pub fn on_screen_render(
                     let bg = if hovered { 0xB81E_2533 } else { 0x9913_1822 };
                     let accent = if enabled { 0xFF22_C55E } else { 0xFF64_748B };
 
-                    gui.fill_rect(env, graphics, x1, row_y, left_tile_x2, row_y + ROW_HEIGHT, bg)?;
-                    gui.fill_rect(env, graphics, x1, row_y, x1 + 2, row_y + ROW_HEIGHT, accent)?;
-                    gui.fill_rect(
-                        env,
-                        graphics,
+                    batch.fill(x1, row_y, left_tile_x2, row_y + ROW_HEIGHT, bg);
+                    batch.fill(x1, row_y, x1 + 2, row_y + ROW_HEIGHT, accent);
+                    batch.fill(
                         x1 + 2,
                         row_y + ROW_HEIGHT - 1,
                         left_tile_x2,
                         row_y + ROW_HEIGHT,
                         0x3333_4155,
-                    )?;
+                    );
 
                     let label = gui.translatable(env, lang_key)?;
                     let label_color = if enabled { 0xFFF1_F5F9 } else { 0xFF94_A3B8 };
-                    gui.draw_left_text(env, graphics, &font, &label, x1 + 10, row_y + 8, label_color)?;
+                    batch.text_left(label, x1 + 10, row_y + 8, label_color);
                     Ok(())
                 };
 
             for (i, &(key, lang_key, _)) in CORE_BUTTONS.iter().enumerate() {
-                draw_tile(&mut env, core_start_y + (i as i32) * ROW_STRIDE, key, lang_key)?;
+                draw_tile(
+                    &mut env,
+                    &mut batch,
+                    core_start_y + (i as i32) * ROW_STRIDE,
+                    key,
+                    lang_key,
+                )?;
             }
             for (i, &(key, lang_key, _)) in MODULE_BUTTONS.iter().enumerate() {
-                draw_tile(&mut env, mod_start_y + (i as i32) * ROW_STRIDE, key, lang_key)?;
+                draw_tile(
+                    &mut env,
+                    &mut batch,
+                    mod_start_y + (i as i32) * ROW_STRIDE,
+                    key,
+                    lang_key,
+                )?;
             }
 
             // --- Slim Scrollbar (only when content overflows viewport) ---
             if max_scroll > 0 && view_h > 16 {
                 let sb_x1 = x2 + 6;
                 let sb_x2 = sb_x1 + 3;
-                gui.fill_rect(&mut env, graphics, sb_x1, list_top, sb_x2, list_bottom, 0x551E_293B)?;
+                batch.fill(sb_x1, list_top, sb_x2, list_bottom, 0x551E_293B);
                 let thumb_h = ((view_h * view_h) / total_h.max(1)).clamp(20, view_h);
                 let thumb_y = list_top + ((view_h - thumb_h) * scroll) / max_scroll.max(1);
-                gui.fill_rect(
-                    &mut env,
-                    graphics,
-                    sb_x1,
-                    thumb_y,
-                    sb_x2,
-                    thumb_y + thumb_h,
-                    0xCCF9_7316,
-                )?;
+                batch.fill(sb_x1, thumb_y, sb_x2, thumb_y + thumb_h, 0xCCF9_7316);
             }
 
             // --- Fixed Footer Divider ---
             let footer_top = height - FOOTER_HEIGHT;
-            gui.fill_rect(&mut env, graphics, 0, footer_top, width, footer_top + 1, 0x8833_4155)?;
+            batch.fill(0, footer_top, width, footer_top + 1, 0x8833_4155);
+
+            batch.flush(&mut env, gui, graphics, &font, gui_kind)?;
             Ok(())
         })
     })

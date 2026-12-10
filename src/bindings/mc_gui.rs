@@ -19,6 +19,9 @@ pub trait FabricScreen {}
 #[mocha_bind(interface = "net/minecraft/class_2561")]
 pub trait FabricText {}
 
+#[mocha_bind("net/minecraft/class_327")]
+pub trait FabricFont {}
+
 #[mocha_bind("net/minecraft/class_332")]
 pub trait FabricDrawContext {}
 
