@@ -30,4 +30,7 @@ ordering="NONE"
 side="BOTH"
 
 [[mixins]]
-config="crema.neoforge.mixins.json"
+config="crema.mojmap121.mixins.json"
+
+[[mixins]]
+config="crema.mc26.mixins.json"

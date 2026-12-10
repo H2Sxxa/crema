@@ -25,6 +25,7 @@
     ]
   },
   "mixins": [
-    "crema.mixins.json"
+    "crema.intermediary.mixins.json",
+    "crema.mc26.mixins.json"
   ]
 }

@@ -5,4 +5,4 @@ Specification-Version: 1
 Implementation-Title: crema
 Implementation-Version: 0.1.0-alpha.1
 Implementation-Vendor: Crema
-MixinConfigs: crema.neoforge.mixins.json
+MixinConfigs: crema.mojmap121.mixins.json,crema.mc26.mixins.json

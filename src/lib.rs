@@ -4,7 +4,7 @@
 //! One `.jar` works across:
 //! - **Fabric / Quilt** (`fabric.mod.json` → `io.github.h2sxxa.crema.fabric.CremaFabricMod`)
 //! - **NeoForge** (`META-INF/neoforge.mods.toml` → `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod`)
-//! - **Forge 1.13+** (`META-INF/mods.toml` → `io.github.h2sxxa.crema.forge.CremaForgeMod`)
+//! - **Forge 1.21+** (`META-INF/mods.toml` → `io.github.h2sxxa.crema.forge.CremaForgeMod`)
 //!
 //! Every acceleration subsystem (`noise`, `lighting`, `compression`,
 //! `bitstorage`, `meshing`, `dynamic_mixin`) is modular and independently

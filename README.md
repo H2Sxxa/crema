@@ -41,7 +41,7 @@ Single Java 8 bytecode JAR with isolated entrypoints (tested on Windows x86_64 +
 |---|---|---|
 | Fabric / Quilt (1.20.x–26.x) | `fabric.mod.json` | `io.github.h2sxxa.crema.fabric.CremaFabricMod` + `CremaModMenu` |
 | NeoForge (1.20.4+ / 1.21.x / 26.x) | `META-INF/neoforge.mods.toml` | `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod` |
-| Forge (1.13+ / 1.20.x / 1.21.x) | `META-INF/mods.toml` | `io.github.h2sxxa.crema.forge.CremaForgeMod` |
+| Forge (1.21.x / 26.x) | `META-INF/mods.toml` | `io.github.h2sxxa.crema.forge.CremaForgeMod` |
 
 > Package names are centralized in [`src/package.rs`](src/package.rs) (`root!()`).
 
