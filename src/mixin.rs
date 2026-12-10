@@ -236,13 +236,3 @@ pub fn should_apply_mixin(
     }
     true
 }
-
-/// Returns `true` if `class_name` is targeted by any enabled optimization hook
-/// in the currently active [`crate::versions::VersionProfile`].
-#[mocha_native(class = CORE_TRANSFORMER)]
-pub fn is_target_class(class_name: String) -> bool {
-    if !CremaConfig::dynamic_mixin_enabled() {
-        return false;
-    }
-    versions::is_class_targeted(&class_name)
-}

@@ -3,8 +3,8 @@
 //! Crema ships as a single universal JAR. At startup it detects the running
 //! Minecraft version (from `/version.json` on the classpath, which exists across
 //! MC 1.14–26.x without obfuscated symbols) and mapping namespace (Mojmap,
-//! Intermediary, or SRG), then dynamically activates the matching
-//! [`VersionProfile`] gated by [`crate::config::CremaConfig`].
+//! Intermediary, or SRG), then selects the matching [`VersionProfile`] for
+//! runtime reporting.
 
 pub mod v1_20_1;
 pub mod v1_21_1;
@@ -15,7 +15,6 @@ use std::sync::OnceLock;
 use mocha_jvm::jni::objects::{JByteArray, JValue};
 use mocha_jvm::{NativeContext, mocha_native};
 
-use crate::config::CremaModule;
 use crate::package::{pkg, root};
 
 const CORE_NATIVE: &str = pkg!("core/CremaNative");
@@ -80,16 +79,6 @@ impl MappingKind {
     }
 }
 
-/// A version-specific dynamic bytecode optimization target bound to a [`CremaModule`].
-#[derive(Debug, Clone)]
-pub struct VersionHookSpec {
-    pub module: CremaModule,
-    pub target_class: &'static str,
-    pub target_method: &'static str,
-    pub target_descriptor: &'static str,
-    pub description: &'static str,
-}
-
 /// Trait implemented by every version profile under `src/versions/`.
 pub trait VersionProfile: Sync {
     /// Short identifier (e.g. `"1.20.1"`, `"1.21.1"`, `"26.x"`).
@@ -97,12 +86,6 @@ pub trait VersionProfile: Sync {
 
     /// Returns `true` if this profile applies to `version`.
     fn matches(&self, version: &McVersion) -> bool;
-
-    /// Whether this MC version series includes native Vulkan rendering hooks.
-    fn vulkan_supported(&self) -> bool;
-
-    /// Returns version-specific optimization hook targets for the active mapping.
-    fn hooks(&self, mapping: MappingKind) -> Vec<VersionHookSpec>;
 }
 
 /// Ordered registry of built-in version profiles.
@@ -119,8 +102,6 @@ pub struct ActiveVersionInfo {
     pub version: McVersion,
     pub mapping: MappingKind,
     pub profile_id: &'static str,
-    pub vulkan_supported: bool,
-    pub hooks: Vec<VersionHookSpec>,
 }
 
 static ACTIVE_VERSION: OnceLock<ActiveVersionInfo> = OnceLock::new();
@@ -138,15 +119,11 @@ pub fn init_version_profile(ctx: &mut NativeContext, loader: &str) -> &'static A
                 version,
                 mapping,
                 profile_id: profile.id(),
-                vulkan_supported: profile.vulkan_supported(),
-                hooks: profile.hooks(mapping),
             },
             None => ActiveVersionInfo {
                 version,
                 mapping,
                 profile_id: "generic",
-                vulkan_supported: false,
-                hooks: Vec::new(),
             },
         }
     })
@@ -155,27 +132,6 @@ pub fn init_version_profile(ctx: &mut NativeContext, loader: &str) -> &'static A
 /// Returns the active version info if initialized.
 pub fn active_version() -> Option<&'static ActiveVersionInfo> {
     ACTIVE_VERSION.get()
-}
-
-/// Returns only the hooks from the active version profile whose controlling
-/// [`CremaModule`] is currently enabled in [`crate::config::CremaConfig`].
-pub fn active_enabled_hooks() -> Vec<&'static VersionHookSpec> {
-    let Some(info) = ACTIVE_VERSION.get() else {
-        return Vec::new();
-    };
-    info.hooks
-        .iter()
-        .filter(|h| h.module.is_enabled())
-        .collect()
-}
-
-/// Checks whether a class (internal name, e.g. `net/minecraft/...`) is targeted
-/// by any currently enabled hook in the active version profile.
-pub fn is_class_targeted(internal_class_name: &str) -> bool {
-    let normalized = internal_class_name.replace('.', "/");
-    active_enabled_hooks()
-        .iter()
-        .any(|h| h.target_class == normalized)
 }
 
 fn detect_mc_version(ctx: &mut NativeContext) -> McVersion {
