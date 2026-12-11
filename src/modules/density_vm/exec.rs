@@ -12,7 +12,8 @@ use std::cell::RefCell;
 use rayon::prelude::*;
 
 use crate::modules::noise::{
-    NoiseScale, PreparedNoiseStack, Vec3, VolumeGrid, eval_noise_layers_point, lerp_f32,
+    ColumnLayer, FaceCarry, NoiseScale, PreparedNoiseStack, Vec3, VolumeGrid,
+    eval_noise_layers_point, lerp_f32,
 };
 
 use super::interval::{IntervalPlan, analyze_dag_intervals};
@@ -21,6 +22,21 @@ use super::ir::{BinaryOp, CompiledDag, DagOp, UnaryOp};
 thread_local! {
     static VM_SLOTS: RefCell<Vec<[f32; 8]>> = RefCell::new(Vec::with_capacity(256));
     static VM_SCALARS: RefCell<Vec<f32>> = RefCell::new(Vec::with_capacity(256));
+    static VM_NOISE_SCRATCH: RefCell<NoiseScratch> = RefCell::new(NoiseScratch::new());
+}
+
+struct NoiseScratch {
+    carry: Vec<FaceCarry>,
+    columns: Vec<ColumnLayer>,
+}
+
+impl NoiseScratch {
+    fn new() -> Self {
+        Self {
+            carry: Vec::with_capacity(256),
+            columns: Vec::with_capacity(256),
+        }
+    }
 }
 
 #[inline(always)]
@@ -352,6 +368,16 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
         }
     }
 
+    let max_noise_layers = dag
+        .insts
+        .iter()
+        .map(|inst| match &inst.op {
+            DagOp::Noise { layers, .. } if !inst.y_invariant && !layers.is_empty() => layers.len(),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0);
+
     // 2. Two-stage per-column evaluation: Stage 2D -> Stage 3D fixed 8-lane packets.
     let num_cols = size_z * size_x;
     let can_jit = !dag.jit_kernels.is_empty();
@@ -366,8 +392,32 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
         let col_base = col_idx * size_y;
         let max_y = size_y - 1;
 
-        VM_SLOTS.with(|sl_cell| {
-            VM_SCALARS.with(|sc_cell| {
+        VM_NOISE_SCRATCH.with(|scratch_cell| {
+            let mut scratch_guard = scratch_cell.borrow_mut();
+            let NoiseScratch {
+                carry: carry_buf,
+                columns: column_buf,
+            } = &mut *scratch_guard;
+            let carry_len = num_insts * max_noise_layers;
+            if carry_buf.len() < carry_len {
+                carry_buf.resize(carry_len, FaceCarry::EMPTY);
+            }
+            if column_buf.len() < carry_len {
+                column_buf.resize(carry_len, ColumnLayer::EMPTY);
+            }
+            carry_buf[..carry_len].fill(FaceCarry::EMPTY);
+            for r in 0..num_insts {
+                if let PreparedNode::NoiseStack(pns) = &prepared[r] {
+                    let base = r * max_noise_layers;
+                    let len = pns.layer_count();
+                    pns.fill_column_state(iz, ix, &mut column_buf[base..base + len]);
+                }
+            }
+            let columns = column_buf[..carry_len].as_ref();
+            let carry = &mut carry_buf[..carry_len];
+
+            VM_SLOTS.with(|sl_cell| {
+                VM_SCALARS.with(|sc_cell| {
                 let mut slots = sl_cell.borrow_mut();
                 let mut scalars = sc_cell.borrow_mut();
                 if slots.len() < num_insts {
@@ -652,7 +702,15 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                                 xz_scale,
                                 y_scale,
                             } => match &prepared[r] {
-                                PreparedNode::NoiseStack(pns) => pns.eval_packet8(iz, ix, iy0),
+                                PreparedNode::NoiseStack(pns) => {
+                                    let base = r * max_noise_layers;
+                                    pns.eval_packet8_cached(
+                                        iz,
+                                        iy0,
+                                        &mut carry[base..base + layers.len()],
+                                        &columns[base..base + layers.len()],
+                                    )
+                                }
                                 _ => {
                                     let mut p = [0.0f32; 8];
                                     for lane in 0..8 {
@@ -921,6 +979,7 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                     iy0 += 8;
                 }
                 }
+                });
             });
         });
     };

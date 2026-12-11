@@ -39,12 +39,6 @@ pub(super) fn smoothstep_f32(t: f32) -> f32 {
 }
 
 #[inline(always)]
-pub(super) fn grad_dot_xz_f32(hash: u8, x: f32, z: f32) -> f32 {
-    let idx = (hash & 15) as usize;
-    GRAD_XF[idx] * x + GRAD_ZF[idx] * z
-}
-
-#[inline(always)]
 pub fn lerp_f32(t: f32, a: f32, b: f32) -> f32 {
     t.mul_add(b - a, a)
 }

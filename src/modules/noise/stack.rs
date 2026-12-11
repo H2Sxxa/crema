@@ -19,7 +19,7 @@ use crate::stats;
 const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 
 use super::perlin::{
-    GRAD_XF, GRAD_YF, GRAD_ZF, compute_fudge_y, grad_dot_xz_f32, lerp_f32, smoothstep_f32,
+    GRAD_XF, GRAD_YF, GRAD_ZF, compute_fudge_y, lerp_f32, smoothstep_f32,
     wrap_coord,
 };
 use super::{NoiseScale, Vec3, VolumeGrid};
@@ -213,8 +213,8 @@ struct PreparedLayer<'a> {
     /// Precomputed contiguous `(yi, start, end)` runs for branchless AVX2 inner loops.
     y_runs: Vec<(usize, usize, usize)>,
     yi: Vec<usize>,
-    yf_grad: Vec<f32>,
-    v: Vec<f32>,
+    /// `[yf_grad, smoothstep(yf)]`, packed so the apply loop loads both at once.
+    yv: Vec<[f32; 2]>,
 }
 
 impl<'a> PreparedLayer<'a> {
@@ -251,8 +251,7 @@ impl<'a> PreparedLayer<'a> {
         }
 
         let mut yi = Vec::with_capacity(size_y);
-        let mut yf_grad = Vec::with_capacity(size_y);
-        let mut v = Vec::with_capacity(size_y);
+        let mut yv = Vec::with_capacity(size_y);
         match layer.fudge_y_scale {
             Some(fudge_scale) => {
                 for iy in 0..size_y {
@@ -262,9 +261,8 @@ impl<'a> PreparedLayer<'a> {
                     let y_frac = wy - y_floor;
                     let yf = y_frac as f32;
                     let y_fudged = (y_frac - compute_fudge_y(y_raw, y_frac, fudge_scale)) as f32;
-                    yi.push((y_floor as i32 & 255) as usize);
-                    yf_grad.push(y_fudged);
-                    v.push(smoothstep_f32(yf));
+            yi.push((y_floor as i32 & 255) as usize);
+                    yv.push([y_fudged, smoothstep_f32(yf)]);
                 }
             }
             None => {
@@ -274,8 +272,7 @@ impl<'a> PreparedLayer<'a> {
                     let y_floor = wy.floor();
                     let yf = (wy - y_floor) as f32;
                     yi.push((y_floor as i32 & 255) as usize);
-                    yf_grad.push(yf);
-                    v.push(smoothstep_f32(yf));
+                    yv.push([yf, smoothstep_f32(yf)]);
                 }
             }
         }
@@ -291,7 +288,6 @@ impl<'a> PreparedLayer<'a> {
             y_runs.push((cur_yi, run_start, run_end));
             run_start = run_end;
         }
-
         Self {
             p16: &layer.p16,
             gy_pair: &layer.gy_pair,
@@ -304,8 +300,7 @@ impl<'a> PreparedLayer<'a> {
             w,
             y_runs,
             yi,
-            yf_grad,
-            v,
+            yv,
         }
     }
 }
@@ -326,9 +321,12 @@ fn build_dot_tables(xf: f32, zf: f32, xf1: f32, zf1: f32) -> [[f32; 16]; 4] {
     t
 }
 
-/// Collapses one Y-cell into `[bot_xz, bot_y, top_xz, top_y]`.
+/// Collapses one Y-lattice face into `[xz, y]`.
+///
+/// Adjacent Y-cells share a face: the top face of cell `yi` is the bottom
+/// face of cell `yi + 1`, so the column walker computes each face once.
 #[inline(always)]
-fn prepare_cell(
+fn prepare_face(
     p16: &[u16; 512],
     gy_pair: &[[f32; 2]; 512],
     dot: &[[f32; 16]; 4],
@@ -336,124 +334,38 @@ fn prepare_cell(
     w: f32,
     px0: usize,
     px1: usize,
-    yi: usize,
+    y_face: usize,
     zi: usize,
-) -> [f32; 4] {
-    let ra = p16[px0 + yi];
-    let rb = p16[px1 + yi];
+) -> [f32; 2] {
+    let t = y_face & 255;
+    let ra = p16[px0 + t];
+    let rb = p16[px1 + t];
     let aa = (ra & 0xff) as usize + zi;
-    let ab = (ra >> 8) as usize + zi;
     let ba = (rb & 0xff) as usize + zi;
-    let bb = (rb >> 8) as usize + zi;
 
     let qaa = p16[aa];
-    let qab = p16[ab];
     let qba = p16[ba];
-    let qbb = p16[bb];
 
-    let h000 = (qaa & 0xf) as usize;
-    let h001 = ((qaa >> 8) & 0xf) as usize;
-    let h010 = (qab & 0xf) as usize;
-    let h011 = ((qab >> 8) & 0xf) as usize;
-    let h100 = (qba & 0xf) as usize;
-    let h101 = ((qba >> 8) & 0xf) as usize;
-    let h110 = (qbb & 0xf) as usize;
-    let h111 = ((qbb >> 8) & 0xf) as usize;
+    let h00 = (qaa & 0xf) as usize;
+    let h01 = ((qaa >> 8) & 0xf) as usize;
+    let h10 = (qba & 0xf) as usize;
+    let h11 = ((qba >> 8) & 0xf) as usize;
 
-    let bot_xz = lerp_f32(
+    let xz = lerp_f32(
         w,
-        lerp_f32(u, dot[0][h000], dot[1][h100]),
-        lerp_f32(u, dot[2][h001], dot[3][h101]),
+        lerp_f32(u, dot[0][h00], dot[1][h10]),
+        lerp_f32(u, dot[2][h01], dot[3][h11]),
     );
     let gy_a = gy_pair[aa];
     let gy_b = gy_pair[ba];
-    let gy_c = gy_pair[ab];
-    let gy_d = gy_pair[bb];
-    let bot_y = lerp_f32(w, lerp_f32(u, gy_a[0], gy_b[0]), lerp_f32(u, gy_a[1], gy_b[1]));
-    let top_xz = lerp_f32(
-        w,
-        lerp_f32(u, dot[0][h010], dot[1][h110]),
-        lerp_f32(u, dot[2][h011], dot[3][h111]),
-    );
-    let top_y = lerp_f32(w, lerp_f32(u, gy_c[0], gy_d[0]), lerp_f32(u, gy_c[1], gy_d[1]));
-    [bot_xz, bot_y, top_xz, top_y]
-}
-
-/// Like [`prepare_cell`], but resolves gradients directly from the hash tables
-/// instead of building four 16-entry dot tables. Used by the packet-8 path,
-/// which is invoked once per 8-voxel packet and cannot amortize table setup.
-#[inline(always)]
-fn prepare_cell_direct(
-    p16: &[u16; 512],
-    gy_pair: &[[f32; 2]; 512],
-    xf: f32,
-    zf: f32,
-    u: f32,
-    w: f32,
-    px0: usize,
-    px1: usize,
-    yi: usize,
-    zi: usize,
-) -> [f32; 4] {
-    let xf1 = xf - 1.0;
-    let zf1 = zf - 1.0;
-    let ra = p16[px0 + yi];
-    let rb = p16[px1 + yi];
-    let aa = (ra & 0xff) as usize + zi;
-    let ab = (ra >> 8) as usize + zi;
-    let ba = (rb & 0xff) as usize + zi;
-    let bb = (rb >> 8) as usize + zi;
-
-    let qaa = p16[aa];
-    let qab = p16[ab];
-    let qba = p16[ba];
-    let qbb = p16[bb];
-
-    let h000 = qaa as u8;
-    let h001 = (qaa >> 8) as u8;
-    let h010 = qab as u8;
-    let h011 = (qab >> 8) as u8;
-    let h100 = qba as u8;
-    let h101 = (qba >> 8) as u8;
-    let h110 = qbb as u8;
-    let h111 = (qbb >> 8) as u8;
-
-    let b0_xz = lerp_f32(u, grad_dot_xz_f32(h000, xf, zf), grad_dot_xz_f32(h100, xf1, zf));
-    let b1_xz = lerp_f32(
-        u,
-        grad_dot_xz_f32(h001, xf, zf1),
-        grad_dot_xz_f32(h101, xf1, zf1),
-    );
-    let bot_xz = lerp_f32(w, b0_xz, b1_xz);
-
-    let gy_a = gy_pair[aa];
-    let gy_b = gy_pair[ba];
-    let gy_c = gy_pair[ab];
-    let gy_d = gy_pair[bb];
-    let b0_y = lerp_f32(u, gy_a[0], gy_b[0]);
-    let b1_y = lerp_f32(u, gy_a[1], gy_b[1]);
-    let bot_y = lerp_f32(w, b0_y, b1_y);
-
-    let t0_xz = lerp_f32(u, grad_dot_xz_f32(h010, xf, zf), grad_dot_xz_f32(h110, xf1, zf));
-    let t1_xz = lerp_f32(
-        u,
-        grad_dot_xz_f32(h011, xf, zf1),
-        grad_dot_xz_f32(h111, xf1, zf1),
-    );
-    let top_xz = lerp_f32(w, t0_xz, t1_xz);
-
-    let t0_y = lerp_f32(u, gy_c[0], gy_d[0]);
-    let t1_y = lerp_f32(u, gy_c[1], gy_d[1]);
-    let top_y = lerp_f32(w, t0_y, t1_y);
-
-    [bot_xz, bot_y, top_xz, top_y]
+    let y = lerp_f32(w, lerp_f32(u, gy_a[0], gy_b[0]), lerp_f32(u, gy_a[1], gy_b[1]));
+    [xz, y]
 }
 
 #[inline(always)]
 fn apply_cell_coeff(
     col: &mut [f32],
-    yf_s: &[f32],
-    v_s: &[f32],
+    yv_s: &[[f32; 2]],
     amp: f32,
     start: usize,
     end: usize,
@@ -461,14 +373,37 @@ fn apply_cell_coeff(
 ) {
     let [bot_xz, bot_y, top_xz, top_y] = coeff;
     let dst_run = &mut col[start..end];
-    let yf_run = &yf_s[start..end];
-    let v_run = &v_s[start..end];
-    for ((dst, &yf), &v) in dst_run.iter_mut().zip(yf_run).zip(v_run) {
+    let yv_run = &yv_s[start..end];
+    for (dst, &[yf, v]) in dst_run.iter_mut().zip(yv_run) {
         let y_bot = bot_y.mul_add(yf, bot_xz);
         let y_top = top_y.mul_add(yf - 1.0, top_xz);
         let sample = v.mul_add(y_top - y_bot, y_bot);
         *dst = sample.mul_add(amp, *dst);
     }
+}
+
+#[inline(always)]
+fn apply_cell_coeff_pair(
+    col: &mut [f32],
+    yv_s: &[[f32; 2]],
+    amp: f32,
+    start: usize,
+    coeff: [f32; 4],
+) {
+    let [bot_xz, bot_y, top_xz, top_y] = coeff;
+
+    let [yf0, v0] = yv_s[start];
+    let y_bot0 = bot_y.mul_add(yf0, bot_xz);
+    let y_top0 = top_y.mul_add(yf0 - 1.0, top_xz);
+    let sample0 = v0.mul_add(y_top0 - y_bot0, y_bot0);
+    col[start] = sample0.mul_add(amp, col[start]);
+
+    let i1 = start + 1;
+    let [yf1, v1] = yv_s[i1];
+    let y_bot1 = bot_y.mul_add(yf1, bot_xz);
+    let y_top1 = top_y.mul_add(yf1 - 1.0, top_xz);
+    let sample1 = v1.mul_add(y_top1 - y_bot1, y_bot1);
+    col[i1] = sample1.mul_add(amp, col[i1]);
 }
 
 /// Evaluates one `(iz, ix)` Y-column using per-cell gradient caching.
@@ -495,12 +430,27 @@ fn eval_prepared_layer_column_scalar(
     let px0 = (pair & 0xff) as usize;
     let px1 = (pair >> 8) as usize;
     let amp = layer.amplitude;
-    let yf_s = &layer.yf_grad;
-    let v_s = &layer.v;
+    let yv_s = &layer.yv;
 
+    let mut cached_face_y = usize::MAX;
+    let mut cached_face = [0.0f32; 2];
     for &(yi, start, end) in &layer.y_runs {
-        let coeff = prepare_cell(&layer.p16, &layer.gy_pair, &dot, u, w, px0, px1, yi, zi);
-        apply_cell_coeff(col, yf_s, v_s, amp, start, end, coeff);
+        let bot = if cached_face_y == yi {
+            cached_face
+        } else {
+            prepare_face(&layer.p16, &layer.gy_pair, &dot, u, w, px0, px1, yi, zi)
+        };
+        let top_y = (yi + 1) & 255;
+        let top = prepare_face(&layer.p16, &layer.gy_pair, &dot, u, w, px0, px1, top_y, zi);
+        cached_face_y = top_y;
+        cached_face = top;
+
+        let coeff = [bot[0], bot[1], top[0], top[1]];
+        if end - start == 2 {
+            apply_cell_coeff_pair(col, yv_s, amp, start, coeff);
+        } else {
+            apply_cell_coeff(col, yv_s, amp, start, end, coeff);
+        }
     }
 }
 
@@ -518,10 +468,45 @@ unsafe fn eval_prepared_layers_column_avx2(
 }
 
 /// Precomputed multi-octave Perlin tables for zero-allocation L1-hot 8-lane packet evaluation.
+#[derive(Clone, Copy)]
+pub(crate) struct FaceCarry {
+    pub(crate) y: usize,
+    pub(crate) face: [f32; 2],
+}
+
+impl FaceCarry {
+    pub(crate) const EMPTY: Self = Self {
+        y: usize::MAX,
+        face: [0.0; 2],
+    };
+}
+
 pub struct PreparedNoiseStack<'a> {
     layers: Vec<PreparedLayer<'a>>,
     size_y: usize,
     use_avx2: bool,
+}
+
+/// Per-column constants shared by every 8-lane packet of one layer.
+#[derive(Clone, Copy)]
+pub(crate) struct ColumnLayer {
+    pub(crate) dot: [[f32; 16]; 4],
+    pub(crate) px0: usize,
+    pub(crate) px1: usize,
+    pub(crate) u: f32,
+    pub(crate) w: f32,
+    pub(crate) amp: f32,
+}
+
+impl ColumnLayer {
+    pub(crate) const EMPTY: Self = Self {
+        dot: [[0.0; 16]; 4],
+        px0: 0,
+        px1: 0,
+        u: 0.0,
+        w: 0.0,
+        amp: 0.0,
+    };
 }
 
 impl<'a> PreparedNoiseStack<'a> {
@@ -542,8 +527,46 @@ impl<'a> PreparedNoiseStack<'a> {
         }
     }
 
+    /// Number of layers in this prepared stack.
+    #[inline]
+    pub(crate) fn layer_count(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// Fills the per-layer column constants for the given `(iz, ix)`.
+    ///
+    /// These depend only on `ix`/`iz`, so a column walker builds them once and
+    /// reuses them for every 8-lane packet.
+    pub(crate) fn fill_column_state(
+        &self,
+        iz: usize,
+        ix: usize,
+        out: &mut [ColumnLayer],
+    ) {
+        debug_assert!(out.len() >= self.layers.len());
+        for (dst, layer) in out.iter_mut().zip(&self.layers) {
+            let xf = layer.xf[ix];
+            let zf = layer.zf[iz];
+            let pair = layer.p16[layer.xi[ix]];
+            *dst = ColumnLayer {
+                dot: build_dot_tables(xf, zf, xf - 1.0, zf - 1.0),
+                px0: (pair & 0xff) as usize,
+                px1: (pair >> 8) as usize,
+                u: layer.u[ix],
+                w: layer.w[iz],
+                amp: layer.amplitude,
+            };
+        }
+    }
+
     #[inline(always)]
-    fn eval_packet8_inner(&self, iz: usize, ix: usize, iy0: usize) -> [f32; 8] {
+    fn eval_packet8_inner(
+        &self,
+        iz: usize,
+        iy0: usize,
+        carry: &mut [FaceCarry],
+        columns: &[ColumnLayer],
+    ) -> [f32; 8] {
         let mut out = [0.0f32; 8];
         if self.size_y == 0 {
             return out;
@@ -560,21 +583,18 @@ impl<'a> PreparedNoiseStack<'a> {
             (iy0 + 7).min(max_y),
         ];
 
-        for layer in &self.layers {
-            let xi = layer.xi[ix];
-            let xf = layer.xf[ix];
-            let u = layer.u[ix];
-
+        for (layer_idx, layer) in self.layers.iter().enumerate() {
+            let column = &columns[layer_idx];
+            let u = column.u;
             let zi = layer.zi[iz];
-            let zf = layer.zf[iz];
-            let w = layer.w[iz];
-
-            let pair = layer.p16[xi];
-            let px0 = (pair & 0xff) as usize;
-            let px1 = (pair >> 8) as usize;
-            let amp = layer.amplitude;
+            let w = column.w;
+            let dot = &column.dot;
+            let px0 = column.px0;
+            let px1 = column.px1;
+            let amp = column.amp;
 
             let mut cur_yi = usize::MAX;
+            let state = &mut carry[layer_idx];
             let mut coeff = [0.0f32; 4];
 
             for lane in 0..8 {
@@ -582,23 +602,21 @@ impl<'a> PreparedNoiseStack<'a> {
                 let yi = layer.yi[iy];
                 if yi != cur_yi {
                     cur_yi = yi;
-                    coeff = prepare_cell_direct(
-                        &layer.p16,
-                        &layer.gy_pair,
-                        xf,
-                        zf,
-                        u,
-                        w,
-                        px0,
-                        px1,
-                        yi,
-                        zi,
-                    );
+                    let bot = if state.y == yi {
+                        state.face
+                    } else {
+                        prepare_face(&layer.p16, &layer.gy_pair, dot, u, w, px0, px1, yi, zi)
+                    };
+                    let top_y = (yi + 1) & 255;
+                    let top =
+                        prepare_face(&layer.p16, &layer.gy_pair, dot, u, w, px0, px1, top_y, zi);
+                    state.y = top_y;
+                    state.face = top;
+                    coeff = [bot[0], bot[1], top[0], top[1]];
                 }
 
                 let [bot_xz, bot_y, top_xz, top_y] = coeff;
-                let yf = layer.yf_grad[iy];
-                let v = layer.v[iy];
+                let [yf, v] = layer.yv[iy];
                 let y_bot = bot_y.mul_add(yf, bot_xz);
                 let y_top = top_y.mul_add(yf - 1.0, top_xz);
                 let sample = v.mul_add(y_top - y_bot, y_bot);
@@ -610,20 +628,33 @@ impl<'a> PreparedNoiseStack<'a> {
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[target_feature(enable = "avx2", enable = "fma")]
-    unsafe fn eval_packet8_avx2(&self, iz: usize, ix: usize, iy0: usize) -> [f32; 8] {
-        self.eval_packet8_inner(iz, ix, iy0)
+    unsafe fn eval_packet8_avx2(
+        &self,
+        iz: usize,
+        iy0: usize,
+        carry: &mut [FaceCarry],
+        columns: &[ColumnLayer],
+    ) -> [f32; 8] {
+        self.eval_packet8_inner(iz, iy0, carry, columns)
     }
 
-    /// Evaluates 8 contiguous Y voxels starting at `iy0` (clamping tail lanes to `size_y - 1`)
-    /// directly into an L1-resident `[f32; 8]` packet with zero heap allocation.
+    /// Evaluates 8 contiguous Y voxels starting at `iy0` (clamping tail lanes to
+    /// `size_y - 1`) directly into an L1-resident `[f32; 8]` packet, keeping one
+    /// face cache per layer across consecutive packets in the same Y column.
     #[inline]
-    pub fn eval_packet8(&self, iz: usize, ix: usize, iy0: usize) -> [f32; 8] {
+    pub(crate) fn eval_packet8_cached(
+        &self,
+        iz: usize,
+        iy0: usize,
+        carry: &mut [FaceCarry],
+        columns: &[ColumnLayer],
+    ) -> [f32; 8] {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if self.use_avx2 {
             // SAFETY: Runtime feature check confirmed AVX2 + FMA support.
-            return unsafe { self.eval_packet8_avx2(iz, ix, iy0) };
+            return unsafe { self.eval_packet8_avx2(iz, iy0, carry, columns) };
         }
-        self.eval_packet8_inner(iz, ix, iy0)
+        self.eval_packet8_inner(iz, iy0, carry, columns)
     }
 }
 
