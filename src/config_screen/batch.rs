@@ -44,7 +44,9 @@ pub mod gui_batch {
         TEXTS = texts;
 
         let mut cursor: i32 = 0;
-        while cursor < op_count {
+        // `cursor` indexes the flat int array; each operation occupies OP_STRIDE ints.
+        let op_end: i32 = op_count * 8;
+        while cursor < op_end {
             let kind: i32 = OPS[cursor];
             if kind == 0 {
                 if gui_kind == 0 {
