@@ -19,8 +19,8 @@ use crate::stats;
 const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 
 use super::perlin::{
-    GRAD_XF, GRAD_YF, GRAD_ZF, compute_fudge_y, grad_dot_xz_f32, grad_y_f32, lerp_f32,
-    smoothstep_f32, wrap_coord,
+    GRAD_XF, GRAD_YF, GRAD_ZF, compute_fudge_y, grad_dot_xz_f32, lerp_f32, smoothstep_f32,
+    wrap_coord,
 };
 use super::{NoiseScale, Vec3, VolumeGrid};
 
@@ -28,6 +28,11 @@ use super::{NoiseScale, Vec3, VolumeGrid};
 #[derive(Clone)]
 pub struct NoiseLayerSpec {
     pub perm: [u8; 512],
+    /// `p16[i] = perm[i] | (perm[i + 1] << 8)`: one load yields both corner hashes.
+    p16: [u16; 512],
+    /// `[grad_y(perm[i]), grad_y(perm[i + 1])]`, folded once per layer so the
+    /// two Y-corner gradients arrive in a single 8-byte load.
+    gy_pair: [[f32; 2]; 512],
     pub offset_x: f64,
     pub offset_y: f64,
     pub offset_z: f64,
@@ -50,8 +55,26 @@ impl NoiseLayerSpec {
         let mut perm = [0u8; 512];
         perm[..256].copy_from_slice(perms_256);
         perm[256..].copy_from_slice(perms_256);
+
+        let mut p16 = [0u16; 512];
+        for i in 0..511 {
+            p16[i] = perm[i] as u16 | ((perm[i + 1] as u16) << 8);
+        }
+        p16[511] = perm[511] as u16;
+
+        let mut gy_pair = [[0.0f32; 2]; 512];
+        for i in 0..511 {
+            gy_pair[i] = [
+                GRAD_YF[(perm[i] & 15) as usize],
+                GRAD_YF[(perm[i + 1] & 15) as usize],
+            ];
+        }
+        gy_pair[511] = [GRAD_YF[(perm[511] & 15) as usize]; 2];
+
         Self {
             perm,
+            p16,
+            gy_pair,
             offset_x,
             offset_y,
             offset_z,
@@ -178,7 +201,8 @@ pub(crate) fn extract_any_noise_layers(
 }
 
 struct PreparedLayer<'a> {
-    perm: &'a [u8; 512],
+    p16: &'a [u16; 512],
+    gy_pair: &'a [[f32; 2]; 512],
     amplitude: f32,
     xi: Vec<usize>,
     xf: Vec<f32>,
@@ -269,7 +293,8 @@ impl<'a> PreparedLayer<'a> {
         }
 
         Self {
-            perm: &layer.perm,
+            p16: &layer.p16,
+            gy_pair: &layer.gy_pair,
             amplitude: eff_amp,
             xi,
             xf,
@@ -285,89 +310,204 @@ impl<'a> PreparedLayer<'a> {
     }
 }
 
-/// Evaluates one `(iz, ix)` Y-column of a single prepared layer using
-/// collapsed-XZ trilinear interpolation and per-Y-cell gradient caching.
+/// Per-column X/Z gradient dot products. For a fixed `(ix, iz)` the X/Z
+/// factors are constant, so the four Y-corner planes reduce to table lookups.
+#[inline(always)]
+fn build_dot_tables(xf: f32, zf: f32, xf1: f32, zf1: f32) -> [[f32; 16]; 4] {
+    let mut t = [[0f32; 16]; 4];
+    for h in 0..16 {
+        let gx = GRAD_XF[h];
+        let gz = GRAD_ZF[h];
+        t[0][h] = gx * xf + gz * zf;
+        t[1][h] = gx * xf1 + gz * zf;
+        t[2][h] = gx * xf + gz * zf1;
+        t[3][h] = gx * xf1 + gz * zf1;
+    }
+    t
+}
+
+/// Collapses one Y-cell into `[bot_xz, bot_y, top_xz, top_y]`.
+#[inline(always)]
+fn prepare_cell(
+    p16: &[u16; 512],
+    gy_pair: &[[f32; 2]; 512],
+    dot: &[[f32; 16]; 4],
+    u: f32,
+    w: f32,
+    px0: usize,
+    px1: usize,
+    yi: usize,
+    zi: usize,
+) -> [f32; 4] {
+    let ra = p16[px0 + yi];
+    let rb = p16[px1 + yi];
+    let aa = (ra & 0xff) as usize + zi;
+    let ab = (ra >> 8) as usize + zi;
+    let ba = (rb & 0xff) as usize + zi;
+    let bb = (rb >> 8) as usize + zi;
+
+    let qaa = p16[aa];
+    let qab = p16[ab];
+    let qba = p16[ba];
+    let qbb = p16[bb];
+
+    let h000 = (qaa & 0xf) as usize;
+    let h001 = ((qaa >> 8) & 0xf) as usize;
+    let h010 = (qab & 0xf) as usize;
+    let h011 = ((qab >> 8) & 0xf) as usize;
+    let h100 = (qba & 0xf) as usize;
+    let h101 = ((qba >> 8) & 0xf) as usize;
+    let h110 = (qbb & 0xf) as usize;
+    let h111 = ((qbb >> 8) & 0xf) as usize;
+
+    let bot_xz = lerp_f32(
+        w,
+        lerp_f32(u, dot[0][h000], dot[1][h100]),
+        lerp_f32(u, dot[2][h001], dot[3][h101]),
+    );
+    let gy_a = gy_pair[aa];
+    let gy_b = gy_pair[ba];
+    let gy_c = gy_pair[ab];
+    let gy_d = gy_pair[bb];
+    let bot_y = lerp_f32(w, lerp_f32(u, gy_a[0], gy_b[0]), lerp_f32(u, gy_a[1], gy_b[1]));
+    let top_xz = lerp_f32(
+        w,
+        lerp_f32(u, dot[0][h010], dot[1][h110]),
+        lerp_f32(u, dot[2][h011], dot[3][h111]),
+    );
+    let top_y = lerp_f32(w, lerp_f32(u, gy_c[0], gy_d[0]), lerp_f32(u, gy_c[1], gy_d[1]));
+    [bot_xz, bot_y, top_xz, top_y]
+}
+
+/// Like [`prepare_cell`], but resolves gradients directly from the hash tables
+/// instead of building four 16-entry dot tables. Used by the packet-8 path,
+/// which is invoked once per 8-voxel packet and cannot amortize table setup.
+#[inline(always)]
+fn prepare_cell_direct(
+    p16: &[u16; 512],
+    gy_pair: &[[f32; 2]; 512],
+    xf: f32,
+    zf: f32,
+    u: f32,
+    w: f32,
+    px0: usize,
+    px1: usize,
+    yi: usize,
+    zi: usize,
+) -> [f32; 4] {
+    let xf1 = xf - 1.0;
+    let zf1 = zf - 1.0;
+    let ra = p16[px0 + yi];
+    let rb = p16[px1 + yi];
+    let aa = (ra & 0xff) as usize + zi;
+    let ab = (ra >> 8) as usize + zi;
+    let ba = (rb & 0xff) as usize + zi;
+    let bb = (rb >> 8) as usize + zi;
+
+    let qaa = p16[aa];
+    let qab = p16[ab];
+    let qba = p16[ba];
+    let qbb = p16[bb];
+
+    let h000 = qaa as u8;
+    let h001 = (qaa >> 8) as u8;
+    let h010 = qab as u8;
+    let h011 = (qab >> 8) as u8;
+    let h100 = qba as u8;
+    let h101 = (qba >> 8) as u8;
+    let h110 = qbb as u8;
+    let h111 = (qbb >> 8) as u8;
+
+    let b0_xz = lerp_f32(u, grad_dot_xz_f32(h000, xf, zf), grad_dot_xz_f32(h100, xf1, zf));
+    let b1_xz = lerp_f32(
+        u,
+        grad_dot_xz_f32(h001, xf, zf1),
+        grad_dot_xz_f32(h101, xf1, zf1),
+    );
+    let bot_xz = lerp_f32(w, b0_xz, b1_xz);
+
+    let gy_a = gy_pair[aa];
+    let gy_b = gy_pair[ba];
+    let gy_c = gy_pair[ab];
+    let gy_d = gy_pair[bb];
+    let b0_y = lerp_f32(u, gy_a[0], gy_b[0]);
+    let b1_y = lerp_f32(u, gy_a[1], gy_b[1]);
+    let bot_y = lerp_f32(w, b0_y, b1_y);
+
+    let t0_xz = lerp_f32(u, grad_dot_xz_f32(h010, xf, zf), grad_dot_xz_f32(h110, xf1, zf));
+    let t1_xz = lerp_f32(
+        u,
+        grad_dot_xz_f32(h011, xf, zf1),
+        grad_dot_xz_f32(h111, xf1, zf1),
+    );
+    let top_xz = lerp_f32(w, t0_xz, t1_xz);
+
+    let t0_y = lerp_f32(u, gy_c[0], gy_d[0]);
+    let t1_y = lerp_f32(u, gy_c[1], gy_d[1]);
+    let top_y = lerp_f32(w, t0_y, t1_y);
+
+    [bot_xz, bot_y, top_xz, top_y]
+}
+
+#[inline(always)]
+fn apply_cell_coeff(
+    col: &mut [f32],
+    yf_s: &[f32],
+    v_s: &[f32],
+    amp: f32,
+    start: usize,
+    end: usize,
+    coeff: [f32; 4],
+) {
+    let [bot_xz, bot_y, top_xz, top_y] = coeff;
+    let dst_run = &mut col[start..end];
+    let yf_run = &yf_s[start..end];
+    let v_run = &v_s[start..end];
+    for ((dst, &yf), &v) in dst_run.iter_mut().zip(yf_run).zip(v_run) {
+        let y_bot = bot_y.mul_add(yf, bot_xz);
+        let y_top = top_y.mul_add(yf - 1.0, top_xz);
+        let sample = v.mul_add(y_top - y_bot, y_bot);
+        *dst = sample.mul_add(amp, *dst);
+    }
+}
+
+/// Evaluates one `(iz, ix)` Y-column using per-cell gradient caching.
 ///
 /// Inside each Y-cell (`yi == prev_yi`), the entire 3D Perlin evaluation
 /// reduces to 4 FMA operations per voxel while remaining mathematically
 /// equivalent to `Mth.lerp3`.
 #[inline(always)]
 fn eval_prepared_layer_column_scalar(
-    layer: &PreparedLayer<'_>,
+    layer: &PreparedLayer,
     iz: usize,
     ix: usize,
     col: &mut [f32],
 ) {
-    let p = layer.perm;
     let xi = layer.xi[ix];
     let xf = layer.xf[ix];
-    let xf1 = xf - 1.0;
     let u = layer.u[ix];
-
     let zi = layer.zi[iz];
     let zf = layer.zf[iz];
-    let zf1 = zf - 1.0;
     let w = layer.w[iz];
+    let dot = build_dot_tables(xf, zf, xf - 1.0, zf - 1.0);
 
-    let px0 = p[xi] as usize;
-    let px1 = p[xi + 1] as usize;
+    let pair = layer.p16[xi];
+    let px0 = (pair & 0xff) as usize;
+    let px1 = (pair >> 8) as usize;
     let amp = layer.amplitude;
-
     let yf_s = &layer.yf_grad;
     let v_s = &layer.v;
 
     for &(yi, start, end) in &layer.y_runs {
-        let a = px0 + yi;
-        let b = px1 + yi;
-        let aa = p[a] as usize + zi;
-        let ab = p[a + 1] as usize + zi;
-        let ba = p[b] as usize + zi;
-        let bb = p[b + 1] as usize + zi;
-
-        let h000 = p[aa];
-        let h100 = p[ba];
-        let h010 = p[ab];
-        let h110 = p[bb];
-        let h001 = p[aa + 1];
-        let h101 = p[ba + 1];
-        let h011 = p[ab + 1];
-        let h111 = p[bb + 1];
-
-        let b0_xz = lerp_f32(u, grad_dot_xz_f32(h000, xf, zf), grad_dot_xz_f32(h100, xf1, zf));
-        let b1_xz = lerp_f32(u, grad_dot_xz_f32(h001, xf, zf1), grad_dot_xz_f32(h101, xf1, zf1));
-        let bot_xz = lerp_f32(w, b0_xz, b1_xz);
-
-        let b0_y = lerp_f32(u, grad_y_f32(h000), grad_y_f32(h100));
-        let b1_y = lerp_f32(u, grad_y_f32(h001), grad_y_f32(h101));
-        let bot_y = lerp_f32(w, b0_y, b1_y);
-
-        let t0_xz = lerp_f32(u, grad_dot_xz_f32(h010, xf, zf), grad_dot_xz_f32(h110, xf1, zf));
-        let t1_xz = lerp_f32(u, grad_dot_xz_f32(h011, xf, zf1), grad_dot_xz_f32(h111, xf1, zf1));
-        let top_xz = lerp_f32(w, t0_xz, t1_xz);
-
-        let t0_y = lerp_f32(u, grad_y_f32(h010), grad_y_f32(h110));
-        let t1_y = lerp_f32(u, grad_y_f32(h011), grad_y_f32(h111));
-        let top_y = lerp_f32(w, t0_y, t1_y);
-
-        // Branchless contiguous run -> auto-vectorizes to 8-wide AVX2 FMA.
-        let dst_run = &mut col[start..end];
-        let yf_run = &yf_s[start..end];
-        let v_run = &v_s[start..end];
-        for i in 0..dst_run.len() {
-            let yf = yf_run[i];
-            let v = v_run[i];
-            let y_bot = bot_y.mul_add(yf, bot_xz);
-            let y_top = top_y.mul_add(yf - 1.0, top_xz);
-            let sample = v.mul_add(y_top - y_bot, y_bot);
-            dst_run[i] = sample.mul_add(amp, dst_run[i]);
-        }
+        let coeff = prepare_cell(&layer.p16, &layer.gy_pair, &dot, u, w, px0, px1, yi, zi);
+        apply_cell_coeff(col, yf_s, v_s, amp, start, end, coeff);
     }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn eval_prepared_layers_column_avx2(
-    layers: &[PreparedLayer<'_>],
+    layers: &[PreparedLayer],
     iz: usize,
     ix: usize,
     col: &mut [f32],
@@ -421,75 +561,42 @@ impl<'a> PreparedNoiseStack<'a> {
         ];
 
         for layer in &self.layers {
-            let p = layer.perm;
             let xi = layer.xi[ix];
             let xf = layer.xf[ix];
-            let xf1 = xf - 1.0;
             let u = layer.u[ix];
 
             let zi = layer.zi[iz];
             let zf = layer.zf[iz];
-            let zf1 = zf - 1.0;
             let w = layer.w[iz];
 
-            let px0 = p[xi] as usize;
-            let px1 = p[xi + 1] as usize;
+            let pair = layer.p16[xi];
+            let px0 = (pair & 0xff) as usize;
+            let px1 = (pair >> 8) as usize;
             let amp = layer.amplitude;
 
             let mut cur_yi = usize::MAX;
-            let mut bot_xz = 0.0f32;
-            let mut bot_y = 0.0f32;
-            let mut top_xz = 0.0f32;
-            let mut top_y = 0.0f32;
+            let mut coeff = [0.0f32; 4];
 
             for lane in 0..8 {
                 let iy = ys[lane];
                 let yi = layer.yi[iy];
                 if yi != cur_yi {
                     cur_yi = yi;
-                    let a = px0 + yi;
-                    let b = px1 + yi;
-                    let aa = p[a] as usize + zi;
-                    let ab = p[a + 1] as usize + zi;
-                    let ba = p[b] as usize + zi;
-                    let bb = p[b + 1] as usize + zi;
-
-                    let h000 = p[aa];
-                    let h100 = p[ba];
-                    let h010 = p[ab];
-                    let h110 = p[bb];
-                    let h001 = p[aa + 1];
-                    let h101 = p[ba + 1];
-                    let h011 = p[ab + 1];
-                    let h111 = p[bb + 1];
-
-                    let b0_xz =
-                        lerp_f32(u, grad_dot_xz_f32(h000, xf, zf), grad_dot_xz_f32(h100, xf1, zf));
-                    let b1_xz = lerp_f32(
+                    coeff = prepare_cell_direct(
+                        &layer.p16,
+                        &layer.gy_pair,
+                        xf,
+                        zf,
                         u,
-                        grad_dot_xz_f32(h001, xf, zf1),
-                        grad_dot_xz_f32(h101, xf1, zf1),
+                        w,
+                        px0,
+                        px1,
+                        yi,
+                        zi,
                     );
-                    bot_xz = lerp_f32(w, b0_xz, b1_xz);
-
-                    let b0_y = lerp_f32(u, grad_y_f32(h000), grad_y_f32(h100));
-                    let b1_y = lerp_f32(u, grad_y_f32(h001), grad_y_f32(h101));
-                    bot_y = lerp_f32(w, b0_y, b1_y);
-
-                    let t0_xz =
-                        lerp_f32(u, grad_dot_xz_f32(h010, xf, zf), grad_dot_xz_f32(h110, xf1, zf));
-                    let t1_xz = lerp_f32(
-                        u,
-                        grad_dot_xz_f32(h011, xf, zf1),
-                        grad_dot_xz_f32(h111, xf1, zf1),
-                    );
-                    top_xz = lerp_f32(w, t0_xz, t1_xz);
-
-                    let t0_y = lerp_f32(u, grad_y_f32(h010), grad_y_f32(h110));
-                    let t1_y = lerp_f32(u, grad_y_f32(h011), grad_y_f32(h111));
-                    top_y = lerp_f32(w, t0_y, t1_y);
                 }
 
+                let [bot_xz, bot_y, top_xz, top_y] = coeff;
                 let yf = layer.yf_grad[iy];
                 let v = layer.v[iy];
                 let y_bot = bot_y.mul_add(yf, bot_xz);

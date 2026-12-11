@@ -21,7 +21,7 @@ The benchmarks are split into 7 independent suites:
 | `compression` | **JDK `Deflater`/`Inflater`** (native C `zlib` via JDK JNI over direct `ByteBuffer`) + VarInt framing (mirrors vanilla Netty codec) | [`zlib-rs`](https://github.com/trifectatechfoundation/zlib-rs) SIMD + [Krypton](https://github.com/astei/krypton)-style off-heap direct `ByteBuf` (`Standard` FFM) |
 | `bitstorage` | **Vanilla-equivalent `SimpleBitStorage#unpack`** (`long[]` shift/mask loop into `int[4096]`, zero alloc) | Original SWAR bit-width-specialized unrolled unpacker |
 | `trilinear` | **Vanilla-equivalent `InterpolatedFunction$Sampler`** (per-voxel 3-axis trilinear lerp loop in Java) | Original X/Z-hoisted FMA inner-loop kernel |
-| `noise` | **Optimized Java `PerlinNoise#addToVolume`** (vanilla Perlin math with Y-lattice `yi != lastYi` hash caching) | Original Y-column lattice-cached AVX2+FMA Perlin kernel |
+| `noise` | **Optimized Java `PerlinNoise#addToVolume`** (vanilla Perlin math with Y-lattice `yi != lastYi` hash caching) | Original Y-column lattice-cached AVX2+FMA Perlin kernel with packed permutation-hash pairs and per-column gradient dot tables |
 | `lighting` | **Zero-alloc Java 3D FIFO BFS** (reusable `int[]` queue directly on packed `byte[2048]` nibbles; leaner than vanilla `BlockLightEngine`) | Original adaptive engine: zero-unpack 15-bucket descending Dijkstra (cave) + full-3-axis AVX2/SSE2 Gauss-Seidel with 2-row logarithmic `±X` doubling (open) |
 | `visgraph` | **Zero-alloc Java `long[64]` + `int[4096]` BFS** (leaner than vanilla `VisGraph#resolve()` which allocates `IntArrayFIFOQueue` / `EnumSet`) | Original 64-bit bit-parallel flood-fill over `[u64; 64]` (at most 5 face-seeded waves, zero queue) |
 | `density` | **Real Minecraft 26.3 `DensitySampler$Bound#sampleVolume`** (invoked via `MethodHandle.invokeExact`, `enableCaches()` on) | Original 8-lane packet VM + W^X x86-64 AVX2 micro-JIT; interval pruning inspired by `libfive` |
@@ -36,8 +36,8 @@ The benchmarks are split into 7 independent suites:
 | **Netty Zlib Inflate** (`11.2 → 47.5 KiB` avg, direct) | `100.17 µs` | **`60.58 µs`** | **`1.65x`** | `104.35 µs` | `62.36 µs` |
 | **BitStorage Unpack** (`4,096`, random `4/5/6/8`-bit) | `2.59 µs` | **`0.79 µs`** | **`3.27x`** | `2.74 µs` | `0.82 µs` |
 | **Trilinear Interp** (`5×49×5 → 16×384×16`) | `316.30 µs` | **`44.29 µs`** | **`7.14x`** | `326.22 µs` | `46.52 µs` |
-| **PerlinNoise Low-Freq** (`16×384×16`, `scale=0.015`) | `682.92 µs` | **`27.87 µs`** | **`24.51x`** | `718.26 µs` | `30.01 µs` |
-| **PerlinNoise High-Freq** (`16×384×16`, `scale=0.500`) | `768.62 µs` | **`306.12 µs`** | **`2.51x`** | `779.92 µs` | `308.40 µs` |
+| **PerlinNoise Low-Freq** (`16×384×16`, `scale=0.015`) | `604.28 µs` | **`19.86 µs`** | **`30.43x`** | `649.10 µs` | `20.28 µs` |
+| **PerlinNoise High-Freq** (`16×384×16`, `scale=0.500`) | `758.21 µs` | **`194.64 µs`** | **`3.90x`** | `794.21 µs` | `198.11 µs` |
 | **Section Light Open** (`4,096` vox, 1–4 sources) | `16.33 µs` | **`4.43 µs`** | **`3.68x`** | `16.61 µs` | `4.56 µs` |
 | **Section Light Cave** (`4,096` vox, dense rock walls) | `5.08 µs` | **`3.92 µs`** | **`1.30x`** | `5.38 µs` | `3.96 µs` |
 | **VisGraph BFS** (`16×16×16` cave section) | `2.93 µs` | **`0.72 µs`** | **`4.08x`** | `3.08 µs` | `0.75 µs` |
@@ -55,14 +55,14 @@ Compares real Minecraft 26.3 `DensitySampler$Bound#sampleVolume` (invoked via pr
 
 | Workload | Java med | Rust med | Speedup | Java max | Rust max | maxDiff |
 |---|---:|---:|---:|---:|---:|---:|
-| **3D DAG** `16×384×16` (JIT path) | `10864.46 µs` | **`3682.30 µs`** | **`2.95x`** | `10960.78 µs` | `3870.41 µs` | `7.451e-09` |
-| **3D DAG** `16×49×16` (scalar path) | `1444.30 µs` | **`537.23 µs`** | **`2.69x`** | `1543.33 µs` | `745.85 µs` | `0.000e+00` |
-| **2D-hoist DAG** `16×384×16` | `16499.08 µs` | **`99.81 µs`** | **`165.30x`** | `17106.10 µs` | `103.17 µs` | `0.000e+00` |
-| **High-freq 3D DAG** `16×384×16` | `13753.48 µs` | **`4531.52 µs`** | **`3.04x`** | `14100.06 µs` | `5143.02 µs` | `0.000e+00` |
+| **3D DAG** `16×384×16` (JIT path) | `10044.05 µs` | **`3137.09 µs`** | **`3.20x`** | `10220.48 µs` | `3196.01 µs` | `7.451e-09` |
+| **3D DAG** `16×49×16` (scalar path) | `1316.74 µs` | **`456.92 µs`** | **`2.88x`** | `1359.67 µs` | `462.36 µs` | `0.000e+00` |
+| **2D-hoist DAG** `16×384×16` | `14991.02 µs` | **`87.65 µs`** | **`171.04x`** | `15608.52 µs` | `91.40 µs` | `0.000e+00` |
+| **High-freq 3D DAG** `16×384×16` | `12377.41 µs` | **`4074.12 µs`** | **`3.04x`** | `12766.00 µs` | `4243.30 µs` | `0.000e+00` |
 
 Important caveats:
 
-- This is a **synthetic 13-op DAG**, not the full Overworld `finalDensity` graph. The `2.95x` figure is a kernel-level result and must not be quoted as overall world-generation speedup.
+- This is a **synthetic 13-op DAG**, not the full Overworld `finalDensity` graph. The `3.20x` figure is a kernel-level result and must not be quoted as overall world-generation speedup.
 - The Rust side measures `eval_density_dag_raw` directly. Production Mixin slot lookup, cancellation, and dispatch overhead are **not** included.
 - The `2D-hoist` row is an upper bound: the Y dimension is constant, so the native VM hoists the 2D field across all 384 Y levels. Real terrain DAGs only hit this shape where the graph is genuinely Y-independent.
 - Because `DensityBenchmark` randomizes octave counts (`1..=3`) per run, always pass a fixed `--seed=...` when comparing across commits.
