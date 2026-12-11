@@ -8,13 +8,13 @@ English | [简体中文](README.zh.md)
 
 **Alpha / Preview** · Universal cross-loader, cross-version Minecraft performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
 
-Crema focuses on **compute-heavy scenarios where native Rust clearly outperforms the JVM**—leveraging **SIMD / AVX2 vectorization, zero-GC off-heap memory, tiered Panama FFM, and native micro-JIT** to accelerate numerical and spatial hotspots that HotSpot C2 cannot fully optimize (density evaluation, 6D biome BVH, branchless lighting relaxation, software Hi-Z culling, and zero-copy Zlib), complementing pure-Java rendering and logic mods such as Sodium and Lithium.
+Crema focuses on **compute-heavy scenarios where native Rust clearly outperforms the JVM**—leveraging **SIMD / AVX2 vectorization, zero-GC off-heap memory, tiered Panama FFM, and native micro-JIT** to accelerate numerical and spatial hotspots that HotSpot C2 cannot fully optimize (density evaluation, 6D biome BVH, bit-parallel and branchless lighting relaxation, software Hi-Z culling, and zero-copy Zlib), complementing pure-Java rendering and logic mods such as Sodium and Lithium.
 
 ## Highlights
 
 - **Zero-Java Toolchain**: Mixins, loader entrypoints, native Config Screens, and static-cached JVM helpers are compiled directly from Rust (`#[mocha_class]`, `#[mocha_bind]`, `#[mocha_native]`, `#[mocha_shared]`) into a single universal JAR.
 - **MC 26.3 Density & Biome Engine**: Two-stage 8-lane packet evaluator with **Hierarchical Y-Slab Interval Subdivision**, register-resident W^X **x86-64 AVX2+FMA micro-JIT**, and an Embree-style **6D Biome Flat SoA SIMD BVH** (`MultiNoiseBiomeSourceMixin`).
-- **Branchless SIMD Lighting**: Queue-free AVX2/SSE2 Gauss-Seidel relaxation (`vpmaxub` / `vpsubusb`) on packed `DataLayer` nibbles.
+- **Adaptive SIMD Lighting**: Unit-attenuation sections use an exact 4096-bit level wavefront with 6-direction AVX2 frontier dilation; mixed-attenuation sections fall back to queue-free AVX2/SSE2 Gauss-Seidel relaxation (`vpmaxub` / `vpsubusb`) on packed `DataLayer` nibbles.
 - **Zero-Copy Netty & Client Hi-Z**: Off-heap direct `ByteBuf` `zlib-rs` SIMD encode/decode (`CompressionMixin`, `CompressionDecoderMixin`), **Voxel Inscribed-Rect 3-Level AVX2 Hi-Z** software occlusion culling (`SectionOcclusionGraphMixin`), SWAR bitstorage unpack, and adaptive Rayon scheduling (auto-disables nested fan-out when MC's `Worker-Main-*` threads are already active).
 - **Live Controls & Zero-JNI-Per-Frame HUD**: Off-heap shared-memory toggles (~1 ns) + pure-JVM `CremaHudOverlay` refreshed at 1 Hz (no Cloth Config / YACL).
 
@@ -24,9 +24,9 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 
 | Module | Config Key | Runtime Path | Summary | Reference |
 |---|---|---|---|---|
-| **Terrain Noise & DensityVM** | `noise_enabled` | 0-JNI FFM + AVX2/FMA + x64 JIT | 8-lane packet VM, 2D hoisting, Y-slab interval pruning, micro-JIT & 3D Perlin stacks | `libfive` (interval pruning) |
+| **Terrain Noise & DensityVM** | `noise_enabled` | 0-JNI FFM + AVX2/FMA + x64 JIT | 8-lane packet VM, 2D hoisting, Y-slab interval pruning, micro-JIT & column-hoisted 3D Perlin stacks | `libfive` (interval pruning) |
 | **Biome Resolver** | `biome_enabled` | AVX2 6D Flat SoA BVH | Embree-style 6D climate BVH batching with zero-JNI per-chunk lookup table | Embree (SoA BVH) |
-| **Chunk Lighting** | `lighting_enabled` | 0-JNI FFM + SWAR + AVX2 Gauss-Seidel | Palette-first scan, 0-JNI sky-light scan & queue-free SIMD nibble relaxation | Original (SIMD Gauss-Seidel) |
+| **Chunk Lighting** | `lighting_enabled` | 0-JNI FFM + SWAR + bit-parallel wavefront / AVX2 Gauss-Seidel | Palette-first scan, 0-JNI sky-light scan, 4096-bit unit-attenuation wavefront & queue-free SIMD nibble fallback | Original (bit wavefront + SIMD Gauss-Seidel) |
 | **Zlib Compression** | `compression_enabled` | Standard FFM + `zlib-rs` SIMD + direct `ByteBuf` | Safepoint-safe zero-copy Netty encode/decode & region file deflate/inflate | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs), [Krypton](https://github.com/astei/krypton) |
 | **BitStorage & Heightmaps** | `bitstorage_enabled` | 0-JNI FFM + SWAR | Unrolled 4/5/6/8-bit unpack, palette count/re-encode & top-down heightmap priming | Original |
 | **VisGraph & Section Meshing** | `meshing_enabled` | 0-JNI FFM + 64-bit BFS | Bitwise `VisGraph` flood-fill & empty/buried section fast-path | Original |

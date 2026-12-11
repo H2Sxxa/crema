@@ -22,7 +22,7 @@ The benchmarks are split into 7 independent suites:
 | `bitstorage` | **Vanilla-equivalent `SimpleBitStorage#unpack`** (`long[]` shift/mask loop into `int[4096]`, zero alloc) | Original SWAR bit-width-specialized unrolled unpacker |
 | `trilinear` | **Vanilla-equivalent `InterpolatedFunction$Sampler`** (per-voxel 3-axis trilinear lerp loop in Java) | Original X/Z-hoisted FMA inner-loop kernel |
 | `noise` | **Optimized Java `PerlinNoise#addToVolume`** (vanilla Perlin math with Y-lattice `yi != lastYi` hash caching) | Original Y-column lattice-cached AVX2+FMA Perlin kernel with packed permutation-hash pairs, per-column gradient dot tables, shared Y boundary faces, and packed `[y_frac, smoothstep]` factors |
-| `lighting` | **Zero-alloc Java 3D FIFO BFS** (reusable `int[]` queue directly on packed `byte[2048]` nibbles; leaner than vanilla `BlockLightEngine`) | Original adaptive engine: zero-unpack 15-bucket descending Dijkstra (cave) + full-3-axis AVX2/SSE2 Gauss-Seidel with 2-row logarithmic `±X` doubling (open) |
+| `lighting` | **Zero-alloc Java 3D FIFO BFS** (reusable `int[]` queue directly on packed `byte[2048]` nibbles; leaner than vanilla `BlockLightEngine`) | Original adaptive engine: bit-parallel level wavefront for unit-attenuation sections + zero-unpack 15-bucket descending Dijkstra (mixed-attenuation cave) + full-3-axis AVX2/SSE2 Gauss-Seidel (open) |
 | `visgraph` | **Zero-alloc Java `long[64]` + `int[4096]` BFS** (leaner than vanilla `VisGraph#resolve()` which allocates `IntArrayFIFOQueue` / `EnumSet`) | Original 64-bit bit-parallel flood-fill over `[u64; 64]` (at most 5 face-seeded waves, zero queue) |
 | `density` | **Real Minecraft 26.3 `DensitySampler$Bound#sampleVolume`** (invoked via `MethodHandle.invokeExact`, `enableCaches()` on) | Original 8-lane packet VM + W^X x86-64 AVX2 micro-JIT; interval pruning inspired by `libfive` |
 
@@ -38,13 +38,13 @@ The benchmarks are split into 7 independent suites:
 | **Trilinear Interp** (`5×49×5 → 16×384×16`) | `316.30 µs` | **`44.29 µs`** | **`7.14x`** | `326.22 µs` | `46.52 µs` |
 | **PerlinNoise Low-Freq** (`16×384×16`, `scale=0.015`) | `605.60 µs` | **`19.21 µs`** | **`31.52x`** | `617.34 µs` | `20.76 µs` |
 | **PerlinNoise High-Freq** (`16×384×16`, `scale=0.500`) | `800.53 µs` | **`129.16 µs`** | **`6.20x`** | `819.44 µs` | `132.57 µs` |
-| **Section Light Open** (`4,096` vox, 1–4 sources) | `16.33 µs` | **`4.43 µs`** | **`3.68x`** | `16.61 µs` | `4.56 µs` |
-| **Section Light Cave** (`4,096` vox, dense rock walls) | `5.08 µs` | **`3.92 µs`** | **`1.30x`** | `5.38 µs` | `3.96 µs` |
+| **Section Light Open** (`4,096` vox, 1–4 sources) | `15.71 µs` | **`1.57 µs`** | **`10.01x`** | `15.89 µs` | `1.61 µs` |
+| **Section Light Cave** (`4,096` vox, dense rock walls) | `4.98 µs` | **`1.09 µs`** | **`4.56x`** | `5.01 µs` | `1.12 µs` |
 | **VisGraph BFS** (`16×16×16` cave section) | `2.93 µs` | **`0.72 µs`** | **`4.08x`** | `3.08 µs` | `0.75 µs` |
 
 > **Notes on honest trade-offs**:
 > - **Compression**: Both sides operate on off-heap direct buffers with zero heap copies. Rust uses safepoint-safe `Standard` FFM (non-critical) so long Zlib passes never stall JVM GC safepoints.
-> - **Section Light Adaptive Dispatch (`3.68x` open / `1.30x` cave)**: Counts open voxels (`opacity < 15`) in ~80 ns with AVX2 `_mm256_cmpeq_epi8`. Sparse/cave sections (`< 3600` open) run an in-place zero-unpack 15-bucket descending Dijkstra directly on packed `DataLayer` nibbles; open-air sections run full-3-axis AVX2/SSE2 Gauss-Seidel (including 2-row AVX2 logarithmic prefix-max doubling along `±X`).
+> - **Section Light Adaptive Dispatch (`10.0x` open / `4.6x` cave)**: Unit-attenuation sections (`opacity ∈ {0,1,15}`, detected with AVX2 `_mm256_cmpeq_epi8` in the same pass that counts open voxels) run an exact bit-parallel level wavefront: a 4096-bit open mask plus a 64-bit-word frontier dilated over six directions per level, so one light level costs ~16 AVX2 registers instead of thousands of scalar neighbour checks. Non-binary sections still fall back to the in-place zero-unpack 15-bucket descending Dijkstra (`< 3600` open) or full-3-axis AVX2/SSE2 Gauss-Seidel (open air).
 > - **VisGraph Bit-Parallel Flood-Fill (`4.08x`)**: Replaces per-voxel queue BFS with at most 5 face-seeded 64-bit bit-parallel waves over `[u64; 64]` (512 bytes, L1-resident), beating even the hand-tuned zero-allocation Java `long[64]` + `int[4096]` baseline by ~4x.
 
 ---
@@ -78,7 +78,7 @@ Important caveats:
 | **x86-64 AVX2+FMA Micro-JIT** (`jit.rs`) | Original | Register-resident `ymm0`–`ymm5` W^X code matches scalar `< 1e-5` on pure-3D, mixed 2D/3D, and `5×49×5` grids |
 | **6D Biome SIMD BVH** (`biome.rs`) | Inspired by Intel Embree (flat SoA BVH) | AVX2 7D squared-distance flat SoA BVH matches brute-force exact nearest neighbor across 128 samples |
 | **Netty Direct Zlib** (`compression.rs`) | `zlib-rs` + Krypton-style direct `ByteBuf` | Exact `zlib-rs` deflate/inflate & VarInt framing roundtrip over raw direct pointers |
-| **AVX2 Light Relaxation** (`simd_light.rs`) | Original | Exact Manhattan decay `(15 → 7/8/0)` across 4,096 voxels, zero BFS queue |
+| **Bit Wavefront / AVX2 Light Relaxation** (`simd_light.rs`) | Original | Exact Manhattan decay `(15 → 7/8/0)` across 4,096 voxels, zero BFS queue; unit-attenuation wavefront and mixed-attenuation fallback share the same fixed point |
 | **3-Level Voxel Hi-Z** (`occlusion.rs`) | Original | Conservative inscribed-sphere projection onto `128×72 → 32×18 → 8×5` linear-`w` depth pyramid |
 
 ---

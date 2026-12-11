@@ -12,7 +12,11 @@ use std::cell::RefCell;
 
 thread_local! {
     static LIGHT_BUCKETS: RefCell<[Vec<u16>; 16]> = RefCell::new(std::array::from_fn(|_| Vec::with_capacity(512)));
+    static LIGHT_SEEDS: RefCell<Vec<(u8, u16)>> = RefCell::new(Vec::with_capacity(256));
 }
+
+const X_PLUS_MASK: u64 = 0xFFFE_FFFE_FFFE_FFFE;
+const X_MINUS_MASK: u64 = 0x7FFF_7FFF_7FFF_7FFF;
 
 #[inline(always)]
 fn unpack_nibbles(data: &[i8], out: &mut [u8; 4096]) {
@@ -29,6 +33,45 @@ fn pack_nibbles(levels: &[u8; 4096], out: &mut [i8]) {
         let lo = levels[i << 1] & 0x0F;
         let hi = levels[(i << 1) | 1] & 0x0F;
         out[i] = ((hi << 4) | lo) as i8;
+    }
+}
+
+#[inline(always)]
+fn pack_nibbles_fast(levels: &[u8; 4096], out: &mut [i8]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: Runtime CPUID check verified AVX2 support.
+        unsafe { pack_nibbles_avx2(levels, out) };
+        return;
+    }
+    pack_nibbles(levels, out);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn pack_nibbles_avx2(levels: &[u8; 4096], out: &mut [i8]) {
+    use std::arch::x86_64::*;
+
+    let in_ptr = levels.as_ptr().cast::<__m256i>();
+    let out_ptr = out.as_mut_ptr().cast::<__m128i>();
+    let even_ctrl = _mm256_setr_epi8(
+        0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4,
+        6, 8, 10, 12, 14,
+    );
+    let odd_ctrl = _mm256_setr_epi8(
+        1, 3, 5, 7, 9, 11, 13, 15, 1, 3, 5, 7, 9, 11, 13, 15, 1, 3, 5, 7, 9, 11, 13, 15, 1, 3, 5,
+        7, 9, 11, 13, 15,
+    );
+    let nib = _mm_set1_epi8(0x0F);
+    let high = _mm_set1_epi8(0xF0u8 as i8);
+
+    for i in 0..128usize {
+        let v = unsafe { _mm256_loadu_si256(in_ptr.add(i)) };
+        let ev = _mm256_permute4x64_epi64(_mm256_shuffle_epi8(v, even_ctrl), 0x88);
+        let od = _mm256_permute4x64_epi64(_mm256_shuffle_epi8(v, odd_ctrl), 0x88);
+        let lo = _mm_and_si128(_mm256_castsi256_si128(ev), nib);
+        let hi = _mm_and_si128(_mm_slli_epi16(_mm256_castsi256_si128(od), 4), high);
+        unsafe { _mm_storeu_si128(out_ptr.add(i), _mm_or_si128(lo, hi)) };
     }
 }
 
@@ -290,39 +333,58 @@ fn set_nibble_unchecked(data: &mut [i8], idx: usize, val: u8) {
     *slot = next as i8;
 }
 
-/// Counts voxels with `opacity < 15` using 32-byte AVX2 chunks (~80 ns for 4,096 bytes).
+/// Counts open voxels (`opacity < 15`) and, when every open voxel has unit
+/// attenuation (`opacity ∈ {0, 1, 15}`), also builds the 4096-bit open mask.
 #[inline(always)]
-fn count_open_voxels(opacity: &[u8; 4096]) -> usize {
+fn scan_opacity_binary(opacity: &[u8; 4096]) -> (usize, Option<[u64; 64]>) {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: Runtime CPUID check verified AVX2 support.
-        return unsafe { count_open_voxels_avx2(opacity) };
+        return unsafe { scan_opacity_binary_avx2(opacity) };
     }
     let mut open = 0usize;
-    for &op in opacity.iter() {
-        open += usize::from(op < 15);
+    let mut bits = [0u64; 64];
+    let mut binary = true;
+    for (idx, &op) in opacity.iter().enumerate() {
+        if op == 15 {
+            continue;
+        }
+        binary &= op <= 1;
+        open += 1;
+        bits[idx >> 6] |= 1u64 << (idx & 63);
     }
-    open
+    (open, binary.then_some(bits))
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn count_open_voxels_avx2(opacity: &[u8; 4096]) -> usize {
+unsafe fn scan_opacity_binary_avx2(opacity: &[u8; 4096]) -> (usize, Option<[u64; 64]>) {
     use std::arch::x86_64::*;
 
     let ptr = opacity.as_ptr();
     let v15 = _mm256_set1_epi8(15);
-    let mut opaque = 0usize;
-    let mut off = 0usize;
-    while off < 4096 {
+    let v1 = _mm256_set1_epi8(1);
+    let v0 = _mm256_setzero_si256();
+    let mut bits = [0u64; 64];
+    let mut open = 0usize;
+    let mut bad_any = 0u32;
+    let mut chunk = 0usize;
+    while chunk < 128 {
         unsafe {
-            let v = _mm256_loadu_si256(ptr.add(off).cast());
-            let eq = _mm256_cmpeq_epi8(v, v15);
-            opaque += (_mm256_movemask_epi8(eq) as u32).count_ones() as usize;
+            let v = _mm256_loadu_si256(ptr.add(chunk * 32).cast());
+            let eq15 = _mm256_cmpeq_epi8(v, v15);
+            let eq0 = _mm256_cmpeq_epi8(v, v0);
+            let eq1 = _mm256_cmpeq_epi8(v, v1);
+            let allowed = _mm256_or_si256(eq15, _mm256_or_si256(eq0, eq1));
+            bad_any |= !(_mm256_movemask_epi8(allowed) as u32);
+
+            let open_mask = !(_mm256_movemask_epi8(eq15) as u32);
+            open += open_mask.count_ones() as usize;
+            bits[chunk >> 1] |= (open_mask as u64) << ((chunk & 1) * 32);
         }
-        off += 32;
+        chunk += 1;
     }
-    4096 - opaque
+    (open, (bad_any == 0).then_some(bits))
 }
 
 /// Zero-unpack in-place 15-bucket descending Dijkstra directly on packed `data[2048]`.
@@ -444,10 +506,282 @@ fn propagate_section_bucket_bfs_inplace(
     })
 }
 
+#[inline(always)]
+fn data_is_all_zero(data: &[i8]) -> bool {
+    let ptr = data.as_ptr().cast::<u64>();
+    let mut acc = 0u64;
+    for i in 0..256usize {
+        // SAFETY: Caller guarantees `data.len() >= 2048`, so 256 unaligned u64 reads are in bounds.
+        acc |= unsafe { ptr.add(i).read_unaligned() };
+    }
+    acc == 0
+}
+
+/// Expands `src` by one 6-neighbour step into `dst`, filtered to open, unseen voxels.
+///
+/// Bit index == voxel index (`(y << 8) | (z << 4) | x`), so a 64-bit word holds one
+/// Y slice of four Z rows à 16 X bits. The X shifts mask lane wrap; the Z shifts carry
+/// only inside one Y slice; the Y shifts move whole words.
+#[inline(always)]
+fn dilate_frontier_scalar(
+    src: &[u64; 64],
+    dst: &mut [u64; 64],
+    open: &[u64; 64],
+    reached: &[u64; 64],
+) {
+    for y in 0..16usize {
+        let b = y << 2;
+        let s0 = src[b];
+        let s1 = src[b + 1];
+        let s2 = src[b + 2];
+        let s3 = src[b + 3];
+
+        let mut d0 = ((s0 << 1) & X_PLUS_MASK) | ((s0 >> 1) & X_MINUS_MASK);
+        let mut d1 = ((s1 << 1) & X_PLUS_MASK) | ((s1 >> 1) & X_MINUS_MASK);
+        let mut d2 = ((s2 << 1) & X_PLUS_MASK) | ((s2 >> 1) & X_MINUS_MASK);
+        let mut d3 = ((s3 << 1) & X_PLUS_MASK) | ((s3 >> 1) & X_MINUS_MASK);
+
+        d0 |= s0 << 16;
+        d1 |= (s1 << 16) | (s0 >> 48);
+        d2 |= (s2 << 16) | (s1 >> 48);
+        d3 |= (s3 << 16) | (s2 >> 48);
+
+        d0 |= (s0 >> 16) | (s1 << 48);
+        d1 |= (s1 >> 16) | (s2 << 48);
+        d2 |= (s2 >> 16) | (s3 << 48);
+        d3 |= s3 >> 16;
+
+        if y > 0 {
+            d0 |= src[b - 4];
+            d1 |= src[b - 3];
+            d2 |= src[b - 2];
+            d3 |= src[b - 1];
+        }
+        if y < 15 {
+            d0 |= src[b + 4];
+            d1 |= src[b + 5];
+            d2 |= src[b + 6];
+            d3 |= src[b + 7];
+        }
+
+        dst[b] = d0 & open[b] & !reached[b];
+        dst[b + 1] = d1 & open[b + 1] & !reached[b + 1];
+        dst[b + 2] = d2 & open[b + 2] & !reached[b + 2];
+        dst[b + 3] = d3 & open[b + 3] & !reached[b + 3];
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dilate_frontier_avx2(
+    src: &[u64; 64],
+    dst: &mut [u64; 64],
+    open: &[u64; 64],
+    reached: &[u64; 64],
+) {
+    use std::arch::x86_64::*;
+
+    let src_ptr = src.as_ptr().cast::<__m256i>();
+    let dst_ptr = dst.as_mut_ptr().cast::<__m256i>();
+    let open_ptr = open.as_ptr().cast::<__m256i>();
+    let reached_ptr = reached.as_ptr().cast::<__m256i>();
+    let xp = _mm256_set1_epi16(0xFFFEu16 as i16);
+    let xm = _mm256_set1_epi16(0x7FFFu16 as i16);
+    let zp_mask = _mm256_set_epi64x(-1, -1, -1, 0);
+    let zm_mask = _mm256_set_epi64x(0, -1, -1, -1);
+
+    for y in 0..16usize {
+        let s = unsafe { _mm256_loadu_si256(src_ptr.add(y)) };
+        let xp_v = _mm256_and_si256(_mm256_slli_epi16(s, 1), xp);
+        let xm_v = _mm256_and_si256(_mm256_srli_epi16(s, 1), xm);
+
+        let zp_c = _mm256_permute4x64_epi64(
+            _mm256_srli_epi64(s, 48),
+            0x90, // lanes [c0, c0, c1, c2]
+        );
+        let zp_v = _mm256_or_si256(
+            _mm256_slli_epi64(s, 16),
+            _mm256_and_si256(zp_c, zp_mask),
+        );
+
+        let zm_c = _mm256_permute4x64_epi64(
+            _mm256_slli_epi64(s, 48),
+            0xF9, // lanes [c1, c2, c3, c3]
+        );
+        let zm_v = _mm256_or_si256(
+            _mm256_srli_epi64(s, 16),
+            _mm256_and_si256(zm_c, zm_mask),
+        );
+
+        let mut d = _mm256_or_si256(
+            _mm256_or_si256(xp_v, xm_v),
+            _mm256_or_si256(zp_v, zm_v),
+        );
+        if y > 0 {
+            d = _mm256_or_si256(d, unsafe { _mm256_loadu_si256(src_ptr.add(y - 1)) });
+        }
+        if y < 15 {
+            d = _mm256_or_si256(d, unsafe { _mm256_loadu_si256(src_ptr.add(y + 1)) });
+        }
+
+        let o = unsafe { _mm256_loadu_si256(open_ptr.add(y)) };
+        let r = unsafe { _mm256_loadu_si256(reached_ptr.add(y)) };
+        let out = _mm256_andnot_si256(r, _mm256_and_si256(d, o));
+        unsafe { _mm256_storeu_si256(dst_ptr.add(y), out) };
+    }
+}
+
+/// Exact unit-attenuation light propagation via bit-parallel level wavefronts.
+///
+/// Valid when every open voxel has `opacity <= 1`; each open step costs exactly one
+/// light level, so a voxel's final level is the highest source level whose geodesic
+/// wavefront reaches it. Expands a whole 4096-voxel level in ~64 word ops instead of
+/// thousands of scalar neighbour relaxations.
+#[inline(never)]
+fn propagate_section_binary_wavefront(
+    emission: &[u8; 4096],
+    data: &mut [i8],
+    boundary_out: Option<&mut Vec<(u16, u8)>>,
+    open: &[u64; 64],
+) -> usize {
+    LIGHT_SEEDS.with(|cell| {
+        let mut seeds = cell.borrow_mut();
+        seeds.clear();
+
+        let all_zero = data_is_all_zero(data);
+        let mut initial = [0u8; 4096];
+        if !all_zero {
+            unpack_nibbles(data, &mut initial);
+        }
+
+        let em_ptr = emission.as_ptr();
+        for chunk in 0..512usize {
+            // SAFETY: `512 * 8 == 4096 == emission.len()`.
+            let word = unsafe { (em_ptr.add(chunk * 8) as *const u64).read_unaligned() };
+            if word == 0 {
+                continue;
+            }
+            let base = chunk * 8;
+            for lane in 0..8usize {
+                let idx = base + lane;
+                let em = (unsafe { *emission.get_unchecked(idx) }).min(15);
+                if em == 0 {
+                    continue;
+                }
+                let lvl = if all_zero { em } else { em.max(initial[idx]) };
+                seeds.push((lvl, idx as u16));
+            }
+        }
+        if !all_zero {
+            for idx in 0..4096usize {
+                if initial[idx] > 0 && emission[idx] == 0 {
+                    seeds.push((initial[idx], idx as u16));
+                }
+            }
+        }
+        if seeds.is_empty() {
+            return 0;
+        }
+        seeds.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+
+        let mut level_out = [0u8; 4096];
+        let mut reached = [0u64; 64];
+        let mut frontier = [0u64; 64];
+
+        let top = seeds[0].0;
+        let mut si = 0usize;
+        while si < seeds.len() && seeds[si].0 == top {
+            let idx = seeds[si].1 as usize;
+            let w = idx >> 6;
+            let m = 1u64 << (idx & 63);
+            reached[w] |= m;
+            frontier[w] |= m;
+            level_out[idx] = top;
+            si += 1;
+        }
+
+        let mut level = top;
+        #[cfg(target_arch = "x86_64")]
+        let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
+        while level > 1 {
+            level -= 1;
+            let mut next = [0u64; 64];
+            #[cfg(target_arch = "x86_64")]
+            if has_avx2 {
+                // SAFETY: Runtime CPUID check verified AVX2 support.
+                unsafe { dilate_frontier_avx2(&frontier, &mut next, open, &reached) };
+            } else {
+                dilate_frontier_scalar(&frontier, &mut next, open, &reached);
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            dilate_frontier_scalar(&frontier, &mut next, open, &reached);
+            while si < seeds.len() && seeds[si].0 == level {
+                let idx = seeds[si].1 as usize;
+                let w = idx >> 6;
+                let m = 1u64 << (idx & 63);
+                if reached[w] & m == 0 {
+                    next[w] |= m;
+                }
+                si += 1;
+            }
+
+            let mut any = false;
+            for w in 0..64usize {
+                let mut bits = next[w];
+                if bits == 0 {
+                    continue;
+                }
+                any = true;
+                reached[w] |= bits;
+                while bits != 0 {
+                    let idx = (w << 6) | bits.trailing_zeros() as usize;
+                    level_out[idx] = level;
+                    bits &= bits - 1;
+                }
+            }
+            if !any && si >= seeds.len() {
+                break;
+            }
+            frontier = next;
+        }
+
+        let updates = if all_zero {
+            reached.iter().map(|w| w.count_ones() as usize).sum()
+        } else {
+            (0..4096usize)
+                .filter(|&idx| level_out[idx] > initial[idx])
+                .count()
+        };
+
+        pack_nibbles_fast(&level_out, data);
+
+        if let Some(bout) = boundary_out {
+            for idx in 0..4096usize {
+                if !is_section_boundary(idx) {
+                    continue;
+                }
+                let lvl = level_out[idx];
+                let increased = if all_zero {
+                    lvl > 0
+                } else {
+                    lvl as usize > initial[idx] as usize
+                };
+                if lvl > 1 && increased {
+                    bout.push((idx as u16, lvl));
+                }
+            }
+        }
+
+        updates
+    })
+}
+
 /// Adaptive light propagation over a single 16×16×16 Minecraft `DataLayer`.
 ///
-/// Uses zero-unpack in-place 15-bucket descending Dijkstra for cave/wall-heavy sections
-/// (`open_count < 3600`) and branchless AVX2 Gauss-Seidel relaxation for open air sections.
+/// Unit-attenuation sections (`opacity ∈ {0,1,15}`) use the exact bit-parallel level
+/// wavefront. Non-binary sections fall back to zero-unpack in-place 15-bucket descending
+/// Dijkstra for cave/wall-heavy sections (`open_count < 3600`) or branchless AVX2
+/// Gauss-Seidel relaxation for open air.
 pub fn propagate_section_simd_relax_raw(
     opacity: &[u8; 4096],
     emission: &[u8; 4096],
@@ -462,7 +796,12 @@ pub fn propagate_section_simd_relax_raw(
         bout.clear();
     }
 
-    if count_open_voxels(opacity) < 3600 {
+    let (open_count, binary_open) = scan_opacity_binary(opacity);
+    if let Some(open) = binary_open {
+        return propagate_section_binary_wavefront(emission, data, boundary_out, &open);
+    }
+
+    if open_count < 3600 {
         return propagate_section_bucket_bfs_inplace(opacity, emission, data, boundary_out);
     }
 
@@ -514,7 +853,7 @@ pub fn propagate_section_simd_relax_raw(
         }
     }
 
-    pack_nibbles(&levels, data);
+    pack_nibbles_fast(&levels, data);
 
     let mut updates = 0usize;
     if let Some(bout) = boundary_out {

@@ -29,12 +29,14 @@ Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native 
 
 ### 2.3 Noise & Trilinear Interpolation (`src/modules/noise/`)
 - **Hooks**: `NoiseStackMixin`, `SmearedPerlinNoiseMixin`, `NoiseMixin`, `InterpolatedSamplerMixin` (0-JNI FFM).
-- Caches octave permutation tables once and fuses all octaves per Y-column in AVX2+FMA; `interp.rs` collapses X/Z lerps per coarse Y-cell so inner voxels reduce to a single FMA.
+- **Fused Perlin Stack (`stack.rs`)**: Fuses all octaves into one Y-column pass with AVX2+FMA. Per-column X/Z gradient dot tables and packed permutation-hash pairs are built once per `(ix, iz)` and reused for every Y cell; adjacent Y-cells share a lattice face, so each face is evaluated once; each voxel's `[yf_grad, smoothstep(yf)]` pair is packed into one 8-byte load, reducing the inner Y-cell to 4 FMAs per voxel.
+- **Trilinear (`interp.rs`)**: Collapses X/Z lerps per coarse Y-cell so inner voxels reduce to a single FMA.
 
-### 2.4 Chunk Lighting & Branchless SIMD Relaxation (`src/modules/lighting/`)
+### 2.4 Chunk Lighting & Adaptive SIMD Relaxation (`src/modules/lighting/`)
 - **Hooks**: `LightSourceScanMixin`, `SkyLightSourcesMixin` (0-JNI FFM sky-light scan + `getLightDampening`), `BlockLightPropagateMixin`.
 - **Palette-First Scan (`scan.rs`)**: Skips zero-emitter and all-air sections in $O(\text{palette\_size})$.
-- **AVX2 Gauss-Seidel Relaxation (`simd_light.rs`)**: Replaces queue-based 3D BFS with branchless in-place sweeps (`±Y` 32-wide AVX2 `vpmaxub`/`vpsubusb`, `±Z` 16-wide SSE2, `±X` sequential row sweep). Converges in 2–4 passes with identical fixed-point output, spilling only dirty boundary voxels (`level > 1`) back to vanilla `LightEngine`.
+- **Bit-Parallel Level Wavefront (`simd_light.rs`)**: For unit-attenuation sections (`opacity ∈ {0,1,15}`), a 4096-bit open mask and a `[u64; 64]` frontier are dilated six ways per light level. AVX2 `vpsllw`/`vpsrlw` handle ±X, `vpsllq`/`vpsrlq` + `vpermq` handle ±Z carries across the four Z rows packed in each 64-bit word, whole-register moves handle ±Y, and a `vpshufb` packer emits nibbles. Exact output with no per-voxel queue, at roughly 16 AVX2 registers per level.
+- **AVX2 Gauss-Seidel Fallback (`simd_light.rs`)**: Mixed-attenuation sections use branchless in-place sweeps (`±Y` 32-wide AVX2 `vpmaxub`/`vpsubusb`, `±Z` 16-wide SSE2, `±X` sequential row sweep). Converges in 2–4 passes with identical fixed-point output, spilling only dirty boundary voxels (`level > 1`) back to vanilla `LightEngine`.
 
 ### 2.5 Meshing, Occlusion, BitStorage & Compression
 - **Meshing & Client Occlusion (`meshing.rs`, `occlusion.rs`)**: 64-bit bitwise `VisGraph#resolve()`, $O(\text{palette})$ empty/buried `SectionCompiler` fast-path, and 0-JNI **Voxel Inscribed-Rect 3-Level AVX2 Hi-Z** (`128×72 → 32×18 → 8×5`, `SectionOcclusionGraphMixin` + non-Mixin `CremaOcclusionHelper` with 30-frame static-camera caching) using inscribed-sphere conservative rects + linear clip `w` depth (auto-gated when `< 8` solid occluders).
