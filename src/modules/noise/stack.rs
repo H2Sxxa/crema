@@ -484,6 +484,33 @@ unsafe fn eval_prepared_layers_column_avx2(
     }
 }
 
+/// Evaluates one `(iz, ix)` column through the selected kernel.
+///
+/// Keep this forced inline: the Rayon closure otherwise becomes an opaque call
+/// boundary that prevents LLVM from specializing the hot column loop.
+#[inline(always)]
+fn eval_prepared_column(
+    layers: &[PreparedLayer],
+    use_avx2: bool,
+    size_x: usize,
+    col_idx: usize,
+    col: &mut [f32],
+) {
+    let iz = col_idx / size_x;
+    let ix = col_idx % size_x;
+    if use_avx2 {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        // SAFETY: Runtime feature check confirmed AVX2 + FMA support.
+        unsafe {
+            eval_prepared_layers_column_avx2(layers, iz, ix, col);
+        }
+    } else {
+        for layer in layers {
+            eval_prepared_layer_column_scalar(layer, iz, ix, col);
+        }
+    }
+}
+
 /// Precomputed multi-octave Perlin tables for zero-allocation L1-hot 8-lane packet evaluation.
 #[derive(Clone, Copy)]
 pub(crate) struct FaceCarry {
@@ -703,34 +730,21 @@ pub fn add_noise_stack_to_volume_f32(
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     let use_avx2 = false;
 
-    let eval_col = |col_idx: usize, col: &mut [f32]| {
-        let iz = col_idx / size_x;
-        let ix = col_idx % size_x;
-        if use_avx2 {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            // SAFETY: Runtime feature check confirmed AVX2 + FMA support.
-            unsafe {
-                eval_prepared_layers_column_avx2(&prepared, iz, ix, col);
-            }
-        } else {
-            for layer in &prepared {
-                eval_prepared_layer_column_scalar(layer, iz, ix, col);
-            }
-        }
-    };
-
     let (_guard, par_pool) =
         crate::pool::enter_adaptive(total.saturating_mul(layers.len()) >= 2048 && size_x * size_z >= 4);
+
     if let Some(pool) = par_pool {
         pool.install(|| {
             values[..total]
                 .par_chunks_mut(size_y)
                 .enumerate()
-                .for_each(|(col_idx, col)| eval_col(col_idx, col));
+                .for_each(|(col_idx, col)| {
+                    eval_prepared_column(&prepared, use_avx2, size_x, col_idx, col);
+                });
         });
     } else {
         for (col_idx, col) in values[..total].chunks_mut(size_y).enumerate() {
-            eval_col(col_idx, col);
+            eval_prepared_column(&prepared, use_avx2, size_x, col_idx, col);
         }
     }
 }
