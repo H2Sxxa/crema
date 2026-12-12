@@ -338,7 +338,7 @@ pub(super) fn prepare_nodes<'a>(
             DagOp::Beardifier => match beardifier {
                 Some(data) => {
                     let mut buf = vec![0.0f32; total];
-                    if data.fill_grid(&mut buf, grid) {
+                    if data.fill_grid_zeroed(&mut buf, grid) {
                         prepared.push(PreparedNode::FullVolume(buf));
                     } else {
                         prepared.push(PreparedNode::Zero);

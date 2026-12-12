@@ -219,19 +219,22 @@ impl BeardifierData {
         self.affected.is_none() || (self.pieces.is_empty() && self.junctions.is_empty())
     }
 
-    pub(crate) fn fill_grid(&self, dst: &mut [f32], grid: VolumeGrid) -> bool {
+    /// Fills a grid whose backing buffer is already zeroed.
+    pub(crate) fn fill_grid_zeroed(&self, dst: &mut [f32], grid: VolumeGrid) -> bool {
         let Some(volume) = Volume::from_grid(grid) else {
             return false;
         };
-        self.fill_volume(dst, &volume)
+        self.fill_volume(dst, &volume, false)
     }
 
-    fn fill_volume(&self, dst: &mut [f32], volume: &Volume) -> bool {
+    fn fill_volume(&self, dst: &mut [f32], volume: &Volume, zero: bool) -> bool {
         let total = volume.total();
         if dst.len() < total {
             return false;
         }
-        dst[..total].fill(0.0);
+        if zero {
+            dst[..total].fill(0.0);
+        }
         if self.is_zero() {
             return true;
         }
@@ -874,7 +877,7 @@ fn sample_volume(
         if buffer_size as usize > dst.len() {
             return false;
         }
-        data.fill_volume(dst, &volume)
+        data.fill_volume(dst, &volume, true)
     })?;
     Ok(applied)
 }
