@@ -8,6 +8,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicLong;
 
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
@@ -27,6 +32,10 @@ import net.minecraft.world.level.levelgen.densityfunction.DensityBuffer;
 import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
 import net.minecraft.world.level.levelgen.densityfunction.DensitySamplerSet;
 import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
+import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
+import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
 /**
@@ -42,7 +51,7 @@ import net.minecraft.world.level.levelgen.synth.NormalNoise;
  * <pre>
  * java --enable-native-access=ALL-UNNAMED \
  *   -cp "target/bench;target/crema-universal.jar;$(cat target/bench/mc_classpath.txt)" \
- *   WorldgenSim --seed=20261212 --chunks=8 --rounds=3
+ *   WorldgenSim --seed=20261212 --chunks=8 --rounds=3 --threads=8 --beardifier=probe
  * </pre>
  */
 public final class WorldgenSim {
@@ -84,6 +93,7 @@ public final class WorldgenSim {
                 "seed=%d chunks=%dx%d rounds=%d warmup=%d mode=%s%n",
                 options.seed, options.chunks, options.chunks, options.rounds,
                 options.warmup, options.mode);
+        System.out.println("beardifier=" + options.beardifier);
         if (Boolean.getBoolean("crema.dump")) {
             System.out.println("finalDensity=" + settings.noiseRouter().finalDensity());
         }
@@ -97,7 +107,8 @@ public final class WorldgenSim {
         int mismatches = 0;
         boolean nativeAvailable = options.mode != Mode.JAVA;
         List<Chunk> chunks = createChunks(
-                randomState, settings, fluidPicker, options.chunks, nativeAvailable);
+                randomState, settings, fluidPicker, options.chunks, nativeAvailable,
+                options.beardifier);
         for (Chunk chunk : chunks) {
             if (nativeAvailable) {
                 nativeAvailable &= chunk.nativeSlot >= 0 || chunk.nativeSlot == -3;
@@ -121,7 +132,8 @@ public final class WorldgenSim {
 
         for (int i = 0; i < options.warmup; i++) {
             List<Chunk> fresh = createChunks(
-                    randomState, settings, fluidPicker, options.chunks, nativeAvailable);
+                    randomState, settings, fluidPicker, options.chunks, nativeAvailable,
+                    options.beardifier);
             for (Chunk chunk : fresh) {
                 chunk.sampleJava();
                 if (nativeAvailable) {
@@ -130,11 +142,26 @@ public final class WorldgenSim {
             }
         }
 
-        double[] javaPerChunk = new double[chunks.size()];
-        double[] nativePerChunk = new double[chunks.size()];
+        if (options.threads > 1) {
+            runParallel(randomState, settings, fluidPicker, options, nativeAvailable);
+        } else {
+            runSerial(randomState, settings, fluidPicker, options, nativeAvailable);
+        }
+        System.out.println("hash=" + chunks.get(0).hash());
+    }
+
+    private static void runSerial(
+            RandomState randomState,
+            NoiseGeneratorSettings settings,
+            Aquifer.FluidPicker fluidPicker,
+            Options options,
+            boolean nativeAvailable) throws Exception {
+        double[] javaPerChunk = new double[options.chunks * options.chunks];
+        double[] nativePerChunk = new double[options.chunks * options.chunks];
         for (int round = 0; round < options.rounds; round++) {
             List<Chunk> fresh = createChunks(
-                    randomState, settings, fluidPicker, options.chunks, nativeAvailable);
+                    randomState, settings, fluidPicker, options.chunks, nativeAvailable,
+                    options.beardifier);
             for (int i = 0; i < fresh.size(); i++) {
                 Chunk chunk = fresh.get(i);
                 javaPerChunk[i] += chunk.timeJava();
@@ -143,19 +170,131 @@ public final class WorldgenSim {
                 }
             }
         }
+        reportSingleThread(Stats.of(javaPerChunk, options.rounds), nativeAvailable
+                ? Stats.of(nativePerChunk, options.rounds) : null);
+    }
 
-        Stats javaStats = Stats.of(javaPerChunk, options.rounds);
+    private static void runParallel(
+            RandomState randomState,
+            NoiseGeneratorSettings settings,
+            Aquifer.FluidPicker fluidPicker,
+            Options options,
+            boolean nativeAvailable) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(options.threads, runnable -> {
+            Thread thread = new Thread(runnable, "worldgen-sim-worker");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            for (int i = 0; i < options.warmup; i++) {
+                runBatch(pool, createChunks(
+                        randomState, settings, fluidPicker, options.chunks, nativeAvailable,
+                        options.beardifier), false);
+                if (nativeAvailable) {
+                    runBatch(pool, createChunks(
+                            randomState, settings, fluidPicker, options.chunks, nativeAvailable,
+                            options.beardifier), true);
+                }
+            }
+            double[] javaBatchMs = measureBatches(
+                    pool, randomState, settings, fluidPicker, options, nativeAvailable, false);
+            double[] nativeBatchMs = nativeAvailable
+                    ? measureBatches(
+                            pool, randomState, settings, fluidPicker, options, nativeAvailable, true)
+                    : null;
+            int chunkCount = options.chunks * options.chunks;
+            reportParallel(
+                    Stats.of(batchPerChunk(javaBatchMs, chunkCount), 1),
+                    nativeBatchMs == null
+                            ? null
+                            : Stats.of(batchPerChunk(nativeBatchMs, chunkCount), 1),
+                    options.threads, chunkCount);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static double[] measureBatches(
+            ExecutorService pool,
+            RandomState randomState,
+            NoiseGeneratorSettings settings,
+            Aquifer.FluidPicker fluidPicker,
+            Options options,
+            boolean nativeAvailable,
+            boolean nativeMode) throws Exception {
+        double[] batches = new double[options.rounds];
+        for (int round = 0; round < options.rounds; round++) {
+            List<Chunk> fresh = createChunks(
+                    randomState, settings, fluidPicker, options.chunks, nativeAvailable,
+                    options.beardifier);
+            long start = System.nanoTime();
+            runBatch(pool, fresh, nativeMode);
+            batches[round] = (System.nanoTime() - start) / 1_000_000.0;
+        }
+        return batches;
+    }
+
+    private static void runBatch(ExecutorService pool, List<Chunk> chunks, boolean nativeMode)
+            throws Exception {
+        AtomicLong sink = new AtomicLong();
+        List<Callable<Void>> tasks = new ArrayList<>(chunks.size());
+        for (Chunk chunk : chunks) {
+            tasks.add(() -> {
+                if (nativeMode) {
+                    chunk.sampleNative();
+                } else {
+                    chunk.sampleJava();
+                }
+                sink.addAndGet(chunk.sink);
+                return null;
+            });
+        }
+        for (Future<Void> future : pool.invokeAll(tasks)) {
+            future.get();
+        }
+        if (sink.get() == Long.MIN_VALUE) {
+            throw new IllegalStateException("unreachable sink sentinel");
+        }
+    }
+
+    private static double[] batchPerChunk(double[] batches, int chunkCount) {
+        double[] values = new double[batches.length];
+        for (int i = 0; i < batches.length; i++) {
+            values[i] = batches[i] / chunkCount;
+        }
+        return values;
+    }
+
+    private static void reportSingleThread(Stats javaStats, Stats nativeStats) {
         System.out.printf(
                 "finalDensity Java:  median %.3f ms/chunk  p95 %.3f  min %.3f  max %.3f%n",
                 javaStats.medianMs, javaStats.p95Ms, javaStats.minMs, javaStats.maxMs);
-        if (nativeAvailable) {
-            Stats nativeStats = Stats.of(nativePerChunk, options.rounds);
+        if (nativeStats != null) {
             System.out.printf(
                     "finalDensity Native: median %.3f ms/chunk  p95 %.3f  min %.3f  max %.3f%n",
                     nativeStats.medianMs, nativeStats.p95Ms, nativeStats.minMs, nativeStats.maxMs);
             System.out.printf("speedup: %.3fx%n", javaStats.medianMs / nativeStats.medianMs);
         }
-        System.out.println("hash=" + chunks.get(0).hash());
+    }
+
+    private static void reportParallel(
+            Stats javaStats, Stats nativeStats, int threads, int chunkCount) {
+        double javaChunksPerSecond = 1000.0 / javaStats.medianMs;
+        System.out.printf(
+                "parallel threads=%d chunks/batch=%d%n", threads, chunkCount);
+        System.out.printf(
+                "finalDensity Java:  median %.3f ms/chunk  p95 %.3f  throughput %.2f chunks/s%n",
+                javaStats.medianMs, javaStats.p95Ms, javaChunksPerSecond);
+        if (nativeStats != null) {
+            double nativeChunksPerSecond = 1000.0 / nativeStats.medianMs;
+            System.out.printf(
+                    "finalDensity Native: median %.3f ms/chunk  p95 %.3f  throughput %.2f chunks/s%n",
+                    nativeStats.medianMs, nativeStats.p95Ms, nativeChunksPerSecond);
+            System.out.printf(
+                    "speedup: %.3fx  native throughput %.2f chunks/s%n",
+                    javaStats.medianMs / nativeStats.medianMs,
+                    nativeChunksPerSecond);
+        }
     }
 
     private static List<Chunk> createChunks(
@@ -163,12 +302,14 @@ public final class WorldgenSim {
             NoiseGeneratorSettings settings,
             Aquifer.FluidPicker fluidPicker,
             int count,
-            boolean withNative) throws Exception {
+            boolean withNative,
+            BeardifierMode beardifierMode) throws Exception {
         List<Chunk> chunks = new ArrayList<>();
         int half = count / 2;
         for (int cz = -half; cz < count - half; cz++) {
             for (int cx = -half; cx < count - half; cx++) {
-                Chunk chunk = Chunk.create(randomState, settings, fluidPicker, cx, cz);
+                Chunk chunk = Chunk.create(
+                        randomState, settings, fluidPicker, cx, cz, beardifierMode);
                 if (withNative) {
                     chunk.registerNative();
                 }
@@ -184,7 +325,8 @@ public final class WorldgenSim {
             NoiseGeneratorSettings settings,
             Aquifer.FluidPicker fluidPicker,
             String dumpName) throws Exception {
-        Chunk chunk = Chunk.create(randomState, settings, fluidPicker, 0, 0);
+        Chunk chunk = Chunk.create(
+                randomState, settings, fluidPicker, 0, 0, BeardifierMode.EMPTY);
         DensityVolume volume = chunk.volume;
         int size = volume.size();
         int failures = 0;
@@ -271,12 +413,19 @@ public final class WorldgenSim {
         BOTH
     }
 
+    private enum BeardifierMode {
+        EMPTY,
+        PROBE
+    }
+
     private static final class Options {
         long seed = 20261212L;
         int chunks = 8;
         int rounds = 3;
         int warmup = 3;
+        int threads = 1;
         Mode mode = Mode.BOTH;
+        BeardifierMode beardifier = BeardifierMode.EMPTY;
         boolean diagnose;
         String dumpName;
 
@@ -291,9 +440,15 @@ public final class WorldgenSim {
                     options.rounds = Integer.parseInt(arg.substring("--rounds=".length()));
                 } else if (arg.startsWith("--warmup=")) {
                     options.warmup = Integer.parseInt(arg.substring("--warmup=".length()));
+                } else if (arg.startsWith("--threads=")) {
+                    options.threads = Integer.parseInt(arg.substring("--threads=".length()));
                 } else if (arg.startsWith("--mode=")) {
                     options.mode = Mode.valueOf(
                             arg.substring("--mode=".length()).toUpperCase(java.util.Locale.ROOT));
+                } else if (arg.startsWith("--beardifier=")) {
+                    options.beardifier = BeardifierMode.valueOf(
+                            arg.substring("--beardifier=".length())
+                                    .toUpperCase(java.util.Locale.ROOT));
                 } else if (arg.equals("--diagnose")) {
                     options.diagnose = true;
                 } else if (arg.startsWith("--dump-name=")) {
@@ -302,8 +457,10 @@ public final class WorldgenSim {
                     throw new IllegalArgumentException("Unknown option: " + arg);
                 }
             }
-            if (options.chunks < 1 || options.rounds < 1 || options.warmup < 0) {
-                throw new IllegalArgumentException("chunks/rounds must be >= 1 and warmup >= 0");
+            if (options.chunks < 1 || options.rounds < 1 || options.warmup < 0
+                    || options.threads < 1 || options.threads > 256) {
+                throw new IllegalArgumentException(
+                        "chunks/rounds must be >= 1, warmup >= 0, threads 1..256");
             }
             return options;
         }
@@ -341,7 +498,8 @@ public final class WorldgenSim {
 
         static Chunk create(
                 RandomState randomState, NoiseGeneratorSettings settings,
-                Aquifer.FluidPicker fluidPicker, int chunkX, int chunkZ) throws Exception {
+                Aquifer.FluidPicker fluidPicker, int chunkX, int chunkZ,
+                BeardifierMode beardifierMode) throws Exception {
             NoiseSettings noiseSettings = settings.noiseSettings();
             DensityVolume volume = new DensityVolume(
                     16, noiseSettings.height(), 16,
@@ -349,7 +507,11 @@ public final class WorldgenSim {
                     noiseSettings.minY(),
                     new ChunkPos(chunkX, chunkZ).getMinBlockZ());
             NoiseChunk noiseChunk = new NoiseChunk(
-                    randomState, Beardifier.EMPTY, settings, fluidPicker,
+                    randomState,
+                    beardifierMode == BeardifierMode.EMPTY
+                            ? Beardifier.EMPTY
+                            : probeBeardifier(volume),
+                    settings, fluidPicker,
                     Blender.empty(), volume);
             DensitySamplerSet samplers = noiseChunk.cachingSamplers();
             DensitySampler.Bound bound = samplers.get(settings.noiseRouter().finalDensity());
@@ -481,6 +643,35 @@ public final class WorldgenSim {
             }
             return hash ^ sink;
         }
+    }
+
+    private static Beardifier probeBeardifier(DensityVolume volume) {
+        int minX = volume.minBlockX();
+        int minY = volume.minBlockY();
+        int minZ = volume.minBlockZ();
+        int maxX = volume.maxBlockX();
+        int maxY = volume.maxBlockY();
+        int maxZ = volume.maxBlockZ();
+        List<Beardifier.Rigid> pieces = List.of(
+                new Beardifier.Rigid(
+                        new BoundingBox(minX - 2, minY, minZ - 2, maxX + 2, maxY + 20, maxZ + 2),
+                        TerrainAdjustment.BURY, 1),
+                new Beardifier.Rigid(
+                        new BoundingBox(minX + 1, minY + 8, minZ + 1, maxX - 1, maxY - 8, maxZ - 1),
+                        TerrainAdjustment.BEARD_THIN, 0),
+                new Beardifier.Rigid(
+                        new BoundingBox(minX + 3, minY + 16, minZ + 3, maxX - 3, maxY - 16, maxZ - 3),
+                        TerrainAdjustment.BEARD_BOX, -1));
+        List<JigsawJunction> junctions = List.of(
+                new JigsawJunction(
+                        minX + 4, minY + 20, minZ + 4, 0,
+                        StructureTemplatePool.Projection.RIGID),
+                new JigsawJunction(
+                        maxX - 4, minY + 40, maxZ - 4, 0,
+                        StructureTemplatePool.Projection.TERRAIN_MATCHING));
+        BoundingBox affected = new BoundingBox(
+                minX - 30, minY, minZ - 30, maxX + 30, maxY + 30, maxZ + 30);
+        return new Beardifier(pieces, junctions, affected);
     }
 
     private static final class Stats {
