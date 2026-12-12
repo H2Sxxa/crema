@@ -24,7 +24,6 @@ fn apply_layer_scalar(
             cur_yi = yi;
             coeff = cell_faces(
                 &layer.p16,
-                &layer.gy_pair,
                 &column.dot,
                 column.u,
                 column.w,
@@ -196,7 +195,6 @@ impl<'a> PreparedNoiseStack<'a> {
             let (bot_xz, bot_y, top_xz, top_y) = if uniform {
                 let coeff = cell_faces(
                     &layer.p16,
-                    &layer.gy_pair,
                     &column.dot,
                     column.u,
                     column.w,
@@ -225,7 +223,6 @@ impl<'a> PreparedNoiseStack<'a> {
                         cur_yi = yi;
                         coeff = cell_faces(
                             &layer.p16,
-                            &layer.gy_pair,
                             &column.dot,
                             column.u,
                             column.w,

@@ -77,10 +77,10 @@ fn eval_prepared_layer_column_scalar(layer: &PreparedLayer, iz: usize, ix: usize
         let bot = if cached_face_y == yi {
             cached_face
         } else {
-            prepare_face(&layer.p16, &layer.gy_pair, &dot, u, w, px0, px1, yi, zi)
+            prepare_face(&layer.p16, &dot, u, w, px0, px1, yi, zi)
         };
         let top_y = (yi + 1) & 255;
-        let top = prepare_face(&layer.p16, &layer.gy_pair, &dot, u, w, px0, px1, top_y, zi);
+        let top = prepare_face(&layer.p16, &dot, u, w, px0, px1, top_y, zi);
         cached_face_y = top_y;
         cached_face = top;
 

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::super::perlin::{
-    GRAD_XF, GRAD_ZF, compute_fudge_y, lerp_f32, smoothstep_f32, wrap_coord,
+    GRAD_XF, GRAD_YF, GRAD_ZF, compute_fudge_y, lerp_f32, smoothstep_f32, wrap_coord,
 };
 use super::super::{NoiseScale, VolumeGrid};
 use super::NoiseLayerSpec;
@@ -49,7 +49,6 @@ impl AxisPrep {
 
 pub(super) struct PreparedLayer<'a> {
     pub(super) p16: &'a [u16; 512],
-    pub(super) gy_pair: &'a [[f32; 2]; 512],
     pub(super) amplitude: f32,
     pub(super) x: AxisPrep,
     pub(super) z: AxisPrep,
@@ -188,7 +187,6 @@ impl<'a> PreparedLayer<'a> {
         let y = prepare_y(layer, min_y, size_y, step_y, eff_y);
         Self {
             p16: &layer.p16,
-            gy_pair: &layer.gy_pair,
             amplitude: eff_amp,
             x,
             z,
@@ -241,7 +239,6 @@ pub(super) fn build_dot_tables(xf: f32, zf: f32, xf1: f32, zf1: f32) -> [[f32; 1
 #[inline(always)]
 pub(super) fn prepare_face(
     p16: &[u16; 512],
-    gy_pair: &[[f32; 2]; 512],
     dot: &[[f32; 16]; 4],
     u: f32,
     w: f32,
@@ -251,13 +248,13 @@ pub(super) fn prepare_face(
     zi: usize,
 ) -> [f32; 2] {
     let t = y_face & 255;
-    let ra = p16[px0 + t];
-    let rb = p16[px1 + t];
+    let ra = p16[px0 + t] as u32;
+    let rb = p16[px1 + t] as u32;
     let aa = (ra & 0xff) as usize + zi;
     let ba = (rb & 0xff) as usize + zi;
 
-    let qaa = p16[aa];
-    let qba = p16[ba];
+    let qaa = p16[aa] as u32;
+    let qba = p16[ba] as u32;
 
     let h00 = (qaa & 0xf) as usize;
     let h01 = ((qaa >> 8) & 0xf) as usize;
@@ -269,12 +266,10 @@ pub(super) fn prepare_face(
         lerp_f32(u, dot[0][h00], dot[1][h10]),
         lerp_f32(u, dot[2][h01], dot[3][h11]),
     );
-    let gy_a = gy_pair[aa];
-    let gy_b = gy_pair[ba];
     let y = lerp_f32(
         w,
-        lerp_f32(u, gy_a[0], gy_b[0]),
-        lerp_f32(u, gy_a[1], gy_b[1]),
+        lerp_f32(u, GRAD_YF[h00], GRAD_YF[h10]),
+        lerp_f32(u, GRAD_YF[h01], GRAD_YF[h11]),
     );
     [xz, y]
 }
@@ -327,7 +322,6 @@ impl ColumnLayer {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn cell_faces(
     p16: &[u16; 512],
-    gy_pair: &[[f32; 2]; 512],
     dot: &[[f32; 16]; 4],
     u: f32,
     w: f32,
@@ -343,10 +337,10 @@ pub(super) fn cell_faces(
     let bot = if state.cell != usize::MAX && (state.cell + 1) & 255 == yi {
         state.top
     } else {
-        prepare_face(p16, gy_pair, dot, u, w, px0, px1, yi, zi)
+        prepare_face(p16, dot, u, w, px0, px1, yi, zi)
     };
     let top_y = (yi + 1) & 255;
-    let top = prepare_face(p16, gy_pair, dot, u, w, px0, px1, top_y, zi);
+    let top = prepare_face(p16, dot, u, w, px0, px1, top_y, zi);
     *state = FaceCarry { cell: yi, bot, top };
     [bot[0], bot[1], top[0], top[1]]
 }

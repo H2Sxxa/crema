@@ -10,7 +10,6 @@ use crate::config::CremaModule;
 use crate::package::{pkg, root};
 use crate::stats;
 
-use super::perlin::GRAD_YF;
 use super::{NoiseScale, Vec3, VolumeGrid};
 
 mod cache;
@@ -37,9 +36,6 @@ pub struct NoiseLayerSpec {
     pub perm: [u8; 512],
     /// `p16[i] = perm[i] | (perm[i + 1] << 8)`: one load yields both corner hashes.
     p16: [u16; 512],
-    /// `[grad_y(perm[i]), grad_y(perm[i + 1])]`, folded once per layer so the
-    /// two Y-corner gradients arrive in a single 8-byte load.
-    gy_pair: [[f32; 2]; 512],
     pub offset_x: f64,
     pub offset_y: f64,
     pub offset_z: f64,
@@ -74,20 +70,10 @@ impl NoiseLayerSpec {
         }
         p16[511] = perm[511] as u16;
 
-        let mut gy_pair = [[0.0f32; 2]; 512];
-        for i in 0..511 {
-            gy_pair[i] = [
-                GRAD_YF[(perm[i] & 15) as usize],
-                GRAD_YF[(perm[i + 1] & 15) as usize],
-            ];
-        }
-        gy_pair[511] = [GRAD_YF[(perm[511] & 15) as usize]; 2];
-
         Self {
             id: Self::next_id(),
             perm,
             p16,
-            gy_pair,
             offset_x,
             offset_y,
             offset_z,
