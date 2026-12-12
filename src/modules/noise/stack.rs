@@ -230,8 +230,12 @@ struct PreparedLayer<'a> {
     /// Precomputed contiguous `(yi, start, end)` runs for branchless AVX2 inner loops.
     y_runs: Vec<(usize, usize, usize)>,
     yi: Vec<usize>,
-    /// `[yf_grad, smoothstep(yf)]`, packed so the apply loop loads both at once.
-    yv: Vec<[f32; 2]>,
+    /// Per-voxel Y fraction, stored separately for contiguous AVX2 loads.
+    yf: Vec<f32>,
+    /// Per-voxel smoothstep factor, stored separately for contiguous AVX2 loads.
+    v: Vec<f32>,
+    /// One flag per 8-lane packet: all lanes land in the same Y lattice cell.
+    uniform_cell: Vec<bool>,
 }
 
 impl<'a> PreparedLayer<'a> {
@@ -268,7 +272,8 @@ impl<'a> PreparedLayer<'a> {
         }
 
         let mut yi = Vec::with_capacity(size_y);
-        let mut yv = Vec::with_capacity(size_y);
+        let mut yf_out = Vec::with_capacity(size_y);
+        let mut v_out = Vec::with_capacity(size_y);
         match layer.fudge_y_scale {
             Some(fudge_scale) => {
                 for iy in 0..size_y {
@@ -278,8 +283,9 @@ impl<'a> PreparedLayer<'a> {
                     let y_frac = wy - y_floor;
                     let yf = y_frac as f32;
                     let y_fudged = (y_frac - compute_fudge_y(y_raw, y_frac, fudge_scale)) as f32;
-            yi.push((y_floor as i32 & 255) as usize);
-                    yv.push([y_fudged, smoothstep_f32(yf)]);
+                    yi.push((y_floor as i32 & 255) as usize);
+                    yf_out.push(y_fudged);
+                    v_out.push(smoothstep_f32(yf));
                 }
             }
             None => {
@@ -289,7 +295,8 @@ impl<'a> PreparedLayer<'a> {
                     let y_floor = wy.floor();
                     let yf = (wy - y_floor) as f32;
                     yi.push((y_floor as i32 & 255) as usize);
-                    yv.push([yf, smoothstep_f32(yf)]);
+                    yf_out.push(yf);
+                    v_out.push(smoothstep_f32(yf));
                 }
             }
         }
@@ -305,6 +312,21 @@ impl<'a> PreparedLayer<'a> {
             y_runs.push((cur_yi, run_start, run_end));
             run_start = run_end;
         }
+        let mut uniform_cell = Vec::with_capacity(size_y.div_ceil(8));
+        let max_y = size_y.saturating_sub(1);
+        let mut iy0 = 0usize;
+        while iy0 < size_y {
+            let first = yi[iy0.min(max_y)];
+            let mut uniform = true;
+            for lane in 1..8 {
+                if yi[(iy0 + lane).min(max_y)] != first {
+                    uniform = false;
+                    break;
+                }
+            }
+            uniform_cell.push(uniform);
+            iy0 += 8;
+        }
         Self {
             p16: &layer.p16,
             gy_pair: &layer.gy_pair,
@@ -317,7 +339,9 @@ impl<'a> PreparedLayer<'a> {
             w,
             y_runs,
             yi,
-            yv,
+            yf: yf_out,
+            v: v_out,
+            uniform_cell,
         }
     }
 }
@@ -382,7 +406,8 @@ fn prepare_face(
 #[inline(always)]
 fn apply_cell_coeff(
     col: &mut [f32],
-    yv_s: &[[f32; 2]],
+    yf_s: &[f32],
+    v_s: &[f32],
     amp: f32,
     start: usize,
     end: usize,
@@ -390,8 +415,9 @@ fn apply_cell_coeff(
 ) {
     let [bot_xz, bot_y, top_xz, top_y] = coeff;
     let dst_run = &mut col[start..end];
-    let yv_run = &yv_s[start..end];
-    for (dst, &[yf, v]) in dst_run.iter_mut().zip(yv_run) {
+    let yf_run = &yf_s[start..end];
+    let v_run = &v_s[start..end];
+    for ((dst, &yf), &v) in dst_run.iter_mut().zip(yf_run).zip(v_run) {
         let y_bot = bot_y.mul_add(yf, bot_xz);
         let y_top = top_y.mul_add(yf - 1.0, top_xz);
         let sample = v.mul_add(y_top - y_bot, y_bot);
@@ -402,21 +428,24 @@ fn apply_cell_coeff(
 #[inline(always)]
 fn apply_cell_coeff_pair(
     col: &mut [f32],
-    yv_s: &[[f32; 2]],
+    yf_s: &[f32],
+    v_s: &[f32],
     amp: f32,
     start: usize,
     coeff: [f32; 4],
 ) {
     let [bot_xz, bot_y, top_xz, top_y] = coeff;
 
-    let [yf0, v0] = yv_s[start];
+    let yf0 = yf_s[start];
+    let v0 = v_s[start];
     let y_bot0 = bot_y.mul_add(yf0, bot_xz);
     let y_top0 = top_y.mul_add(yf0 - 1.0, top_xz);
     let sample0 = v0.mul_add(y_top0 - y_bot0, y_bot0);
     col[start] = sample0.mul_add(amp, col[start]);
 
     let i1 = start + 1;
-    let [yf1, v1] = yv_s[i1];
+    let yf1 = yf_s[i1];
+    let v1 = v_s[i1];
     let y_bot1 = bot_y.mul_add(yf1, bot_xz);
     let y_top1 = top_y.mul_add(yf1 - 1.0, top_xz);
     let sample1 = v1.mul_add(y_top1 - y_bot1, y_bot1);
@@ -447,7 +476,8 @@ fn eval_prepared_layer_column_scalar(
     let px0 = (pair & 0xff) as usize;
     let px1 = (pair >> 8) as usize;
     let amp = layer.amplitude;
-    let yv_s = &layer.yv;
+    let yf_s = &layer.yf;
+    let v_s = &layer.v;
 
     let mut cached_face_y = usize::MAX;
     let mut cached_face = [0.0f32; 2];
@@ -464,9 +494,9 @@ fn eval_prepared_layer_column_scalar(
 
         let coeff = [bot[0], bot[1], top[0], top[1]];
         if end - start == 2 {
-            apply_cell_coeff_pair(col, yv_s, amp, start, coeff);
+            apply_cell_coeff_pair(col, yf_s, v_s, amp, start, coeff);
         } else {
-            apply_cell_coeff(col, yv_s, amp, start, end, coeff);
+            apply_cell_coeff(col, yf_s, v_s, amp, start, end, coeff);
         }
     }
 }
@@ -514,15 +544,96 @@ fn eval_prepared_column(
 /// Precomputed multi-octave Perlin tables for zero-allocation L1-hot 8-lane packet evaluation.
 #[derive(Clone, Copy)]
 pub(crate) struct FaceCarry {
-    pub(crate) y: usize,
-    pub(crate) face: [f32; 2],
+    /// Y lattice cell whose bottom/top faces are cached, or `usize::MAX`.
+    pub(crate) cell: usize,
+    pub(crate) bot: [f32; 2],
+    pub(crate) top: [f32; 2],
 }
 
 impl FaceCarry {
     pub(crate) const EMPTY: Self = Self {
-        y: usize::MAX,
-        face: [0.0; 2],
+        cell: usize::MAX,
+        bot: [0.0; 2],
+        top: [0.0; 2],
     };
+}
+
+/// Returns the four interpolation coefficients for one Y lattice cell.
+///
+/// `FaceCarry` keeps both faces of the current cell, so walking many packets
+/// inside a tall low-frequency cell prepares at most two faces per cell
+/// instead of two per packet.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn cell_faces(
+    p16: &[u16; 512],
+    gy_pair: &[[f32; 2]; 512],
+    dot: &[[f32; 16]; 4],
+    u: f32,
+    w: f32,
+    px0: usize,
+    px1: usize,
+    yi: usize,
+    zi: usize,
+    state: &mut FaceCarry,
+) -> [f32; 4] {
+    if state.cell == yi {
+        return [state.bot[0], state.bot[1], state.top[0], state.top[1]];
+    }
+    let bot = if state.cell != usize::MAX && (state.cell + 1) & 255 == yi {
+        state.top
+    } else {
+        prepare_face(p16, gy_pair, dot, u, w, px0, px1, yi, zi)
+    };
+    let top_y = (yi + 1) & 255;
+    let top = prepare_face(p16, gy_pair, dot, u, w, px0, px1, top_y, zi);
+    *state = FaceCarry {
+        cell: yi,
+        bot,
+        top,
+    };
+    [bot[0], bot[1], top[0], top[1]]
+}
+
+/// Scalar fallback for one layer over 8 (possibly clamped) Y lanes.
+#[inline(always)]
+fn apply_layer_scalar(
+    layer: &PreparedLayer,
+    column: &ColumnLayer,
+    iz: usize,
+    ys: &[usize; 8],
+    state: &mut FaceCarry,
+    out: &mut [f32; 8],
+) {
+    let zi = layer.zi[iz];
+    let mut cur_yi = usize::MAX;
+    let mut coeff = [0.0f32; 4];
+    for (lane, &iy) in ys.iter().enumerate() {
+        let yi = layer.yi[iy];
+        if yi != cur_yi {
+            cur_yi = yi;
+            coeff = cell_faces(
+                &layer.p16,
+                &layer.gy_pair,
+                &column.dot,
+                column.u,
+                column.w,
+                column.px0,
+                column.px1,
+                yi,
+                zi,
+                state,
+            );
+        }
+
+        let [bot_xz, bot_y, top_xz, top_y] = coeff;
+        let yf = layer.yf[iy];
+        let v = layer.v[iy];
+        let y_bot = bot_y.mul_add(yf, bot_xz);
+        let y_top = top_y.mul_add(yf - 1.0, top_xz);
+        let sample = v.mul_add(y_top - y_bot, y_bot);
+        out[lane] = sample.mul_add(column.amp, out[lane]);
+    }
 }
 
 pub struct PreparedNoiseStack<'a> {
@@ -555,7 +666,7 @@ impl ColumnLayer {
 
 impl<'a> PreparedNoiseStack<'a> {
     pub fn prepare(layers: &'a [NoiseLayerSpec], grid: VolumeGrid, scale: NoiseScale) -> Self {
-        let prepared = layers
+        let prepared: Vec<PreparedLayer<'_>> = layers
             .iter()
             .map(|l| PreparedLayer::prepare(l, grid, scale))
             .collect();
@@ -626,46 +737,8 @@ impl<'a> PreparedNoiseStack<'a> {
             (iy0 + 6).min(max_y),
             (iy0 + 7).min(max_y),
         ];
-
         for (layer_idx, layer) in self.layers.iter().enumerate() {
-            let column = &columns[layer_idx];
-            let u = column.u;
-            let zi = layer.zi[iz];
-            let w = column.w;
-            let dot = &column.dot;
-            let px0 = column.px0;
-            let px1 = column.px1;
-            let amp = column.amp;
-
-            let mut cur_yi = usize::MAX;
-            let state = &mut carry[layer_idx];
-            let mut coeff = [0.0f32; 4];
-
-            for lane in 0..8 {
-                let iy = ys[lane];
-                let yi = layer.yi[iy];
-                if yi != cur_yi {
-                    cur_yi = yi;
-                    let bot = if state.y == yi {
-                        state.face
-                    } else {
-                        prepare_face(&layer.p16, &layer.gy_pair, dot, u, w, px0, px1, yi, zi)
-                    };
-                    let top_y = (yi + 1) & 255;
-                    let top =
-                        prepare_face(&layer.p16, &layer.gy_pair, dot, u, w, px0, px1, top_y, zi);
-                    state.y = top_y;
-                    state.face = top;
-                    coeff = [bot[0], bot[1], top[0], top[1]];
-                }
-
-                let [bot_xz, bot_y, top_xz, top_y] = coeff;
-                let [yf, v] = layer.yv[iy];
-                let y_bot = bot_y.mul_add(yf, bot_xz);
-                let y_top = top_y.mul_add(yf - 1.0, top_xz);
-                let sample = v.mul_add(y_top - y_bot, y_bot);
-                out[lane] = sample.mul_add(amp, out[lane]);
-            }
+            apply_layer_scalar(layer, &columns[layer_idx], iz, &ys, &mut carry[layer_idx], &mut out);
         }
         out
     }
@@ -679,7 +752,117 @@ impl<'a> PreparedNoiseStack<'a> {
         carry: &mut [FaceCarry],
         columns: &[ColumnLayer],
     ) -> [f32; 8] {
-        self.eval_packet8_inner(iz, iy0, carry, columns)
+        use std::arch::x86_64::{
+            _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_setzero_ps,
+            _mm256_storeu_ps, _mm256_sub_ps,
+        };
+
+        let mut out = [0.0f32; 8];
+        if self.size_y == 0 {
+            return out;
+        }
+        let max_y = self.size_y - 1;
+        let ys: [usize; 8] = [
+            iy0.min(max_y),
+            (iy0 + 1).min(max_y),
+            (iy0 + 2).min(max_y),
+            (iy0 + 3).min(max_y),
+            (iy0 + 4).min(max_y),
+            (iy0 + 5).min(max_y),
+            (iy0 + 6).min(max_y),
+            (iy0 + 7).min(max_y),
+        ];
+
+        let mut acc = _mm256_setzero_ps();
+        let mut in_vec = true;
+        for (layer_idx, layer) in self.layers.iter().enumerate() {
+            let column = &columns[layer_idx];
+            let full_packet = iy0 + 8 <= self.size_y;
+            let uniform = full_packet && layer.uniform_cell[iy0 >> 3];
+            if !full_packet {
+                if in_vec {
+                    unsafe { _mm256_storeu_ps(out.as_mut_ptr(), acc) };
+                    in_vec = false;
+                }
+                apply_layer_scalar(layer, column, iz, &ys, &mut carry[layer_idx], &mut out);
+                continue;
+            }
+            if !in_vec {
+                acc = unsafe { _mm256_loadu_ps(out.as_ptr()) };
+                in_vec = true;
+            }
+            let zi = layer.zi[iz];
+            let (bot_xz, bot_y, top_xz, top_y) = if uniform {
+                let coeff = cell_faces(
+                    &layer.p16,
+                    &layer.gy_pair,
+                    &column.dot,
+                    column.u,
+                    column.w,
+                    column.px0,
+                    column.px1,
+                    layer.yi[iy0],
+                    zi,
+                    &mut carry[layer_idx],
+                );
+                (
+                    _mm256_set1_ps(coeff[0]),
+                    _mm256_set1_ps(coeff[1]),
+                    _mm256_set1_ps(coeff[2]),
+                    _mm256_set1_ps(coeff[3]),
+                )
+            } else {
+                let mut bot_xz = [0.0f32; 8];
+                let mut bot_y = [0.0f32; 8];
+                let mut top_xz = [0.0f32; 8];
+                let mut top_y = [0.0f32; 8];
+                let mut cur_yi = usize::MAX;
+                let mut coeff = [0.0f32; 4];
+                for lane in 0..8 {
+                    let yi = layer.yi[iy0 + lane];
+                    if yi != cur_yi {
+                        cur_yi = yi;
+                        coeff = cell_faces(
+                            &layer.p16,
+                            &layer.gy_pair,
+                            &column.dot,
+                            column.u,
+                            column.w,
+                            column.px0,
+                            column.px1,
+                            yi,
+                            zi,
+                            &mut carry[layer_idx],
+                        );
+                    }
+                    bot_xz[lane] = coeff[0];
+                    bot_y[lane] = coeff[1];
+                    top_xz[lane] = coeff[2];
+                    top_y[lane] = coeff[3];
+                }
+                unsafe {
+                    (
+                        _mm256_loadu_ps(bot_xz.as_ptr()),
+                        _mm256_loadu_ps(bot_y.as_ptr()),
+                        _mm256_loadu_ps(top_xz.as_ptr()),
+                        _mm256_loadu_ps(top_y.as_ptr()),
+                    )
+                }
+            };
+            let sample = unsafe {
+                let yf = _mm256_loadu_ps(layer.yf.as_ptr().add(iy0));
+                let v = _mm256_loadu_ps(layer.v.as_ptr().add(iy0));
+                let y_bot = _mm256_fmadd_ps(bot_y, yf, bot_xz);
+                let y_top =
+                    _mm256_fmadd_ps(top_y, _mm256_sub_ps(yf, _mm256_set1_ps(1.0)), top_xz);
+                _mm256_fmadd_ps(v, _mm256_sub_ps(y_top, y_bot), y_bot)
+            };
+            acc = _mm256_fmadd_ps(sample, _mm256_set1_ps(column.amp), acc);
+        }
+        if in_vec {
+            unsafe { _mm256_storeu_ps(out.as_mut_ptr(), acc) };
+        }
+        out
     }
 
     /// Evaluates 8 contiguous Y voxels starting at `iy0` (clamping tail lanes to
@@ -693,6 +876,7 @@ impl<'a> PreparedNoiseStack<'a> {
         carry: &mut [FaceCarry],
         columns: &[ColumnLayer],
     ) -> [f32; 8] {
+        debug_assert_eq!(iy0 % 8, 0, "uniform_cell is indexed by packet");
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if self.use_avx2 {
             // SAFETY: Runtime feature check confirmed AVX2 + FMA support.
