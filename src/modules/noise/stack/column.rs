@@ -58,18 +58,16 @@ fn apply_cell_coeff_pair(
 /// equivalent to `Mth.lerp3`.
 #[inline(always)]
 fn eval_prepared_layer_column_scalar(layer: &PreparedLayer, iz: usize, ix: usize, col: &mut [f32]) {
-    let xi = layer.xi[ix];
-    let xf = layer.xf[ix];
-    let u = layer.u[ix];
-    let zi = layer.zi[iz];
-    let zf = layer.zf[iz];
-    let w = layer.w[iz];
-    let dot = build_dot_tables(xf, zf, xf - 1.0, zf - 1.0);
+    let x = layer.x.get(ix);
+    let z = layer.z.get(iz);
+    let dot = build_dot_tables(x.f, z.f, x.f - 1.0, z.f - 1.0);
 
-    let pair = layer.p16[xi];
+    let pair = layer.p16[x.i];
     let px0 = (pair & 0xff) as usize;
     let px1 = (pair >> 8) as usize;
     let amp = layer.amplitude;
+    let zi = z.i;
+    let (u, w) = (x.u, z.u);
     let yf_s = &layer.y.yf;
     let v_s = &layer.y.v;
 

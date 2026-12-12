@@ -22,16 +22,37 @@ pub(super) struct PreparedLayerY {
     pub(super) uniform_cell: Vec<bool>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct AxisEntry {
+    pub(super) i: usize,
+    pub(super) f: f32,
+    pub(super) u: f32,
+}
+
+pub(super) enum AxisPrep {
+    Scalar(AxisEntry),
+    Table(Vec<AxisEntry>),
+}
+
+impl AxisPrep {
+    #[inline(always)]
+    pub(super) fn get(&self, index: usize) -> AxisEntry {
+        match self {
+            Self::Scalar(entry) => {
+                debug_assert_eq!(index, 0);
+                *entry
+            }
+            Self::Table(entries) => entries[index],
+        }
+    }
+}
+
 pub(super) struct PreparedLayer<'a> {
     pub(super) p16: &'a [u16; 512],
     pub(super) gy_pair: &'a [[f32; 2]; 512],
     pub(super) amplitude: f32,
-    pub(super) xi: Vec<usize>,
-    pub(super) xf: Vec<f32>,
-    pub(super) u: Vec<f32>,
-    pub(super) zi: Vec<usize>,
-    pub(super) zf: Vec<f32>,
-    pub(super) w: Vec<f32>,
+    pub(super) x: AxisPrep,
+    pub(super) z: AxisPrep,
     pub(super) y: Arc<PreparedLayerY>,
 }
 
@@ -161,44 +182,40 @@ impl<'a> PreparedLayer<'a> {
         let eff_y = scale.y * layer.frequency;
         let eff_amp = scale.amplitude * layer.amplitude;
 
-        let mut xi = Vec::with_capacity(size_x);
-        let mut xf = Vec::with_capacity(size_x);
-        let mut u = Vec::with_capacity(size_x);
-        for ix in 0..size_x {
-            let wx = wrap_coord((min_x + (ix as i32) * step_x) as f64 * eff_xz) + layer.offset_x;
-            let x_floor = wx.floor();
-            let f = (wx - x_floor) as f32;
-            xi.push((x_floor as i32 & 255) as usize);
-            xf.push(f);
-            u.push(smoothstep_f32(f));
-        }
-
-        let mut zi = Vec::with_capacity(size_z);
-        let mut zf = Vec::with_capacity(size_z);
-        let mut w = Vec::with_capacity(size_z);
-        for iz in 0..size_z {
-            let wz = wrap_coord((min_z + (iz as i32) * step_z) as f64 * eff_xz) + layer.offset_z;
-            let z_floor = wz.floor();
-            let f = (wz - z_floor) as f32;
-            zi.push((z_floor as i32 & 255) as usize);
-            zf.push(f);
-            w.push(smoothstep_f32(f));
-        }
+        let x = build_axis(size_x, min_x, step_x, eff_xz, layer.offset_x);
+        let z = build_axis(size_z, min_z, step_z, eff_xz, layer.offset_z);
 
         let y = prepare_y(layer, min_y, size_y, step_y, eff_y);
         Self {
             p16: &layer.p16,
             gy_pair: &layer.gy_pair,
             amplitude: eff_amp,
-            xi,
-            xf,
-            u,
-            zi,
-            zf,
-            w,
+            x,
+            z,
             y,
         }
     }
+}
+
+fn build_axis(size: usize, min: i32, step: i32, eff: f64, offset: f64) -> AxisPrep {
+    let entry = |index: usize| {
+        let coord = wrap_coord((min + (index as i32) * step) as f64 * eff) + offset;
+        let floor = coord.floor();
+        let f = (coord - floor) as f32;
+        AxisEntry {
+            i: (floor as i32 & 255) as usize,
+            f,
+            u: smoothstep_f32(f),
+        }
+    };
+    if size == 1 {
+        return AxisPrep::Scalar(entry(0));
+    }
+    let mut entries = Vec::with_capacity(size);
+    for index in 0..size {
+        entries.push(entry(index));
+    }
+    AxisPrep::Table(entries)
 }
 
 /// Per-column X/Z gradient dot products. For a fixed `(ix, iz)` the X/Z

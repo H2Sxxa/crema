@@ -15,7 +15,7 @@ fn apply_layer_scalar(
     state: &mut FaceCarry,
     out: &mut [f32; 8],
 ) {
-    let zi = layer.zi[iz];
+    let zi = layer.z.get(iz).i;
     let mut cur_yi = usize::MAX;
     let mut coeff = [0.0f32; 4];
     for (lane, &iy) in ys.iter().take(lanes).enumerate() {
@@ -83,15 +83,15 @@ impl<'a> PreparedNoiseStack<'a> {
     pub(crate) fn fill_column_state(&self, iz: usize, ix: usize, out: &mut [ColumnLayer]) {
         debug_assert!(out.len() >= self.layers.len());
         for (dst, layer) in out.iter_mut().zip(&self.layers) {
-            let xf = layer.xf[ix];
-            let zf = layer.zf[iz];
-            let pair = layer.p16[layer.xi[ix]];
+            let x = layer.x.get(ix);
+            let z = layer.z.get(iz);
+            let pair = layer.p16[x.i];
             *dst = ColumnLayer {
-                dot: super::prepare::build_dot_tables(xf, zf, xf - 1.0, zf - 1.0),
+                dot: super::prepare::build_dot_tables(x.f, z.f, x.f - 1.0, z.f - 1.0),
                 px0: (pair & 0xff) as usize,
                 px1: (pair >> 8) as usize,
-                u: layer.u[ix],
-                w: layer.w[iz],
+                u: x.u,
+                w: z.u,
                 amp: layer.amplitude,
             };
         }
@@ -192,7 +192,7 @@ impl<'a> PreparedNoiseStack<'a> {
                 acc = unsafe { _mm256_loadu_ps(out.as_ptr()) };
                 in_vec = true;
             }
-            let zi = layer.zi[iz];
+            let zi = layer.z.get(iz).i;
             let (bot_xz, bot_y, top_xz, top_y) = if uniform {
                 let coeff = cell_faces(
                     &layer.p16,
