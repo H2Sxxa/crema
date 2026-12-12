@@ -3,6 +3,7 @@
 //! Each module can be independently enabled or disabled via [`crate::config::CremaConfig`].
 
 pub mod biome;
+pub mod beardifier;
 pub mod bitstorage;
 pub mod compression;
 pub mod density_vm;

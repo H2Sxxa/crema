@@ -45,3 +45,8 @@ Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native 
 - **Adaptive Rayon Scheduler (`pool.rs`)**: Tracks concurrent native calls via `ACTIVE_NATIVE_TASKS`; fans out onto a bounded `crema-worker` pool (reserving cores for client rendering) on single-chunk bursts and runs sequentially on the caller's thread when MC's `Worker-Main-*` pool is already busy across chunks.
 - **BitStorage (`bitstorage.rs`)**: Specialized 4/5/6/8-bit SWAR unpack (`unpack_bit_storage_raw`), zero-GC histogram count, and fused multi-heightmap priming (`HeightmapPrimeMixin`).
 - **Compression (`compression.rs`)**: Pure-Rust `zlib-rs` SIMD deflate/inflate with safepoint-safe zero-copy off-heap Netty direct `ByteBuf` paths (`CompressionMixin`, `CompressionDecoderMixin`) and region storage (`RegionDecompressMixin`, `RegionCompressMixin`).
+
+### 2.6 Structure Beardifier (`src/modules/beardifier.rs`)
+- **Hook**: `BeardifierMixin` cancels `Beardifier#sampleVolume(SamplerContext, DensityBuffer, DensityVolume)` at `HEAD` and runs the whole volume natively.
+- **Volume Snapshot**: Copies the immutable piece/junction lists and `BEARD_KERNEL` once per volume (cheap, bounded to 4,096 entries), hoists piece bounds out of the Y loop, and writes straight into the `DensityBuffer` backing `float[]` through one array critical section.
+- **Fallback**: Non-intersecting `affectedBox`, empty lists, unknown `TerrainAdjustment`, malformed volumes, or any JNI error return `false`, so vanilla evaluates the volume unchanged. Parity probe: `bench/BeardifierProbe.java`, 5 cases, bit-exact against `sampleValueUnchecked`.

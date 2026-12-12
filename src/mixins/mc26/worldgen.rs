@@ -97,6 +97,42 @@ pub mod mc26_density_dag_mixin {
     }
 }
 
+#[mocha_class(pkg!("mixin/mc26/BeardifierMixin"))]
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.levelgen.Beardifier"],
+})]
+pub mod mc26_beardifier_mixin {
+    use crate::bindings::mixin::{
+        At, CallbackInfo, Inject, Mc26DensityBuffer, Mc26DensityVolume, Mc26SamplerContext, Mixin,
+    };
+    use crate::config::CremaConfig;
+    use crate::modules::beardifier;
+
+    pub fn new() {}
+
+    #[annotate(Inject {
+        method: &["sampleVolume(Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)V"],
+        at: vec![At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_sample_beardifier_volume(
+        &self,
+        _context: Mc26SamplerContext,
+        buffer: Mc26DensityBuffer,
+        volume: Mc26DensityVolume,
+        ci: CallbackInfo,
+    ) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::noise_enabled() {
+                if beardifier::sample_beardifier_volume_object(self, buffer, volume) {
+                    CallbackInfo::cancel(ci);
+                }
+            }
+        }
+    }
+}
+
 #[mocha_class(pkg!("mixin/mc26/NoiseStackMixin"))]
 #[annotate(Mixin {
     targets: &[

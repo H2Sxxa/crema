@@ -115,6 +115,28 @@ object-entry path for context-guard full volumes. `NativeMethodSample`
 attributes the whole Rust execution to that frame, so it is kernel time for
 those volumes, not pure FFM/JNI switching. Do not quote it as bridge overhead.
 
+### 2.2 Beardifier volume (2026-12-12)
+
+`Beardifier#sampleVolume` walks every piece and junction once per output
+voxel. The native path snapshots the piece list once per volume and writes
+directly into the `DensityBuffer` array. Measured with
+`bench/BeardifierProbe.java` on a `16×384×16` full volume with four
+`TerrainAdjustment` variants plus two jigsaw junctions:
+
+| Workload | Java | Native | Speedup |
+|---|---:|---:|---:|
+| Beardifier `16×384×16` | 2.72 ms | 0.58 ms | **4.67x** |
+| Beardifier `16×384×16` (repeat run) | 2.40 ms | 0.49 ms | **4.87x** |
+
+All five probe cases (`full`, `clipped`, `stepped`, `empty`, `outside`) are
+bit-exact against a per-voxel `sampleValueUnchecked` reference:
+
+```bash
+"$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED \
+    -cp "target/bench${CP_SEP}target/crema-universal-bench.jar${CP_SEP}${MC_JAR}${CP_SEP}${MC_LIBS}" \
+    BeardifierProbe
+```
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
