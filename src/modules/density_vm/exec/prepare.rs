@@ -9,12 +9,14 @@ use crate::modules::noise::{NoiseScale, PreparedNoiseStack, Vec3, VolumeGrid};
 
 use super::super::ir::{CompiledDag, DagOp};
 use super::eval_compiled_dag;
-use super::interp::PreparedInterpolated;
+use super::interp::{InterpGeometry, PreparedInterpGroup, PreparedInterpolated};
 
 pub(super) enum PreparedNode<'a> {
     None,
     Zero,
     InterpolatedCoarse(PreparedInterpolated),
+    InterpGroupLeader(Arc<PreparedInterpGroup>),
+    InterpGroupMember,
     FullVolume(Vec<f32>),
     NoiseStack(PreparedNoiseStack<'a>),
 }
@@ -340,5 +342,55 @@ pub(super) fn prepare_nodes<'a>(
             _ => prepared.push(PreparedNode::None),
         }
     }
+    group_interpolated(&mut prepared);
     prepared
+}
+
+/// Merges interpolated nodes that share an identical coarse lattice into one
+/// interleaved 8-lane lattice evaluated by a single AVX2 pass.
+fn group_interpolated(prepared: &mut [PreparedNode<'_>]) {
+    let mut groups: HashMap<InterpGeometry, Vec<usize>> = HashMap::new();
+    for (idx, node) in prepared.iter().enumerate() {
+        if let PreparedNode::InterpolatedCoarse(pi) = node {
+            if pi.use_avx2() {
+                groups.entry(pi.geometry()).or_default().push(idx);
+            }
+        }
+    }
+    for idxs in groups.into_values() {
+        if idxs.len() < 2 || idxs.len() > 8 {
+            continue;
+        }
+        let mut combined = Vec::new();
+        let mut columns = Vec::new();
+        let mut y = None;
+        let mut use_avx2 = false;
+        for (member, &idx) in idxs.iter().enumerate() {
+            let pi = match std::mem::replace(&mut prepared[idx], PreparedNode::None) {
+                PreparedNode::InterpolatedCoarse(pi) => pi,
+                _ => continue,
+            };
+            if member == 0 {
+                let len = pi.coarse().len();
+                combined = vec![0.0f32; len * 8];
+                columns = pi.columns().to_vec();
+                y = Some(pi.y().clone());
+                use_avx2 = pi.use_avx2();
+            }
+            for (point, &value) in pi.coarse().iter().enumerate() {
+                combined[point * 8 + member] = value;
+            }
+        }
+        let group = Arc::new(PreparedInterpGroup::new(
+            Arc::new(combined),
+            columns,
+            y.expect("group leader"),
+            idxs.clone(),
+            use_avx2,
+        ));
+        prepared[idxs[0]] = PreparedNode::InterpGroupLeader(group);
+        for &idx in &idxs[1..] {
+            prepared[idx] = PreparedNode::InterpGroupMember;
+        }
+    }
 }

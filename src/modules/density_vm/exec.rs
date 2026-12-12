@@ -107,7 +107,7 @@ pub(crate) fn eval_compiled_dag(
     } else {
         vec![(0, size_y, root_plan.expect("non-column plan"))]
     };
-    let slab_steps: Vec<Vec<DagStep>> = slabs
+    let mut slab_steps: Vec<Vec<DagStep>> = slabs
         .iter()
         .map(|(_, _, plan)| {
             if plan.const_root.is_some() {
@@ -147,6 +147,43 @@ pub(crate) fn eval_compiled_dag(
     };
 
     let prepared = prepare_nodes(dag, grid, &union_live, total, beardifier);
+
+    // A grouped interpolated node is emitted once at its leader register. If
+    // per-slab liveness kept only a non-leader member, force the leader into
+    // that slab's program so the group still produces the live member.
+    let group_members: Vec<(usize, Vec<usize>)> = prepared
+        .iter()
+        .enumerate()
+        .filter_map(|(reg, node)| match node {
+            PreparedNode::InterpGroupLeader(group) => Some((reg, group.members().to_vec())),
+            _ => None,
+        })
+        .collect();
+    if !group_members.is_empty() {
+        for steps in &mut slab_steps {
+            if steps.is_empty() {
+                continue;
+            }
+            let mut present = vec![false; num_insts];
+            for step in steps.iter() {
+                if let DagStep::Inst(reg) = step {
+                    present[*reg] = true;
+                }
+            }
+            for (leader, members) in &group_members {
+                if present[*leader] {
+                    continue;
+                }
+                if let Some(pos) = steps
+                    .iter()
+                    .position(|step| matches!(step, DagStep::Inst(reg) if members.contains(reg)))
+                {
+                    steps.insert(pos, DagStep::Inst(*leader));
+                    present[*leader] = true;
+                }
+            }
+        }
+    }
 
     let max_noise_layers = dag
         .insts
@@ -262,6 +299,13 @@ pub(crate) fn eval_compiled_dag(
                                     }
                                     DagStep::Inst(r) => r,
                                 };
+                                if let PreparedNode::InterpGroupLeader(group) = &prepared[r] {
+                                    group.eval_packet8_into(col_idx, iy0, size_y, &mut slots);
+                                    continue;
+                                }
+                                if matches!(prepared[r], PreparedNode::InterpGroupMember) {
+                                    continue;
+                                }
                                 let out_pkt = packet_ctx.eval(
                                     r,
                                     iy0,
@@ -296,6 +340,13 @@ pub(crate) fn eval_compiled_dag(
                                         }
                                         DagStep::Inst(r) => r,
                                     };
+                                    if let PreparedNode::InterpGroupLeader(group) = &prepared[r] {
+                                        group.eval_packet8_into(col_idx, iy0, size_y, &mut slots);
+                                        continue;
+                                    }
+                                    if matches!(prepared[r], PreparedNode::InterpGroupMember) {
+                                        continue;
+                                    }
                                     let out_pkt = packet_ctx.eval(
                                         r,
                                         iy0,
