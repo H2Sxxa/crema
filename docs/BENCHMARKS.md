@@ -348,6 +348,28 @@ was rejected: `eval_coarse_column` repeats `PreparedNoiseStack::prepare` per
 column, and the measured result was 20-25% slower (2.03-2.06 ms/chunk) than
 evaluating the whole 5x7x5 coarse grid once.
 
+### 2.9 BEARD_BOX AVX2 (2026-12-13)
+
+The remaining scalar `BEARD_BOX` rigid-piece branch now evaluates eight Y lanes
+at a time. Inside a box the kernel offset is constant across Y, so the kernel
+value is broadcast with `_mm256_set1_ps`; when the clipped range starts at
+offset 0 and the offset grows exactly with the lane index, the eight kernel
+entries are loaded with `_mm256_loadu_ps`. Other alignments and stepped volumes
+keep the scalar loop. `fastInvSqrt` runs in two 4-lane double halves and `/ 2.0`
+uses `_mm256_div_ps`, so no FMA contraction changes the f32 result.
+
+| Workload | Java | Native | Speedup | Parity |
+|---|---:|---:|---:|---:|
+| BeardifierProbe `16x384x16` | 2.230 ms | **0.167 ms** | **13.37x** | 5 cases, 0 mismatches |
+| full volume, 1 thread | 3.401 ms/chunk | **1.506 ms/chunk** | **2.258x** | 256 chunks, 0 mismatches |
+| full volume, 16 threads | 0.517 ms/chunk | **0.141 ms/chunk** | **3.667x** | 256 chunks, 0 mismatches |
+
+Native 16-thread throughput is **7,090 chunks/s**, up from 6,277-6,651 chunks/s
+in 2.8; the single-thread median drops from 1.638-1.672 to 1.506 ms/chunk, and
+the isolated probe from 0.288 to 0.167 ms. An empty-beardifier run measures
+1.34-1.38 ms/chunk, so the remaining Beardifier cost is roughly 0.13-0.17
+ms/chunk of the staged density pass.
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
