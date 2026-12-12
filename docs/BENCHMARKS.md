@@ -103,12 +103,15 @@ difference between `by_hash` and `by_slot` at `1×1×1`, so the identity-hash
 scan and `Arc` clone are not the dominant cost; the kernel and per-volume
 setup are.
 
-Current trace smoke (radius 128, 289 chunks): `22,508` native + `20` fallback
-volumes = **77.9 volumes/chunk**. All 20 fallbacks are full `16×384×16`
-Beardifier volumes (`1.8%` of voxels, `0.089%` of calls). At `25.5 ns` per
-by-hash call, the fast-path boundary is about **1.99 µs/chunk**; a single
-`16×49×16` kernel is `436 µs` and a `16×384×16` kernel is `2.86 ms`, so the
-boundary is **0.0009–0.0058%** of kernel time. It is not the limiter.
+A pre-Beardifier trace smoke (radius 128, 289 chunks) reported `22,508` native
++ `20` fallback volumes = **77.9 volumes/chunk**. Those 20 fallbacks were full
+`16×384×16` Beardifier volumes; the Beardifier context node is now native, so
+they no longer return to vanilla. At `25.5 ns` per by-hash call, the fast-path
+boundary is about **1.99 µs/chunk**; a single `16×49×16` kernel is `436 µs`
+and a `16×384×16` kernel is `2.86 ms`, so the boundary is
+**0.0009–0.0058%** of kernel time. It is not the limiter. Re-run with
+`trace_enabled = true` to confirm the current fallback count; only active
+blending or non-`Beardifier` context overrides should remain.
 
 The JFR `eval_bound_density_dag_object` self time (`6.12%`) is the JNI
 object-entry path for context-guard full volumes. `NativeMethodSample`
@@ -119,7 +122,8 @@ those volumes, not pure FFM/JNI switching. Do not quote it as bridge overhead.
 
 `Beardifier#sampleVolume` walks every piece and junction once per output
 voxel. The native path snapshots the piece list once per volume and writes
-directly into the `DensityBuffer` array. Measured with
+directly into the `DensityBuffer` array; the same `BeardifierData` snapshot is
+also consumed by `DagOp::Beardifier` inside compiled density DAGs. Measured with
 `bench/BeardifierProbe.java` on a `16×384×16` full volume with four
 `TerrainAdjustment` variants plus two jigsaw junctions:
 
@@ -135,6 +139,48 @@ bit-exact against a per-voxel `sampleValueUnchecked` reference:
 "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED \
     -cp "target/bench${CP_SEP}target/crema-universal-bench.jar${CP_SEP}${MC_JAR}${CP_SEP}${MC_LIBS}" \
     BeardifierProbe
+```
+
+### 2.3 Real Overworld `finalDensity` simulation (2026-12-12)
+
+`bench/WorldgenSim.java` builds the real MC 26.3 Overworld `RandomState` and
+samples `finalDensity` through Java and native on identical chunks. It verifies
+parity before timing. This isolates the **density-sampling stage**; it does not
+include surface rules, carvers, features, or lighting, so these numbers are not
+end-to-end CPS.
+
+Configuration: `seed=20261212`, `16×16 = 256` chunks, `7` timed rounds,
+`4` warmup rounds, non-empty `--beardifier=probe` (`BURY`, `BEARD_THIN`,
+`BEARD_BOX`, two jigsaw junctions). All runs used `RAYON_NUM_THREADS=1` and
+were executed sequentially; no two Java benchmark processes overlapped. The
+table reports the median of three independent runs per thread count. Java
+medians varied by roughly `0.48–0.68 ms/chunk` between runs, so the speedup
+column inherits that process-level noise; native `ms/chunk` and throughput are
+stable to about `5–10%`.
+
+| Caller threads | Java ms/chunk | Native ms/chunk | Speedup | Native chunks/s |
+|---:|---:|---:|---:|---:|
+| 8 | 0.673 | **0.321** | **2.068x** | 3,118 |
+| 16 | 0.629 | **0.209** | **3.018x** | 4,782 |
+| 32 | 0.512 | **0.201** | **2.581x** | 4,976 |
+
+The 8→16 thread step raises native throughput by ~53%; 16→32 is nearly
+saturated (+4%).
+An empty-beardifier smoke run (`64` chunks) measured Java `2.779 ms/chunk`,
+native `1.206 ms/chunk`, about **2.305x**. Treat the non-empty result as the
+representative one, since real structure-heavy chunks exercise the native
+Beardifier node.
+
+Reproduce (JDK 25 required for MC 26.3):
+
+```powershell
+$cp = "target\bench;target\crema-universal.jar;" +
+    (Get-Content target\bench\mc_classpath.txt -Raw).Trim()
+& "$env:JAVA_HOME\bin\javac.exe" -cp $cp -d target\bench bench\WorldgenSim.java
+$env:RAYON_NUM_THREADS = "1"
+& "$env:JAVA_HOME\bin\java.exe" --enable-native-access=ALL-UNNAMED -cp $cp `
+    WorldgenSim --seed=20261212 --chunks=16 --rounds=7 --warmup=4 `
+    --threads=16 --beardifier=probe
 ```
 
 ---
