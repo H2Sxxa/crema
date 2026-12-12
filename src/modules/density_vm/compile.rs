@@ -233,7 +233,7 @@ fn compile_node<'local>(
 
 struct CachedDag {
     id_hash: i32,
-    sampler_ref: GlobalRef,
+    sampler_ref: Arc<GlobalRef>,
     dag: Option<Arc<CompiledDag>>,
 }
 
@@ -336,7 +336,7 @@ fn find_cached_dag<'a>(
     // Clone matching `GlobalRef` handles (`Arc` refcount bump, zero JNI) and release
     // `DAG_CACHE` before calling `env.is_same_object`, so no JNI call ever blocks on a
     // JVM safepoint while holding `DAG_CACHE`.
-    let candidates: Vec<(GlobalRef, Option<Arc<CompiledDag>>)> = {
+    let candidates: Vec<(Arc<GlobalRef>, Option<Arc<CompiledDag>>)> = {
         let cache = dag_cache().read().unwrap_or_else(|e| e.into_inner());
         cache
             .iter()
@@ -379,13 +379,16 @@ fn compile_and_cache<'a>(
                     let sampler_class =
                         jclass_name(env, sampler).unwrap_or_else(|_| "unknown".to_owned());
                     eprintln!(
-                        "[crema] compiled DensitySampler DAG #{} ({}): {} ops ({} 2D-hoisted, {} interpolated, {} x64-JIT kernels)",
+                        "[crema] compiled DensitySampler DAG #{} ({}): {} ops ({} 2D-hoisted, {} interpolated, {} x64-JIT kernels, blend={} beard={} checks={})",
                         n + 1,
                         sampler_class,
                         state.insts.len(),
                         hoisted_2d_count,
                         interp_count,
                         jit_kernels.len(),
+                        state.has_blend_density,
+                        state.has_beardifier,
+                        state.context_checks.len(),
                     );
                 }
             }
@@ -413,6 +416,7 @@ fn compile_and_cache<'a>(
     };
 
     if let Ok(sampler_ref) = env.new_global_ref(sampler) {
+        let sampler_ref = Arc::new(sampler_ref);
         let evicted = {
             let mut cache = dag_cache().write().unwrap_or_else(|e| e.into_inner());
             let evicted = if cache.len() >= 128 {

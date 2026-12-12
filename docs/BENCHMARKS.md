@@ -461,6 +461,84 @@ An isolated `--verify-timed` run also compiles the current real Overworld
 `finalDensity` DAG as 16 ops (1 2D-hoisted, 5 interpolated, 1 x64-JIT kernel)
 with no fallback nodes. These remain density-stage numbers, not end-to-end CPS.
 
+### 2.12 Per-column heightmap simulation and context-free bound path (2026-12-13)
+
+Vanilla heightmap generation (`NoiseBasedChunkGenerator#iterateNoiseColumn`)
+builds a fresh `NoiseChunk` for every XZ column with a `1 x height x 1` volume,
+a **null** `Beardifier`, `Blender.empty()`, and the Overworld `finalDensity`
+bound. `bench/WorldgenHeightmapSim.java` replays that exact pattern headlessly
+and verifies every column against Java before timing.
+
+The defaults match vanilla (`--beardifier=null`). `--shared-chunks` reuses one
+Bound per chunk (the older column pattern), `--end-to-end` moves `NoiseChunk`
+construction, bound lookup, sampling, and `close()` inside the timed region,
+and `--verify-timed` reruns parity over exactly the coordinates used by warmup
+and timed rounds, then exits without timing.
+
+Configuration: `seed=20261212`, `4x4 = 16` chunks, `16x16 = 256` columns per
+chunk, 7 timed rounds, 3 warmup rounds, `RAYON_NUM_THREADS=1`, JDK 25. Rows are
+the median of three independent processes; the first run after replacing the
+jar is excluded from the native range when Windows Defender scans the new file.
+
+| Workload | Java ms/chunk | Native ms/chunk | Speedup |
+|---|---:|---:|---:|
+| fresh chunk per column, null beardifier | 46.9–49.5 | **2.9–3.0** | **15.9–16.1x** |
+| one shared chunk, null beardifier | 29.2–29.6 | **1.67–1.72** | **17.0–17.7x** |
+| fresh chunk per column, empty beardifier | 46.6 | **3.23** | **14.4x** |
+| fresh chunk per column, probe beardifier | 55.6 | 43.9 | 1.27x |
+
+The `probe` row is a context-guard stress case, not vanilla heightmap behavior:
+vanilla passes `null`, and every probe column snapshots a non-empty
+`BeardifierData`. It is kept only to exercise the guarded path.
+
+`--end-to-end` with the null beardifier splits the fixed cost from the kernel:
+
+| Phase | Java ms/chunk | Native ms/chunk |
+|---|---:|---:|
+| construct `NoiseChunk` | 10.7–12.1 | 10.7–12.1 |
+| `cachingSamplers().get(finalDensity)` | 0.01–0.02 | 0.01–0.02 |
+| sample `1 x height x 1` | 47.5–52.8 | **2.8–4.1** |
+| `NoiseChunk.close()` | 0.01 | 0.01 |
+| **total** | **58–65** | **13.7–15.9** |
+
+The density kernel is about **17x** faster, but the heightmap stage end-to-end
+is only **4.0–4.3x** because Java `NoiseChunk` construction costs about
+`11 ms/chunk` and is identical on both paths. That construction is now the
+dominant fixed cost; further kernel work alone cannot move the end-to-end
+number much.
+
+The context-free path behind these numbers:
+
+- A fresh `SamplerContext` with a null `Beardifier` and no `Blender` entry is
+  resolved directly to `Native(None)`, bypassing the guard cache's linear
+  identity scan and global-ref store.
+- `Bound.sampler`, `Bound.context`, and `SamplerContext.getField` now use cached
+  `JClass` / `JFieldID` / `JMethodID` handles with unchecked JNI reads.
+- `CachedDag.sampler_ref` is an `Arc<GlobalRef>`, so an identity-cache scan no
+  longer performs `NewGlobalRef` / `DeleteGlobalRef` per candidate.
+- A 256-slot identity-hash ring only retains a `Bound` after its second
+  sighting. Per-column bounds are sampled once and never allocate a global ref;
+  actual cache hits still verify object identity.
+
+For fresh columns, the null-context shortcut moved native sampling from about
+`3.6` to `3.2 ms/chunk`; the bound ring then measured `2.77` vs `3.09 ms/chunk`
+in an A/B pass. Process noise is roughly `±10%`, so treat the ring as removing
+global-ref/GC churn rather than a guaranteed percentage.
+
+Reproduce (the `--verify-timed` pass runs separately from the timing pass):
+
+```powershell
+$env:JAVA_HOME = "C:\SDK\Java\Zulu\25"
+$cp = "target\bench;target\crema-universal.jar;" +
+    (Get-Content target\bench\mc_classpath.txt -Raw).Trim()
+& "$env:JAVA_HOME\bin\javac.exe" -cp $cp -d target\bench `
+    bench\WorldgenHeightmapSim.java
+$env:RAYON_NUM_THREADS = "1"
+& "$env:JAVA_HOME\bin\java.exe" --enable-native-access=ALL-UNNAMED -cp $cp `
+    WorldgenHeightmapSim --seed=20261212 --chunks=4 --rounds=7 --warmup=3 `
+    --end-to-end
+```
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
