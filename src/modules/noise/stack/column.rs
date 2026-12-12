@@ -70,12 +70,12 @@ fn eval_prepared_layer_column_scalar(layer: &PreparedLayer, iz: usize, ix: usize
     let px0 = (pair & 0xff) as usize;
     let px1 = (pair >> 8) as usize;
     let amp = layer.amplitude;
-    let yf_s = &layer.yf;
-    let v_s = &layer.v;
+    let yf_s = &layer.y.yf;
+    let v_s = &layer.y.v;
 
     let mut cached_face_y = usize::MAX;
     let mut cached_face = [0.0f32; 2];
-    for &(yi, start, end) in &layer.y_runs {
+    for &(yi, start, end) in &layer.y.y_runs {
         let bot = if cached_face_y == yi {
             cached_face
         } else {

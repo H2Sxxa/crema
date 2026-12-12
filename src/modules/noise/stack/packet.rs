@@ -19,7 +19,7 @@ fn apply_layer_scalar(
     let mut cur_yi = usize::MAX;
     let mut coeff = [0.0f32; 4];
     for (lane, &iy) in ys.iter().take(lanes).enumerate() {
-        let yi = layer.yi[iy];
+        let yi = layer.y.yi[iy];
         if yi != cur_yi {
             cur_yi = yi;
             coeff = cell_faces(
@@ -37,8 +37,8 @@ fn apply_layer_scalar(
         }
 
         let [bot_xz, bot_y, top_xz, top_y] = coeff;
-        let yf = layer.yf[iy];
-        let v = layer.v[iy];
+        let yf = layer.y.yf[iy];
+        let v = layer.y.v[iy];
         let y_bot = bot_y.mul_add(yf, bot_xz);
         let y_top = top_y.mul_add(yf - 1.0, top_xz);
         let sample = v.mul_add(y_top - y_bot, y_bot);
@@ -171,7 +171,7 @@ impl<'a> PreparedNoiseStack<'a> {
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             let column = &columns[layer_idx];
             let full_packet = iy0 + 8 <= self.size_y;
-            let uniform = full_packet && layer.uniform_cell[iy0 >> 3];
+            let uniform = full_packet && layer.y.uniform_cell[iy0 >> 3];
             if !full_packet {
                 if in_vec {
                     unsafe { _mm256_storeu_ps(out.as_mut_ptr(), acc) };
@@ -202,7 +202,7 @@ impl<'a> PreparedNoiseStack<'a> {
                     column.w,
                     column.px0,
                     column.px1,
-                    layer.yi[iy0],
+                    layer.y.yi[iy0],
                     zi,
                     &mut carry[layer_idx],
                 );
@@ -220,7 +220,7 @@ impl<'a> PreparedNoiseStack<'a> {
                 let mut cur_yi = usize::MAX;
                 let mut coeff = [0.0f32; 4];
                 for lane in 0..8 {
-                    let yi = layer.yi[iy0 + lane];
+                    let yi = layer.y.yi[iy0 + lane];
                     if yi != cur_yi {
                         cur_yi = yi;
                         coeff = cell_faces(
@@ -251,8 +251,8 @@ impl<'a> PreparedNoiseStack<'a> {
                 }
             };
             let sample = unsafe {
-                let yf = _mm256_loadu_ps(layer.yf.as_ptr().add(iy0));
-                let v = _mm256_loadu_ps(layer.v.as_ptr().add(iy0));
+                let yf = _mm256_loadu_ps(layer.y.yf.as_ptr().add(iy0));
+                let v = _mm256_loadu_ps(layer.y.v.as_ptr().add(iy0));
                 let y_bot = _mm256_fmadd_ps(bot_y, yf, bot_xz);
                 let y_top = _mm256_fmadd_ps(top_y, _mm256_sub_ps(yf, _mm256_set1_ps(1.0)), top_xz);
                 _mm256_fmadd_ps(v, _mm256_sub_ps(y_top, y_bot), y_bot)

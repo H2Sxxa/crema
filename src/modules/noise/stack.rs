@@ -3,6 +3,7 @@
 
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical_mut};
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaModule;
@@ -32,6 +33,7 @@ const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 /// (or standalone `PerlinNoise` / `SmearedPerlinNoise`).
 #[derive(Clone)]
 pub struct NoiseLayerSpec {
+    pub id: u64,
     pub perm: [u8; 512],
     /// `p16[i] = perm[i] | (perm[i + 1] << 8)`: one load yields both corner hashes.
     p16: [u16; 512],
@@ -48,6 +50,11 @@ pub struct NoiseLayerSpec {
 }
 
 impl NoiseLayerSpec {
+    fn next_id() -> u64 {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub fn from_perms_256(
         perms_256: &[u8; 256],
         offset_x: f64,
@@ -77,6 +84,7 @@ impl NoiseLayerSpec {
         gy_pair[511] = [GRAD_YF[(perm[511] & 15) as usize]; 2];
 
         Self {
+            id: Self::next_id(),
             perm,
             p16,
             gy_pair,

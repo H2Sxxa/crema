@@ -1,11 +1,26 @@
 //! Per-layer coordinate tables and Y-lattice face preparation shared by the
 //! full-column and packet evaluators.
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
 use super::super::perlin::{
     GRAD_XF, GRAD_ZF, compute_fudge_y, lerp_f32, smoothstep_f32, wrap_coord,
 };
 use super::super::{NoiseScale, VolumeGrid};
 use super::NoiseLayerSpec;
+
+pub(super) struct PreparedLayerY {
+    /// Precomputed contiguous `(yi, start, end)` runs for branchless AVX2 inner loops.
+    pub(super) y_runs: Vec<(usize, usize, usize)>,
+    pub(super) yi: Vec<usize>,
+    /// Per-voxel Y fraction, stored separately for contiguous AVX2 loads.
+    pub(super) yf: Vec<f32>,
+    /// Per-voxel smoothstep factor, stored separately for contiguous AVX2 loads.
+    pub(super) v: Vec<f32>,
+    /// One flag per 8-lane packet: all lanes land in the same Y lattice cell.
+    pub(super) uniform_cell: Vec<bool>,
+}
 
 pub(super) struct PreparedLayer<'a> {
     pub(super) p16: &'a [u16; 512],
@@ -17,15 +32,124 @@ pub(super) struct PreparedLayer<'a> {
     pub(super) zi: Vec<usize>,
     pub(super) zf: Vec<f32>,
     pub(super) w: Vec<f32>,
-    /// Precomputed contiguous `(yi, start, end)` runs for branchless AVX2 inner loops.
-    pub(super) y_runs: Vec<(usize, usize, usize)>,
-    pub(super) yi: Vec<usize>,
-    /// Per-voxel Y fraction, stored separately for contiguous AVX2 loads.
-    pub(super) yf: Vec<f32>,
-    /// Per-voxel smoothstep factor, stored separately for contiguous AVX2 loads.
-    pub(super) v: Vec<f32>,
-    /// One flag per 8-lane packet: all lanes land in the same Y lattice cell.
-    pub(super) uniform_cell: Vec<bool>,
+    pub(super) y: Arc<PreparedLayerY>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct YCacheKey {
+    id: u64,
+    min_y: i32,
+    size_y: usize,
+    step_y: i32,
+    eff_y: u64,
+}
+
+const Y_CACHE_CAPACITY: usize = 128;
+
+thread_local! {
+    static Y_CACHE: RefCell<Vec<(YCacheKey, Arc<PreparedLayerY>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn prepare_y(
+    layer: &NoiseLayerSpec,
+    min_y: i32,
+    size_y: usize,
+    step_y: i32,
+    eff_y: f64,
+) -> Arc<PreparedLayerY> {
+    let key = YCacheKey {
+        id: layer.id,
+        min_y,
+        size_y,
+        step_y,
+        eff_y: eff_y.to_bits(),
+    };
+    Y_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(index) = cache.iter().rposition(|(cached, _)| *cached == key) {
+            let entry = cache.remove(index);
+            let y = entry.1.clone();
+            cache.push(entry);
+            return y;
+        }
+        let y = Arc::new(compute_y(layer, min_y, size_y, step_y, eff_y));
+        if cache.len() >= Y_CACHE_CAPACITY {
+            cache.remove(0);
+        }
+        cache.push((key, y.clone()));
+        y
+    })
+}
+
+fn compute_y(
+    layer: &NoiseLayerSpec,
+    min_y: i32,
+    size_y: usize,
+    step_y: i32,
+    eff_y: f64,
+) -> PreparedLayerY {
+    let mut yi = Vec::with_capacity(size_y);
+    let mut yf_out = Vec::with_capacity(size_y);
+    let mut v_out = Vec::with_capacity(size_y);
+    match layer.fudge_y_scale {
+        Some(fudge_scale) => {
+            for iy in 0..size_y {
+                let y_raw = (min_y + (iy as i32) * step_y) as f64 * eff_y;
+                let wy = wrap_coord(y_raw) + layer.offset_y;
+                let y_floor = wy.floor();
+                let y_frac = wy - y_floor;
+                let yf = y_frac as f32;
+                let y_fudged = (y_frac - compute_fudge_y(y_raw, y_frac, fudge_scale)) as f32;
+                yi.push((y_floor as i32 & 255) as usize);
+                yf_out.push(y_fudged);
+                v_out.push(smoothstep_f32(yf));
+            }
+        }
+        None => {
+            for iy in 0..size_y {
+                let wy = wrap_coord((min_y + (iy as i32) * step_y) as f64 * eff_y) + layer.offset_y;
+                let y_floor = wy.floor();
+                let yf = (wy - y_floor) as f32;
+                yi.push((y_floor as i32 & 255) as usize);
+                yf_out.push(yf);
+                v_out.push(smoothstep_f32(yf));
+            }
+        }
+    }
+
+    let mut y_runs: Vec<(usize, usize, usize)> = Vec::with_capacity(size_y.min(64));
+    let mut run_start = 0usize;
+    while run_start < size_y {
+        let cur_yi = yi[run_start];
+        let mut run_end = run_start + 1;
+        while run_end < size_y && yi[run_end] == cur_yi {
+            run_end += 1;
+        }
+        y_runs.push((cur_yi, run_start, run_end));
+        run_start = run_end;
+    }
+    let mut uniform_cell = Vec::with_capacity(size_y.div_ceil(8));
+    let max_y = size_y.saturating_sub(1);
+    let mut iy0 = 0usize;
+    while iy0 < size_y {
+        let first = yi[iy0.min(max_y)];
+        let mut uniform = true;
+        for lane in 1..8 {
+            if yi[(iy0 + lane).min(max_y)] != first {
+                uniform = false;
+                break;
+            }
+        }
+        uniform_cell.push(uniform);
+        iy0 += 8;
+    }
+    PreparedLayerY {
+        y_runs,
+        yi,
+        yf: yf_out,
+        v: v_out,
+        uniform_cell,
+    }
 }
 
 impl<'a> PreparedLayer<'a> {
@@ -61,62 +185,7 @@ impl<'a> PreparedLayer<'a> {
             w.push(smoothstep_f32(f));
         }
 
-        let mut yi = Vec::with_capacity(size_y);
-        let mut yf_out = Vec::with_capacity(size_y);
-        let mut v_out = Vec::with_capacity(size_y);
-        match layer.fudge_y_scale {
-            Some(fudge_scale) => {
-                for iy in 0..size_y {
-                    let y_raw = (min_y + (iy as i32) * step_y) as f64 * eff_y;
-                    let wy = wrap_coord(y_raw) + layer.offset_y;
-                    let y_floor = wy.floor();
-                    let y_frac = wy - y_floor;
-                    let yf = y_frac as f32;
-                    let y_fudged = (y_frac - compute_fudge_y(y_raw, y_frac, fudge_scale)) as f32;
-                    yi.push((y_floor as i32 & 255) as usize);
-                    yf_out.push(y_fudged);
-                    v_out.push(smoothstep_f32(yf));
-                }
-            }
-            None => {
-                for iy in 0..size_y {
-                    let wy =
-                        wrap_coord((min_y + (iy as i32) * step_y) as f64 * eff_y) + layer.offset_y;
-                    let y_floor = wy.floor();
-                    let yf = (wy - y_floor) as f32;
-                    yi.push((y_floor as i32 & 255) as usize);
-                    yf_out.push(yf);
-                    v_out.push(smoothstep_f32(yf));
-                }
-            }
-        }
-
-        let mut y_runs: Vec<(usize, usize, usize)> = Vec::with_capacity(size_y.min(64));
-        let mut run_start = 0usize;
-        while run_start < size_y {
-            let cur_yi = yi[run_start];
-            let mut run_end = run_start + 1;
-            while run_end < size_y && yi[run_end] == cur_yi {
-                run_end += 1;
-            }
-            y_runs.push((cur_yi, run_start, run_end));
-            run_start = run_end;
-        }
-        let mut uniform_cell = Vec::with_capacity(size_y.div_ceil(8));
-        let max_y = size_y.saturating_sub(1);
-        let mut iy0 = 0usize;
-        while iy0 < size_y {
-            let first = yi[iy0.min(max_y)];
-            let mut uniform = true;
-            for lane in 1..8 {
-                if yi[(iy0 + lane).min(max_y)] != first {
-                    uniform = false;
-                    break;
-                }
-            }
-            uniform_cell.push(uniform);
-            iy0 += 8;
-        }
+        let y = prepare_y(layer, min_y, size_y, step_y, eff_y);
         Self {
             p16: &layer.p16,
             gy_pair: &layer.gy_pair,
@@ -127,11 +196,7 @@ impl<'a> PreparedLayer<'a> {
             zi,
             zf,
             w,
-            y_runs,
-            yi,
-            yf: yf_out,
-            v: v_out,
-            uniform_cell,
+            y,
         }
     }
 }
