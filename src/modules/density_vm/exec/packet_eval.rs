@@ -11,6 +11,22 @@ use super::super::scalar::{
 };
 use super::prepare::PreparedNode;
 
+/// Loads eight Y-contiguous samples. Interior packets become one 32-byte copy;
+/// only the clamped tail falls back to per-lane indexing.
+#[inline(always)]
+fn load_packet8(buf: &[f32], base: usize, iy0: usize, size_y: usize) -> [f32; 8] {
+    let mut out = [0.0f32; 8];
+    if iy0 + 8 <= size_y {
+        out.copy_from_slice(&buf[base + iy0..base + iy0 + 8]);
+    } else {
+        let last = size_y - 1;
+        for (lane, dst) in out.iter_mut().enumerate() {
+            *dst = buf[base + (iy0 + lane).min(last)];
+        }
+    }
+    out
+}
+
 pub(super) struct PacketCtx<'a, 'p> {
     pub(super) dag: &'a CompiledDag,
     pub(super) prepared: &'p [PreparedNode<'a>],
@@ -45,24 +61,12 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
         let dag = self.dag;
         match &dag.insts[r].op {
             DagOp::Beardifier => match &self.prepared[r] {
-                PreparedNode::FullVolume(buf) => {
-                    let mut p = [0.0f32; 8];
-                    for lane in 0..8 {
-                        p[lane] = buf[col_base + (iy0 + lane).min(max_y)];
-                    }
-                    p
-                }
+                PreparedNode::FullVolume(buf) => load_packet8(buf, col_base, iy0, size_y),
                 _ => [0.0f32; 8],
             },
             DagOp::Interpolated { .. } => match &self.prepared[r] {
                 PreparedNode::InterpolatedCoarse(pi) => pi.eval_packet8(col_idx, iy0, size_y),
-                PreparedNode::FullVolume(buf) => {
-                    let mut p = [0.0f32; 8];
-                    for lane in 0..8 {
-                        p[lane] = buf[col_base + (iy0 + lane).min(max_y)];
-                    }
-                    p
-                }
+                PreparedNode::FullVolume(buf) => load_packet8(buf, col_base, iy0, size_y),
                 _ => [0.0f32; 8],
             },
             DagOp::Slice {
@@ -80,11 +84,7 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
                     if fixed_y.is_some() {
                         [buf[base]; 8]
                     } else {
-                        let mut p = [0.0f32; 8];
-                        for lane in 0..8 {
-                            p[lane] = buf[base + (iy0 + lane).min(max_y)];
-                        }
-                        p
+                        load_packet8(buf, base, iy0, size_y)
                     }
                 }
                 _ => [0.0f32; 8],
@@ -103,13 +103,7 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
                         &columns[base..base + layers.len()],
                     )
                 }
-                PreparedNode::FullVolume(buf) => {
-                    let mut p = [0.0f32; 8];
-                    for lane in 0..8 {
-                        p[lane] = buf[col_base + (iy0 + lane).min(max_y)];
-                    }
-                    p
-                }
+                PreparedNode::FullVolume(buf) => load_packet8(buf, col_base, iy0, size_y),
                 _ => {
                     let mut p = [0.0f32; 8];
                     for lane in 0..8 {
