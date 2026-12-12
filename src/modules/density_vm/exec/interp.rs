@@ -1,5 +1,7 @@
 //! Compact on-the-fly trilinear interpolation for `InterpolatedFunction$Sampler`.
 
+use std::sync::Arc;
+
 use crate::modules::noise::{VolumeGrid, lerp_f32};
 
 /// Per-column constants for 8-lane trilinear interpolation.
@@ -14,7 +16,7 @@ struct InterpColumn {
 }
 
 pub(super) struct PreparedInterpolated {
-    coarse: Vec<f32>,
+    coarse: Arc<Vec<f32>>,
     columns: Vec<InterpColumn>,
     cy0: Vec<usize>,
     cy1: Vec<usize>,
@@ -24,7 +26,7 @@ pub(super) struct PreparedInterpolated {
 
 impl PreparedInterpolated {
     pub(super) fn prepare(
-        coarse: Vec<f32>,
+        coarse: Arc<Vec<f32>>,
         coarse_grid: VolumeGrid,
         dst_grid: VolumeGrid,
         cell_xz: usize,

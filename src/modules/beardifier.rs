@@ -161,6 +161,7 @@ impl Volume {
 /// Immutable per-chunk beardifier description shared by the volume entrypoint
 /// and native density-DAG nodes.
 pub(crate) struct BeardifierData {
+    pub(crate) id: u64,
     affected: Option<Bounds>,
     pieces: Vec<Piece>,
     junctions: Vec<Junction>,
@@ -168,6 +169,11 @@ pub(crate) struct BeardifierData {
 }
 
 impl BeardifierData {
+    fn next_id() -> u64 {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub(crate) fn read(
         env: &mut JNIEnv<'_>,
         beardifier: &JObject<'_>,
@@ -182,6 +188,7 @@ impl BeardifierData {
         };
         if affected.is_none() {
             return Ok(Self {
+                id: Self::next_id(),
                 affected,
                 pieces: Vec::new(),
                 junctions: Vec::new(),
@@ -196,6 +203,7 @@ impl BeardifierData {
             beard_kernel(env)?
         };
         Ok(Self {
+            id: Self::next_id(),
             affected,
             pieces,
             junctions,

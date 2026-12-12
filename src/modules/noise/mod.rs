@@ -17,7 +17,7 @@ pub use simplex::*;
 pub use stack::*;
 
 /// Generic 3D vector for grid coordinates, sizes, offsets, and scales.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Vec3<T> {
     pub x: T,
     pub y: T,
@@ -32,7 +32,7 @@ impl<T> Vec3<T> {
 }
 
 /// 3D sampling grid descriptor matching Minecraft's `DensityVolume`.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct VolumeGrid {
     pub size: Vec3<usize>,
     pub min: Vec3<i32>,
