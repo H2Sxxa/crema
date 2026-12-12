@@ -602,13 +602,14 @@ fn apply_layer_scalar(
     column: &ColumnLayer,
     iz: usize,
     ys: &[usize; 8],
+    lanes: usize,
     state: &mut FaceCarry,
     out: &mut [f32; 8],
 ) {
     let zi = layer.zi[iz];
     let mut cur_yi = usize::MAX;
     let mut coeff = [0.0f32; 4];
-    for (lane, &iy) in ys.iter().enumerate() {
+    for (lane, &iy) in ys.iter().take(lanes).enumerate() {
         let yi = layer.yi[iy];
         if yi != cur_yi {
             cur_yi = yi;
@@ -726,6 +727,7 @@ impl<'a> PreparedNoiseStack<'a> {
         if self.size_y == 0 {
             return out;
         }
+        let lanes = (self.size_y - iy0).min(8);
         let max_y = self.size_y - 1;
         let ys: [usize; 8] = [
             iy0.min(max_y),
@@ -738,7 +740,15 @@ impl<'a> PreparedNoiseStack<'a> {
             (iy0 + 7).min(max_y),
         ];
         for (layer_idx, layer) in self.layers.iter().enumerate() {
-            apply_layer_scalar(layer, &columns[layer_idx], iz, &ys, &mut carry[layer_idx], &mut out);
+            apply_layer_scalar(
+                layer,
+                &columns[layer_idx],
+                iz,
+                &ys,
+                lanes,
+                &mut carry[layer_idx],
+                &mut out,
+            );
         }
         out
     }
@@ -761,6 +771,7 @@ impl<'a> PreparedNoiseStack<'a> {
         if self.size_y == 0 {
             return out;
         }
+        let lanes = (self.size_y - iy0).min(8);
         let max_y = self.size_y - 1;
         let ys: [usize; 8] = [
             iy0.min(max_y),
@@ -784,7 +795,15 @@ impl<'a> PreparedNoiseStack<'a> {
                     unsafe { _mm256_storeu_ps(out.as_mut_ptr(), acc) };
                     in_vec = false;
                 }
-                apply_layer_scalar(layer, column, iz, &ys, &mut carry[layer_idx], &mut out);
+                apply_layer_scalar(
+                    layer,
+                    column,
+                    iz,
+                    &ys,
+                    lanes,
+                    &mut carry[layer_idx],
+                    &mut out,
+                );
                 continue;
             }
             if !in_vec {
