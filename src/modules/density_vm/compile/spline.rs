@@ -107,6 +107,7 @@ pub(super) fn compile_sub_dag<'local>(
         }
         return Ok(None);
     };
+    let root = crate::modules::density_vm::reorder::reorder_for_jit(&mut sub.insts, root);
     parent.has_blend_density |= sub.has_blend_density;
     parent.has_beardifier |= sub.has_beardifier;
     parent
