@@ -1,5 +1,6 @@
 //! Compact on-the-fly trilinear interpolation for `InterpolatedFunction$Sampler`.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::modules::noise::{VolumeGrid, lerp_f32};
@@ -15,12 +16,73 @@ struct InterpColumn {
     fz: f32,
 }
 
-pub(super) struct PreparedInterpolated {
-    coarse: Arc<Vec<f32>>,
-    columns: Vec<InterpColumn>,
+struct InterpY {
     cy0: Vec<usize>,
     cy1: Vec<usize>,
     fy: Vec<f32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct InterpYKey {
+    dst_min_y: i32,
+    dst_size_y: usize,
+    coarse_min_y: i32,
+    coarse_size_y: usize,
+    cell_y: usize,
+}
+
+thread_local! {
+    static INTERP_Y_CACHE: RefCell<Vec<(InterpYKey, Arc<InterpY>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+const INTERP_Y_CACHE_CAPACITY: usize = 64;
+
+fn prepare_y(dst_grid: VolumeGrid, coarse_grid: VolumeGrid, cell_y: usize) -> Arc<InterpY> {
+    let key = InterpYKey {
+        dst_min_y: dst_grid.min.y,
+        dst_size_y: dst_grid.size.y,
+        coarse_min_y: coarse_grid.min.y,
+        coarse_size_y: coarse_grid.size.y,
+        cell_y,
+    };
+    INTERP_Y_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(index) = cache.iter().rposition(|(cached, _)| *cached == key) {
+            let entry = cache.remove(index);
+            let y = entry.1.clone();
+            cache.push(entry);
+            return y;
+        }
+
+        let d_sy = dst_grid.size.y;
+        let max_cy = coarse_grid.size.y.saturating_sub(1);
+        let inv_y = 1.0f32 / (cell_y as f32);
+        let mut cy0 = Vec::with_capacity(d_sy);
+        let mut cy1 = Vec::with_capacity(d_sy);
+        let mut fy = Vec::with_capacity(d_sy);
+        for iy in 0..d_sy {
+            let rel_y = (dst_grid.min.y + iy as i32 - coarse_grid.min.y).max(0) as usize;
+            let y0 = (rel_y / cell_y).min(max_cy);
+            let y1 = (y0 + 1).min(max_cy);
+            cy0.push(y0);
+            cy1.push(y1);
+            fy.push((rel_y % cell_y) as f32 * inv_y);
+        }
+
+        let y = Arc::new(InterpY { cy0, cy1, fy });
+        if cache.len() >= INTERP_Y_CACHE_CAPACITY {
+            cache.remove(0);
+        }
+        cache.push((key, y.clone()));
+        y
+    })
+}
+
+pub(super) struct PreparedInterpolated {
+    coarse: Arc<Vec<f32>>,
+    columns: Vec<InterpColumn>,
+    y: Arc<InterpY>,
     use_avx2: bool,
 }
 
@@ -35,12 +97,9 @@ impl PreparedInterpolated {
         let (c_sx, c_sy, c_sz) = (coarse_grid.size.x, coarse_grid.size.y, coarse_grid.size.z);
         let d_sx = dst_grid.size.x;
         let d_sz = dst_grid.size.z;
-        let d_sy = dst_grid.size.y;
         let inv_xz = 1.0f32 / (cell_xz as f32);
-        let inv_y = 1.0f32 / (cell_y as f32);
         let max_cx = c_sx.saturating_sub(1);
         let max_cz = c_sz.saturating_sub(1);
-        let max_cy = c_sy.saturating_sub(1);
 
         let mut columns = Vec::with_capacity(d_sx * d_sz);
         for col in 0..d_sx * d_sz {
@@ -62,17 +121,7 @@ impl PreparedInterpolated {
             });
         }
 
-        let mut cy0 = Vec::with_capacity(d_sy);
-        let mut cy1 = Vec::with_capacity(d_sy);
-        let mut fy = Vec::with_capacity(d_sy);
-        for iy in 0..d_sy {
-            let rel_y = (dst_grid.min.y + iy as i32 - coarse_grid.min.y).max(0) as usize;
-            let y0 = (rel_y / cell_y).min(max_cy);
-            let y1 = (y0 + 1).min(max_cy);
-            cy0.push(y0);
-            cy1.push(y1);
-            fy.push((rel_y % cell_y) as f32 * inv_y);
-        }
+        let y = prepare_y(dst_grid, coarse_grid, cell_y);
 
         #[cfg(target_arch = "x86_64")]
         let use_avx2 = std::arch::is_x86_feature_detected!("avx2")
@@ -83,9 +132,7 @@ impl PreparedInterpolated {
         Self {
             coarse,
             columns,
-            cy0,
-            cy1,
-            fy,
+            y,
             use_avx2,
         }
     }
@@ -102,6 +149,7 @@ impl PreparedInterpolated {
 
     fn eval_packet8_scalar(&self, col: usize, iy0: usize, size_y: usize) -> [f32; 8] {
         let c = &self.columns[col];
+        let y = &*self.y;
         let (base00, base10, base01, base11) = (
             c.base00 as usize,
             c.base10 as usize,
@@ -113,10 +161,10 @@ impl PreparedInterpolated {
         let mut out = [0.0f32; 8];
         let first_iy = iy0.min(max_y);
         let last_iy = (iy0 + 7).min(max_y);
-        let y0 = self.cy0[first_iy];
+        let y0 = y.cy0[first_iy];
 
-        if y0 == self.cy0[last_iy] {
-            let y1 = self.cy1[first_iy];
+        if y0 == y.cy0[last_iy] {
+            let y1 = y.cy1[first_iy];
             let b0 = lerp_f32(c.fx, self.coarse[base00 + y0], self.coarse[base10 + y0]);
             let b1 = lerp_f32(c.fx, self.coarse[base01 + y0], self.coarse[base11 + y0]);
             let v_bot = lerp_f32(c.fz, b0, b1);
@@ -126,7 +174,7 @@ impl PreparedInterpolated {
             let delta = v_top - v_bot;
             for lane in 0..8 {
                 let iy = (iy0 + lane).min(max_y);
-                out[lane] = self.fy[iy].mul_add(delta, v_bot);
+                out[lane] = y.fy[iy].mul_add(delta, v_bot);
             }
             return out;
         }
@@ -137,10 +185,10 @@ impl PreparedInterpolated {
 
         for lane in 0..8 {
             let iy = (iy0 + lane).min(max_y);
-            let y0 = self.cy0[iy];
+            let y0 = y.cy0[iy];
             if y0 != cur_cy0 {
                 cur_cy0 = y0;
-                let y1 = self.cy1[iy];
+                let y1 = y.cy1[iy];
                 let b0 = lerp_f32(c.fx, self.coarse[base00 + y0], self.coarse[base10 + y0]);
                 let b1 = lerp_f32(c.fx, self.coarse[base01 + y0], self.coarse[base11 + y0]);
                 v_bot = lerp_f32(c.fz, b0, b1);
@@ -150,7 +198,7 @@ impl PreparedInterpolated {
                 let v_top = lerp_f32(c.fz, t0, t1);
                 delta = v_top - v_bot;
             }
-            out[lane] = self.fy[iy].mul_add(delta, v_bot);
+            out[lane] = y.fy[iy].mul_add(delta, v_bot);
         }
         out
     }
@@ -159,12 +207,13 @@ impl PreparedInterpolated {
     #[target_feature(enable = "avx2", enable = "fma")]
     unsafe fn eval_packet8_avx2(&self, col: usize, iy0: usize, size_y: usize) -> [f32; 8] {
         let mut out = [0.0f32; 8];
+        let y = &*self.y;
         let max_y = size_y - 1;
         let first_iy = iy0.min(max_y);
         let last_iy = (iy0 + 7).min(max_y);
         // Most real chunks use a Y cell of 8, so a packet usually stays inside
         // one cell and only needs the final per-lane interpolation.
-        if self.cy0[first_iy] != self.cy0[last_iy] {
+        if y.cy0[first_iy] != y.cy0[last_iy] {
             return self.eval_packet8_scalar(col, iy0, size_y);
         }
 
@@ -175,8 +224,8 @@ impl PreparedInterpolated {
             c.base01 as usize,
             c.base11 as usize,
         );
-        let y0 = self.cy0[first_iy];
-        let y1 = self.cy1[first_iy];
+        let y0 = y.cy0[first_iy];
+        let y1 = y.cy1[first_iy];
         let b0 = lerp_f32(c.fx, self.coarse[base00 + y0], self.coarse[base10 + y0]);
         let b1 = lerp_f32(c.fx, self.coarse[base01 + y0], self.coarse[base11 + y0]);
         let v_bot = lerp_f32(c.fz, b0, b1);
@@ -189,13 +238,13 @@ impl PreparedInterpolated {
             use std::arch::x86_64::{
                 _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_storeu_ps,
             };
-            let fy = unsafe { _mm256_loadu_ps(self.fy.as_ptr().add(iy0)) };
+            let fy = unsafe { _mm256_loadu_ps(y.fy.as_ptr().add(iy0)) };
             let value = _mm256_fmadd_ps(fy, _mm256_set1_ps(delta), _mm256_set1_ps(v_bot));
             unsafe { _mm256_storeu_ps(out.as_mut_ptr(), value) };
         } else {
             for lane in 0..8 {
                 let iy = (iy0 + lane).min(max_y);
-                out[lane] = self.fy[iy].mul_add(delta, v_bot);
+                out[lane] = y.fy[iy].mul_add(delta, v_bot);
             }
         }
         out
@@ -206,9 +255,10 @@ impl PreparedInterpolated {
     #[inline(always)]
     pub(super) fn eval_at(&self, col: usize, iy: usize, size_y: usize) -> f32 {
         let c = &self.columns[col];
+        let y_prep = &*self.y;
         let iy = iy.min(size_y.saturating_sub(1));
-        let y0 = self.cy0[iy];
-        let y1 = self.cy1[iy];
+        let y0 = y_prep.cy0[iy];
+        let y1 = y_prep.cy1[iy];
         let b0 = lerp_f32(
             c.fx,
             self.coarse[c.base00 as usize + y0],
@@ -231,6 +281,6 @@ impl PreparedInterpolated {
             self.coarse[c.base11 as usize + y1],
         );
         let v_top = lerp_f32(c.fz, t0, t1);
-        self.fy[iy].mul_add(v_top - v_bot, v_bot)
+        y_prep.fy[iy].mul_add(v_top - v_bot, v_bot)
     }
 }
