@@ -20,12 +20,12 @@ mod schedule;
 use packet_eval::PacketCtx;
 use prepare::{PreparedNode, prepare_nodes};
 use scalar_eval::ScalarCtx;
-use schedule::{SlabStep, build_slab_steps};
+use schedule::build_slab_steps;
 
 use crate::modules::noise::{ColumnLayer, FaceCarry, Vec3, VolumeGrid};
 
-use super::interval::{Interval, IntervalPlan, analyze_dag_intervals};
-use super::ir::{CompiledDag, DagOp};
+use super::interval::{IntervalPlan, analyze_dag_intervals};
+use super::ir::{CompiledDag, DagOp, DagStep};
 use crate::modules::beardifier::BeardifierData;
 
 thread_local! {
@@ -73,22 +73,20 @@ pub(crate) fn eval_compiled_dag(
     //    re-evaluating Stage 2D.
     let single_column = size_x == 1 && size_z == 1;
     let root_plan = if single_column {
-        IntervalPlan {
-            bounds: vec![Interval::UNBOUNDED; dag.insts.len()],
-            live: vec![true; dag.insts.len()],
-            const_root: None,
-        }
+        None
     } else {
-        analyze_dag_intervals(dag, grid, beardifier.is_some())
+        Some(analyze_dag_intervals(dag, grid, beardifier.is_some()))
     };
-    if let Some(c) = root_plan.const_root {
+    if let Some(c) = root_plan.as_ref().and_then(|plan| plan.const_root) {
         dst[..total].fill(c);
         return;
     }
 
     let num_insts = dag.insts.len();
     const SLAB_Y: usize = 32;
-    let slabs: Vec<(usize, usize, IntervalPlan)> = if size_y >= 64 && size_x * size_z > 1 {
+    let slabs: Vec<(usize, usize, IntervalPlan)> = if single_column {
+        Vec::new()
+    } else if size_y >= 64 {
         let mut out = Vec::with_capacity(size_y.div_ceil(SLAB_Y));
         let mut y0 = 0usize;
         while y0 < size_y {
@@ -107,9 +105,9 @@ pub(crate) fn eval_compiled_dag(
         }
         out
     } else {
-        vec![(0, size_y, root_plan)]
+        vec![(0, size_y, root_plan.expect("non-column plan"))]
     };
-    let slab_steps: Vec<Vec<SlabStep>> = slabs
+    let slab_steps: Vec<Vec<DagStep>> = slabs
         .iter()
         .map(|(_, _, plan)| {
             if plan.const_root.is_some() {
@@ -121,7 +119,7 @@ pub(crate) fn eval_compiled_dag(
         .collect();
 
     // Fast path: if every Y-slab independently collapsed to a constant, fill in O(1).
-    if slabs.iter().all(|(_, _, p)| p.const_root.is_some()) {
+    if !slabs.is_empty() && slabs.iter().all(|(_, _, p)| p.const_root.is_some()) {
         for col_out in dst[..total].chunks_exact_mut(size_y) {
             for &(y0, y1, ref p) in &slabs {
                 if let Some(c) = p.const_root {
@@ -133,15 +131,20 @@ pub(crate) fn eval_compiled_dag(
     }
 
     // Union of liveness across all non-constant slabs (gates Stage 2D & precomputed buffers).
-    let mut union_live = vec![false; num_insts];
-    for (_, _, p) in &slabs {
-        if p.const_root.is_some() {
-            continue;
+    let union_live = if single_column {
+        Vec::new()
+    } else {
+        let mut live = vec![false; num_insts];
+        for (_, _, p) in &slabs {
+            if p.const_root.is_some() {
+                continue;
+            }
+            for (u, &l) in live.iter_mut().zip(p.live.iter()) {
+                *u |= l;
+            }
         }
-        for (u, &l) in union_live.iter_mut().zip(p.live.iter()) {
-            *u |= l;
-        }
-    }
+        live
+    };
 
     let prepared = prepare_nodes(dag, grid, &union_live, total, beardifier);
 
@@ -234,7 +237,7 @@ pub(crate) fn eval_compiled_dag(
 
                     // --- Stage 2D: evaluate all live `y_invariant` instructions once per column ---
                     for r in 0..num_insts {
-                        if !union_live[r] || !dag.insts[r].y_invariant {
+                        if !dag.insts[r].y_invariant || (!single_column && !union_live[r]) {
                             continue;
                         }
                         let val = scalar_ctx.eval(r, &scalars);
@@ -247,21 +250,17 @@ pub(crate) fn eval_compiled_dag(
                     }
 
                     // --- Stage 3D: stream Y per slab in fixed 8-lane L1-resident packets ---
-                    for (slab_idx, &(slab_y0, slab_y1, ref slab_plan)) in slabs.iter().enumerate() {
-                        if let Some(c) = slab_plan.const_root {
-                            col_out[slab_y0..slab_y1].fill(c);
-                            continue;
-                        }
-                        let mut iy0 = slab_y0;
-                        while iy0 < slab_y1 {
-                            for &step in &slab_steps[slab_idx] {
+                    if single_column {
+                        let mut iy0 = 0usize;
+                        while iy0 < size_y {
+                            for &step in dag.all_live_steps() {
                                 let r = match step {
-                                    SlabStep::Kernel(kernel) => {
+                                    DagStep::Kernel(kernel) => {
                                         dag.jit_kernels[kernel]
                                             .execute_packet8(&mut slots, &scalars);
                                         continue;
                                     }
-                                    SlabStep::Inst(r) => r,
+                                    DagStep::Inst(r) => r,
                                 };
                                 let out_pkt = packet_ctx.eval(
                                     r,
@@ -274,9 +273,44 @@ pub(crate) fn eval_compiled_dag(
                                 slots[r] = out_pkt;
                             }
 
-                            let rem = (slab_y1 - iy0).min(8);
+                            let rem = (size_y - iy0).min(8);
                             col_out[iy0..iy0 + rem].copy_from_slice(&slots[root][..rem]);
                             iy0 += 8;
+                        }
+                    } else {
+                        for (slab_idx, &(slab_y0, slab_y1, ref slab_plan)) in
+                            slabs.iter().enumerate()
+                        {
+                            if let Some(c) = slab_plan.const_root {
+                                col_out[slab_y0..slab_y1].fill(c);
+                                continue;
+                            }
+                            let mut iy0 = slab_y0;
+                            while iy0 < slab_y1 {
+                                for &step in &slab_steps[slab_idx] {
+                                    let r = match step {
+                                        DagStep::Kernel(kernel) => {
+                                            dag.jit_kernels[kernel]
+                                                .execute_packet8(&mut slots, &scalars);
+                                            continue;
+                                        }
+                                        DagStep::Inst(r) => r,
+                                    };
+                                    let out_pkt = packet_ctx.eval(
+                                        r,
+                                        iy0,
+                                        &slots[..],
+                                        &scalars[..],
+                                        carry,
+                                        columns,
+                                    );
+                                    slots[r] = out_pkt;
+                                }
+
+                                let rem = (slab_y1 - iy0).min(8);
+                                col_out[iy0..iy0 + rem].copy_from_slice(&slots[root][..rem]);
+                                iy0 += 8;
+                            }
                         }
                     }
                 });

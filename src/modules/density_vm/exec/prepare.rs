@@ -97,8 +97,9 @@ pub(super) fn prepare_nodes<'a>(
     let (step_x, step_y, step_z) = (grid.step.x, grid.step.y, grid.step.z);
     let mut prepared = Vec::with_capacity(dag.insts.len());
     let single_column = size_x == 1 && size_z == 1;
+    let all_live = union_live.is_empty();
     for (idx, inst) in dag.insts.iter().enumerate() {
-        if !union_live[idx] {
+        if !all_live && !union_live[idx] {
             prepared.push(PreparedNode::None);
             continue;
         }

@@ -1,6 +1,6 @@
 //! Flat SSA intermediate representation for compiled MC 26.3 `DensitySampler` DAGs.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use mocha_jvm::jni::objects::GlobalRef;
 
@@ -296,6 +296,13 @@ pub struct DagInst {
     pub y_invariant: bool,
 }
 
+/// One scheduled step of an 8-lane packet program.
+#[derive(Clone, Copy, Debug)]
+pub enum DagStep {
+    Inst(usize),
+    Kernel(usize),
+}
+
 #[derive(Clone)]
 pub struct CompiledDag {
     pub insts: Vec<DagInst>,
@@ -310,12 +317,39 @@ pub struct CompiledDag {
     pub hoisted_2d_count: usize,
     pub interp_count: usize,
     pub jit_kernels: Vec<Arc<JitKernel>>,
+    pub(crate) all_live_steps: OnceLock<Vec<DagStep>>,
 }
 
 impl CompiledDag {
     /// Native evaluation must re-check the Java context before using this DAG.
     pub fn requires_context_guard(&self) -> bool {
         self.has_blend_density || self.has_beardifier || !self.context_checks.is_empty()
+    }
+
+    /// Packet program used by `1 x height x 1` column volumes, where every
+    /// reachable instruction is live and Y-slab pruning is pure overhead.
+    pub fn all_live_steps(&self) -> &[DagStep] {
+        self.all_live_steps.get_or_init(|| {
+            let mut steps = Vec::new();
+            let mut jit_idx = 0usize;
+            let mut r = 0usize;
+            while r < self.insts.len() {
+                while jit_idx < self.jit_kernels.len() && self.jit_kernels[jit_idx].end_inst <= r {
+                    jit_idx += 1;
+                }
+                if jit_idx < self.jit_kernels.len() && self.jit_kernels[jit_idx].start_inst == r {
+                    steps.push(DagStep::Kernel(jit_idx));
+                    r = self.jit_kernels[jit_idx].end_inst;
+                    jit_idx += 1;
+                    continue;
+                }
+                if !self.insts[r].y_invariant {
+                    steps.push(DagStep::Inst(r));
+                }
+                r += 1;
+            }
+            steps
+        })
     }
 }
 

@@ -158,6 +158,7 @@ mod native_kernel_tests {
             hoisted_2d_count: 2,
             interp_count: 0,
             jit_kernels: Vec::new(),
+            all_live_steps: Default::default(),
         };
         let grid = VolumeGrid::new(
             Vec3::new(4, 16, 4),
@@ -229,6 +230,7 @@ mod native_kernel_tests {
             hoisted_2d_count: 0,
             interp_count: 0,
             jit_kernels: Vec::new(),
+            all_live_steps: Default::default(),
         };
         let Some(kernel) = JitKernel::compile_range(&dag, 2, 7) else {
             return;
@@ -315,6 +317,7 @@ mod native_kernel_tests {
             hoisted_2d_count: 1,
             interp_count: 0,
             jit_kernels: Vec::new(),
+            all_live_steps: Default::default(),
         };
         let Some(kernel) = JitKernel::compile_range(&dag, 2, 4) else {
             return;
@@ -391,6 +394,7 @@ mod native_kernel_tests {
             hoisted_2d_count: 0,
             interp_count: 0,
             jit_kernels: Vec::new(),
+            all_live_steps: Default::default(),
         };
 
         let mut slots = [[0.0f32; 8]; 8];
@@ -499,6 +503,7 @@ mod native_kernel_tests {
             hoisted_2d_count: 0,
             interp_count: 0,
             jit_kernels: Vec::new(),
+            all_live_steps: Default::default(),
         };
         let Some(kernel) = JitKernel::compile_range(&dag, 4, 5) else {
             return;
@@ -578,6 +583,7 @@ mod native_kernel_tests {
             hoisted_2d_count: 0,
             interp_count: 0,
             jit_kernels: Vec::new(),
+            all_live_steps: Default::default(),
         };
         let Some(kernel) = JitKernel::compile_range(&dag, 7, 8) else {
             return;
@@ -676,6 +682,7 @@ mod native_kernel_tests {
             hoisted_2d_count: 1,
             interp_count: 0,
             jit_kernels,
+            all_live_steps: Default::default(),
         };
         // Coarse MC grid shape (5×49×5): 49 is NOT a multiple of 8.
         let grid = VolumeGrid::new(Vec3::new(5, 49, 5), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
@@ -746,6 +753,7 @@ mod native_kernel_tests {
             hoisted_2d_count: 1,
             interp_count: 0,
             jit_kernels,
+            all_live_steps: Default::default(),
         };
         let grid = VolumeGrid::new(Vec3::new(4, 128, 4), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
         let mut dst = vec![0.0f32; grid.total()];
@@ -967,6 +975,7 @@ mod native_kernel_tests {
             hoisted_2d_count: 0,
             interp_count: 0,
             jit_kernels: Vec::new(),
+            all_live_steps: Default::default(),
         };
 
         let distance = empty_dag(

@@ -398,6 +398,7 @@ fn compile_and_cache<'a>(
                 hoisted_2d_count,
                 interp_count,
                 jit_kernels,
+                all_live_steps: std::sync::OnceLock::new(),
             }))
         }
         _ => {

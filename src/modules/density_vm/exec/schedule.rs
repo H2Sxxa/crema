@@ -1,21 +1,12 @@
 //! Per-slab packet program scheduling.
 
 use super::super::interval::IntervalPlan;
-use super::super::ir::CompiledDag;
-
-/// One pre-scheduled step of a slab's 3D packet program.
-#[derive(Clone, Copy)]
-pub(super) enum SlabStep {
-    /// Interpret a single live, Y-varying SSA instruction.
-    Inst(usize),
-    /// Execute a fully-live register-resident JIT kernel.
-    Kernel(usize),
-}
+use super::super::ir::{CompiledDag, DagStep};
 
 /// Collapses the full instruction stream into only the work a slab actually
 /// needs. The result is reused by every 8-lane packet in the slab, so the hot
 /// loop no longer scans dead instructions or re-checks JIT liveness.
-pub(super) fn build_slab_steps(dag: &CompiledDag, plan: &IntervalPlan) -> Vec<SlabStep> {
+pub(super) fn build_slab_steps(dag: &CompiledDag, plan: &IntervalPlan) -> Vec<DagStep> {
     let mut steps = Vec::new();
     let mut jit_idx = 0usize;
     let mut r = 0usize;
@@ -29,7 +20,7 @@ pub(super) fn build_slab_steps(dag: &CompiledDag, plan: &IntervalPlan) -> Vec<Sl
                 .iter()
                 .all(|&live| live)
             {
-                steps.push(SlabStep::Kernel(jit_idx));
+                steps.push(DagStep::Kernel(jit_idx));
                 r = kernel.end_inst;
                 jit_idx += 1;
                 continue;
@@ -37,7 +28,7 @@ pub(super) fn build_slab_steps(dag: &CompiledDag, plan: &IntervalPlan) -> Vec<Sl
             jit_idx += 1;
         }
         if plan.live[r] && !dag.insts[r].y_invariant {
-            steps.push(SlabStep::Inst(r));
+            steps.push(DagStep::Inst(r));
         }
         r += 1;
     }
