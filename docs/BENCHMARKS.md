@@ -197,24 +197,26 @@ Configuration: `seed=20261212`, `4x4 = 16` chunks, `8x8 = 64` columns per chunk
 
 | Pattern | Java ms/chunk | Native ms/chunk | Speedup | Parity |
 |---|---:|---:|---:|---:|
-| columns only, 8x8 | 9.523 | **5.870** | **1.622x** | 0 mismatches |
-| full volume + columns, 8x8 | 13.746 | **7.817** | **1.758x** | 0 mismatches |
-| columns only, 2x2 | 0.312 | 0.355 | 0.880x | 0 mismatches |
-| full volume + columns, 2x2 | 4.423 | **2.462** | **1.796x** | 0 mismatches |
+| columns only, 8x8 | 9.491 | **4.772** | **1.989x** | 0 mismatches |
+| full volume + columns, 8x8 | 13.461 | **6.709** | **2.006x** | 0 mismatches |
+| columns only, 2x2 | 0.317 | **0.261** | **1.215x** | 0 mismatches |
+| full volume + columns, 2x2 | 4.462 | **2.367** | **1.885x** | 0 mismatches |
 
 Before the column-path fixes, the 8x8 column-only pattern was roughly `0.49x`
 (native slower than Java). Skipping interval slabs, caching per-layer Y tables,
-and sharing normalized coarse interpolation lattices moved it to `1.62x`.
-The `2x2` column-only case remains slightly slower because fixed per-column
-setup dominates and there are too few columns to amortize lattice sharing; the
-representative full-volume-plus-columns case still reaches `1.80x`.
+sharing normalized coarse interpolation lattices, inlining single-column X/Z
+axis tables, reusing interpolation Y tables across columns, and precomputing an
+all-live packet schedule for `1 x height x 1` volumes moved it to `1.99x`.
+The `2x2` column-only case no longer loses to Java either (`1.22x`): fixed
+per-column setup still dominates, but the representative
+full-volume-plus-columns case reaches `1.89x`.
 
 Same-day full-volume rerun on the current build:
 
 | Caller threads | Java ms/chunk | Native ms/chunk | Speedup | Native chunks/s |
 |---:|---:|---:|---:|---:|
-| 1 | 3.393 | **2.275** | **1.491x** | 440 |
-| 16 | 0.591 | **0.227** | **2.599x** | 4,399 |
+| 1 | 3.406 | **2.286** | **1.490x** | 437 |
+| 16 | 0.619 | **0.210** | **2.942x** | 4,753 |
 
 All numbers in this subsection measure the **density-sampling stage only**. They
 do not include surface rules, carvers, features, lighting, I/O, or scheduling,
