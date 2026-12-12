@@ -63,7 +63,10 @@ pub(super) fn compile_range_choice<'local>(
                 y_inv,
             )))
         }
-        _ => Ok(None),
+        _ => {
+            state.unsupported_class = Some(cname.to_owned());
+            Ok(None)
+        }
     }
 }
 
@@ -185,6 +188,9 @@ pub(super) fn compile_pow<'local>(
             let y_inv = state.y_inv(base);
             Ok(Some(state.push(DagOp::PowConstExp { base, exp }, y_inv)))
         }
-        _ => Ok(None),
+        _ => {
+            state.unsupported_class = Some(cname.to_owned());
+            Ok(None)
+        }
     }
 }

@@ -22,6 +22,7 @@ pub mod modules;
 pub mod package;
 pub mod pool;
 pub mod stats;
+mod trace;
 pub mod versions;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,7 +80,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     config_ui::try_register_loader_config_screen(ctx, &loader);
 
     eprintln!(
-        "[crema] initialized loader={loader} mc={} profile={} mapping={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} hud_overlay={} worker_threads={}",
+        "[crema] initialized loader={loader} mc={} profile={} mapping={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} hud_overlay={} worker_threads={} trace={}",
         ver_info.version.raw,
         ver_info.profile_id,
         ver_info.mapping.as_str(),
@@ -94,6 +95,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
         CremaModule::DynamicMixin.is_enabled(),
         CremaModule::HudOverlay.is_enabled(),
         CremaConfig::worker_threads(),
+        CremaConfig::trace_enabled(),
     );
 }
 
@@ -106,7 +108,9 @@ mod native_kernel_tests {
     };
     use crate::modules::density_vm::eval_compiled_dag;
     use crate::modules::density_vm::interval::analyze_dag_intervals;
-    use crate::modules::density_vm::ir::{BinaryOp, CompiledDag, DagInst, DagOp, UnaryOp};
+    use crate::modules::density_vm::ir::{
+        BinaryOp, CompiledDag, DagInst, DagOp, DistanceMetric, RoundKind, UnaryOp,
+    };
     use crate::modules::density_vm::jit::{JitKernel, compile_dag_kernels};
     use crate::modules::lighting::simd_light::propagate_section_simd_relax;
     use crate::modules::noise::{Vec3, VolumeGrid};
@@ -142,6 +146,8 @@ mod native_kernel_tests {
             ],
             root: 3,
             has_blend_density: false,
+            context_checks: std::sync::Arc::new(Vec::new()),
+            requires_single_y: false,
             hoisted_2d_count: 2,
             interp_count: 0,
             jit_kernels: Vec::new(),
@@ -165,6 +171,8 @@ mod native_kernel_tests {
             ],
             root: 6,
             has_blend_density: false,
+            context_checks: std::sync::Arc::new(Vec::new()),
+            requires_single_y: false,
             hoisted_2d_count: 0,
             interp_count: 0,
             jit_kernels: Vec::new(),
@@ -225,6 +233,8 @@ mod native_kernel_tests {
             ],
             root: 3,
             has_blend_density: false,
+            context_checks: std::sync::Arc::new(Vec::new()),
+            requires_single_y: false,
             hoisted_2d_count: 1,
             interp_count: 0,
             jit_kernels: Vec::new(),
@@ -283,6 +293,8 @@ mod native_kernel_tests {
             insts,
             root: 4,
             has_blend_density: false,
+            context_checks: std::sync::Arc::new(Vec::new()),
+            requires_single_y: false,
             hoisted_2d_count: 1,
             interp_count: 0,
             jit_kernels,
@@ -340,6 +352,8 @@ mod native_kernel_tests {
             insts,
             root: 3,
             has_blend_density: false,
+            context_checks: std::sync::Arc::new(Vec::new()),
+            requires_single_y: false,
             hoisted_2d_count: 1,
             interp_count: 0,
             jit_kernels,
@@ -514,5 +528,183 @@ mod native_kernel_tests {
         assert_eq!(vis[hidden_idx], 0, "section directly behind solid wall must be culled");
         assert_eq!(vis[front_idx], 1, "section in front of wall must stay visible");
         assert_eq!(vis[above_idx], 1, "section above wall must stay visible");
+    }
+
+    #[test]
+    fn density_round_distance_and_top_surface_match_reference() {
+        let empty_dag = |insts: Vec<DagInst>, root: u16, requires_single_y: bool| CompiledDag {
+            insts,
+            root,
+            has_blend_density: false,
+            context_checks: std::sync::Arc::new(Vec::new()),
+            requires_single_y,
+            hoisted_2d_count: 0,
+            interp_count: 0,
+            jit_kernels: Vec::new(),
+        };
+
+        let distance = empty_dag(
+            vec![DagInst {
+                op: DagOp::DistanceToPoint {
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    metric: DistanceMetric::Manhattan,
+                },
+                y_invariant: false,
+            }],
+            0,
+            false,
+        );
+        let grid = VolumeGrid::new(Vec3::new(2, 2, 2), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
+        let mut dst = vec![0.0f32; grid.total()];
+        eval_compiled_dag(&distance, &mut dst, grid);
+        for z in 0..2 {
+            for x in 0..2 {
+                for y in 0..2 {
+                    let got = dst[(z * 2 + x) * 2 + y];
+                    assert_eq!(got, (x + y + z) as f32);
+                }
+            }
+        }
+
+        let round = empty_dag(
+            vec![
+                DagInst {
+                    op: DagOp::Const(2.5),
+                    y_invariant: true,
+                },
+                DagInst {
+                    op: DagOp::Const(1.0),
+                    y_invariant: true,
+                },
+                DagInst {
+                    op: DagOp::Round {
+                        kind: RoundKind::Floor,
+                        input: 0,
+                        multiple: 1,
+                    },
+                    y_invariant: true,
+                },
+            ],
+            2,
+            false,
+        );
+        let grid = VolumeGrid::new(Vec3::new(1, 1, 1), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
+        let mut dst = [0.0f32; 1];
+        eval_compiled_dag(&round, &mut dst, grid);
+        assert_eq!(dst[0], 2.0);
+
+        let density = std::sync::Arc::new(empty_dag(
+            vec![DagInst {
+                op: DagOp::GradientClamped {
+                    axis: 1,
+                    from_coord: 0,
+                    min_coord: 0,
+                    max_coord: 64,
+                    from_val: -1.0,
+                    factor: 2.0 / 64.0,
+                },
+                y_invariant: false,
+            }],
+            0,
+            false,
+        ));
+        let top_surface = empty_dag(
+            vec![
+                DagInst {
+                    op: DagOp::Const(48.0),
+                    y_invariant: true,
+                },
+                DagInst {
+                    op: DagOp::FindTopSurface {
+                        density,
+                        upper: 0,
+                        lower_bound: 0,
+                        cell_height: 16,
+                    },
+                    y_invariant: false,
+                },
+            ],
+            1,
+            true,
+        );
+        let grid = VolumeGrid::new(Vec3::new(1, 1, 1), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
+        let mut dst = [0.0f32; 1];
+        eval_compiled_dag(&top_surface, &mut dst, grid);
+        assert_eq!(dst[0], 48.0);
+    }
+
+    #[test]
+    fn end_island_matches_simplex_reference() {
+        use crate::modules::noise::SimplexPerm;
+
+        struct FakeRandom {
+            state: u64,
+        }
+
+        impl FakeRandom {
+            fn next_long(&mut self) -> i64 {
+                self.state = self
+                    .state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                self.state as i64
+            }
+
+            fn next_int(&mut self, bound: i32) -> i32 {
+                ((self.next_long() as u64 >> 33) % bound as u64) as i32
+            }
+
+            fn next_double(&mut self) -> f64 {
+                ((self.next_long() as u64 >> 11) as f64) * (1.0 / (1u64 << 53) as f64)
+            }
+        }
+
+        let mut rng = FakeRandom {
+            state: 123_456_789,
+        };
+        let _offset_x = rng.next_double();
+        let _offset_y = rng.next_double();
+        let _offset_z = rng.next_double();
+        let mut perms = [0u8; 256];
+        for (i, slot) in perms.iter_mut().enumerate() {
+            *slot = i as u8;
+        }
+        for i in 0..256 {
+            let j = rng.next_int((256 - i) as i32) as usize;
+            perms.swap(i, i + j);
+        }
+
+        let noise = SimplexPerm::new(perms, 0.0, 0.0);
+        let simplex = [
+            (0.0, 0.0, 0.0),
+            (1.25, -3.5, -0.244_323_54),
+            (-17.0, 9.0, 0.176_417_41),
+            (1234.5, -987.25, 0.160_943_31),
+        ];
+        for (x, z, expected) in simplex {
+            let got = noise.get(x, z);
+            assert!(
+                (got - expected).abs() <= 1e-6,
+                "simplex({x}, {z}) = {got}, expected {expected}"
+            );
+        }
+
+        let islands = [
+            (0, 0, -0.84375),
+            (8, 0, -0.84375),
+            (-8, 8, -0.84375),
+            (64, -64, -0.84375),
+            (1000, -1000, 0.422_286_45),
+            (131_072, -131_072, 0.40625),
+        ];
+        for (x, z, expected) in islands {
+            let got = noise.end_island_value(x, z);
+            assert!(
+                (got - expected).abs() <= 1e-6,
+                "end island({x}, {z}) = {got}, expected {expected}"
+            );
+        }
     }
 }

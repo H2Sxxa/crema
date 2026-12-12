@@ -2,12 +2,14 @@
 
 use mocha_jvm::jni::objects::JObject;
 
-use crate::modules::density_vm::ir::{DagInst, DagOp};
+use crate::modules::density_vm::ir::{ContextBoundCheck, DagInst, DagOp};
 
 pub(super) struct DagCompileState<'a> {
     pub(super) insts: Vec<DagInst>,
     pub(super) seen: Vec<(i32, JObject<'a>, u16)>,
     pub(super) has_blend_density: bool,
+    pub(super) context_checks: Vec<ContextBoundCheck>,
+    pub(super) requires_single_y: bool,
     pub(super) unsupported_class: Option<String>,
 }
 
@@ -17,6 +19,8 @@ impl<'a> DagCompileState<'a> {
             insts: Vec::with_capacity(64),
             seen: Vec::with_capacity(64),
             has_blend_density: false,
+            context_checks: Vec::new(),
+            requires_single_y: false,
             unsupported_class: None,
         }
     }

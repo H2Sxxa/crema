@@ -2,3 +2,9 @@
 /config
 logs/
 *.sparkprofile
+**/__pycache__
+*.log
+*.pid
+/*.jar
+/scripts/bench_cps/**
+TODO*.md

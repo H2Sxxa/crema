@@ -554,12 +554,14 @@ fn get_or_compile_biome_bvh(
     let palette_arr_ref = env.new_global_ref(&palette_arr)?;
     let param_list_ref = env.new_global_ref(param_list)?;
 
-    eprintln!(
-        "[crema] compiled 6D Biome SIMD BVH: {} leaves, {} flat SoA nodes, {} unique biomes",
-        state.leaves.len(),
-        state.nodes.len(),
-        state.palette.len(),
-    );
+    if crate::trace::enabled() {
+        eprintln!(
+            "[crema] compiled 6D Biome SIMD BVH: {} leaves, {} flat SoA nodes, {} unique biomes",
+            state.leaves.len(),
+            state.nodes.len(),
+            state.palette.len(),
+        );
+    }
 
     let bvh = Arc::new(FlatBiomeBvh {
         nodes: state.nodes,

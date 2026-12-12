@@ -17,7 +17,11 @@ use crate::modules::noise::{
 };
 
 use super::interval::{IntervalPlan, analyze_dag_intervals};
-use super::ir::{BinaryOp, CompiledDag, DagOp, UnaryOp};
+use super::ir::{CompiledDag, DagOp};
+use super::point::find_top_surface;
+use super::scalar::{
+    apply_binary, apply_distance, apply_round, apply_unary, eval_interval_index,
+};
 
 thread_local! {
     static VM_SLOTS: RefCell<Vec<[f32; 8]>> = RefCell::new(Vec::with_capacity(256));
@@ -37,66 +41,6 @@ impl NoiseScratch {
             columns: Vec::with_capacity(256),
         }
     }
-}
-
-#[inline(always)]
-fn apply_unary(op: UnaryOp, x: f32, param: f32) -> f32 {
-    match op {
-        UnaryOp::Abs => x.abs(),
-        UnaryOp::Square => x * x,
-        UnaryOp::Cube => x * x * x,
-        UnaryOp::Squeeze => {
-            let c = x.clamp(-1.0, 1.0);
-            c * 0.5 - (c * c * c) * (1.0 / 24.0)
-        }
-        UnaryOp::Negate => -x,
-        UnaryOp::Sqrt => x.sqrt(),
-        UnaryOp::Reciprocal => 1.0 / x,
-        UnaryOp::Sign => {
-            if x > 0.0 {
-                1.0
-            } else if x < 0.0 {
-                -1.0
-            } else {
-                0.0
-            }
-        }
-        UnaryOp::Log => x.ln(),
-        UnaryOp::LeakyRelu => {
-            if x > 0.0 {
-                x
-            } else {
-                x * param
-            }
-        }
-    }
-}
-
-#[inline(always)]
-fn apply_binary(op: BinaryOp, a: f32, b: f32) -> f32 {
-    match op {
-        BinaryOp::Add => a + b,
-        BinaryOp::Mul => a * b,
-        BinaryOp::Min => a.min(b),
-        BinaryOp::Max => a.max(b),
-        BinaryOp::Div => a / b,
-        BinaryOp::Pow => (a as f64).powf(b as f64) as f32,
-    }
-}
-
-#[inline]
-fn eval_interval_index(thresholds: &[f32], v: f32) -> usize {
-    let mut lo = 0usize;
-    let mut hi = thresholds.len();
-    while lo < hi {
-        let mid = (lo + hi) >> 1;
-        if v < thresholds[mid] {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    lo
 }
 
 /// Compact coarse grid for on-the-fly 8-lane trilinear interpolation (eliminates 384 KB expansion).
@@ -220,7 +164,6 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
     if total == 0 || dst.len() < total {
         return;
     }
-
     // 0. Hierarchical Interval Arithmetic pruning (`libfive`-style Y-slab subdivision):
     //    First check the whole volume; if non-constant and `size_y >= 64`, subdivide into
     //    32-voxel Y slabs so constant sky/deep bands collapse in O(1) and per-slab dead
@@ -496,6 +439,45 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                                 *y_scale,
                             )
                         }
+                        DagOp::ShiftBNoise { layers } => {
+                            4.0 * eval_noise_layers_point(
+                                layers,
+                                bz as f64,
+                                bx as f64,
+                                0.0,
+                                0.25,
+                                0.25,
+                            )
+                        }
+                        DagOp::DistanceToPoint { x, y, z, metric } => apply_distance(
+                            *metric,
+                            *x as f32 - bx as f32,
+                            *y as f32 - min_y as f32,
+                            *z as f32 - bz as f32,
+                        ),
+                        DagOp::Round {
+                            kind,
+                            input,
+                            multiple,
+                        } => apply_round(
+                            *kind,
+                            scalars[*input as usize],
+                            scalars[*multiple as usize],
+                        ),
+                        DagOp::FindTopSurface {
+                            density,
+                            upper,
+                            lower_bound,
+                            cell_height,
+                        } => find_top_surface(
+                            density,
+                            bx,
+                            bz,
+                            scalars[*upper as usize],
+                            *lower_bound,
+                            *cell_height,
+                        ),
+                        DagOp::EndIsland { noise } => noise.end_island_value(bx, bz),
                         DagOp::Unary { op, src, param } => {
                             apply_unary(*op, scalars[*src as usize], *param)
                         }
@@ -774,6 +756,68 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                                     );
                                 }
                                 p
+                            }
+                            DagOp::ShiftBNoise { layers } => {
+                                let v = 4.0 * eval_noise_layers_point(
+                                    layers,
+                                    bz as f64,
+                                    bx as f64,
+                                    0.0,
+                                    0.25,
+                                    0.25,
+                                );
+                                [v; 8]
+                            }
+                            DagOp::DistanceToPoint { x, y, z, metric } => {
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    let by =
+                                        min_y + ((iy0 + lane).min(max_y) as i32) * step_y;
+                                    p[lane] = apply_distance(
+                                        *metric,
+                                        *x as f32 - bx as f32,
+                                        *y as f32 - by as f32,
+                                        *z as f32 - bz as f32,
+                                    );
+                                }
+                                p
+                            }
+                            DagOp::Round {
+                                kind,
+                                input,
+                                multiple,
+                            } => {
+                                let input_p = load_pkt(&dag.insts, &slots, &scalars, *input);
+                                let multiple_p = load_pkt(&dag.insts, &slots, &scalars, *multiple);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] =
+                                        apply_round(*kind, input_p[lane], multiple_p[lane]);
+                                }
+                                p
+                            }
+                            DagOp::FindTopSurface {
+                                density,
+                                upper,
+                                lower_bound,
+                                cell_height,
+                            } => {
+                                let upper_p = load_pkt(&dag.insts, &slots, &scalars, *upper);
+                                let mut p = [0.0f32; 8];
+                                for lane in 0..8 {
+                                    p[lane] = find_top_surface(
+                                        density,
+                                        bx,
+                                        bz,
+                                        upper_p[lane],
+                                        *lower_bound,
+                                        *cell_height,
+                                    );
+                                }
+                                p
+                            }
+                            DagOp::EndIsland { noise } => {
+                                [noise.end_island_value(bx, bz); 8]
                             }
                             DagOp::GradientClamped {
                                 from_coord,

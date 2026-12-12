@@ -1,0 +1,317 @@
+//! Single-point DAG evaluation for `FindTopSurface`-style downward scans.
+//!
+//! The packet executor is optimized for whole volumes; this evaluator keeps the
+//! same op semantics but avoids allocating a 1x1x1 volume for every scan step.
+
+use std::cell::RefCell;
+
+use crate::modules::noise::eval_noise_layers_point;
+
+use super::ir::{CompiledDag, DagOp};
+use super::scalar::{
+    apply_binary, apply_distance, apply_round, apply_unary, eval_interval_index,
+};
+
+thread_local! {
+    static POINT_SCRATCH: RefCell<Vec<Vec<f32>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Scans downward for the first `density > 0` sample, mirroring
+/// `FindTopSurfaceFunction$Sampler#findSurfaceFrom`.
+pub(super) fn find_top_surface(
+    density: &CompiledDag,
+    bx: i32,
+    bz: i32,
+    upper: f32,
+    lower_bound: i32,
+    cell_height: i32,
+) -> f32 {
+    POINT_SCRATCH.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        find_top_surface_with_pool(
+            density,
+            bx,
+            bz,
+            upper,
+            lower_bound,
+            cell_height,
+            0,
+            &mut pool,
+        )
+    })
+}
+
+fn find_top_surface_with_pool(
+    density: &CompiledDag,
+    bx: i32,
+    bz: i32,
+    upper: f32,
+    lower_bound: i32,
+    cell_height: i32,
+    depth: usize,
+    pool: &mut Vec<Vec<f32>>,
+) -> f32 {
+    if cell_height <= 0 {
+        return lower_bound as f32;
+    }
+    let cell = cell_height as f32;
+    let mut y = ((upper / cell).floor() as i32) * cell_height;
+    if y <= lower_bound {
+        return lower_bound as f32;
+    }
+    while y >= lower_bound {
+        if eval_dag_point(density, bx, y, bz, depth, pool) > 0.0 {
+            return y as f32;
+        }
+        y -= cell_height;
+    }
+    lower_bound as f32
+}
+
+fn eval_dag_point(
+    dag: &CompiledDag,
+    x: i32,
+    y: i32,
+    z: i32,
+    depth: usize,
+    pool: &mut Vec<Vec<f32>>,
+) -> f32 {
+    if pool.len() <= depth {
+        pool.resize_with(depth + 1, Vec::<f32>::new);
+    }
+    let mut scalars = std::mem::take(&mut pool[depth]);
+    scalars.resize(dag.insts.len(), 0.0);
+    let value = eval_dag_point_into(dag, &mut scalars, x, y, z, depth, pool);
+    pool[depth] = scalars;
+    value
+}
+
+fn eval_dag_point_into(
+    dag: &CompiledDag,
+    scalars: &mut [f32],
+    x: i32,
+    y: i32,
+    z: i32,
+    depth: usize,
+    pool: &mut Vec<Vec<f32>>,
+) -> f32 {
+    for (idx, inst) in dag.insts.iter().enumerate() {
+        let value = match &inst.op {
+            DagOp::Const(c) => *c,
+            DagOp::GradientClamped {
+                axis,
+                from_coord,
+                min_coord,
+                max_coord,
+                from_val,
+                factor,
+            } => {
+                let coord = match *axis {
+                    0 => x,
+                    1 => y,
+                    _ => z,
+                };
+                let delta = coord.clamp(*min_coord, *max_coord) - *from_coord;
+                *from_val + (delta as f32) * *factor
+            }
+            DagOp::Noise {
+                layers,
+                xz_scale,
+                y_scale,
+            } => eval_noise_layers_point(
+                layers,
+                x as f64,
+                y as f64,
+                z as f64,
+                *xz_scale,
+                *y_scale,
+            ),
+            DagOp::ShiftedXzNoise {
+                shift_x,
+                shift_z,
+                layers,
+                xz_scale,
+                y_scale,
+            } => {
+                let sx = scalars[*shift_x as usize] as f64;
+                let sz = scalars[*shift_z as usize] as f64;
+                eval_noise_layers_point(
+                    layers,
+                    x as f64 + sx,
+                    y as f64,
+                    z as f64 + sz,
+                    *xz_scale,
+                    *y_scale,
+                )
+            }
+            DagOp::ShiftedXyzNoise {
+                shift_x,
+                shift_y,
+                shift_z,
+                layers,
+                xz_scale,
+                y_scale,
+            } => {
+                let sx = scalars[*shift_x as usize] as f64;
+                let sy = scalars[*shift_y as usize] as f64;
+                let sz = scalars[*shift_z as usize] as f64;
+                eval_noise_layers_point(
+                    layers,
+                    x as f64 + sx,
+                    y as f64 + sy,
+                    z as f64 + sz,
+                    *xz_scale,
+                    *y_scale,
+                )
+            }
+            DagOp::ShiftBNoise { layers } => {
+                4.0 * eval_noise_layers_point(layers, z as f64, x as f64, 0.0, 0.25, 0.25)
+            }
+            DagOp::DistanceToPoint {
+                x: tx,
+                y: ty,
+                z: tz,
+                metric,
+            } => apply_distance(
+                *metric,
+                *tx as f32 - x as f32,
+                *ty as f32 - y as f32,
+                *tz as f32 - z as f32,
+            ),
+            DagOp::Round {
+                kind,
+                input,
+                multiple,
+            } => apply_round(
+                *kind,
+                scalars[*input as usize],
+                scalars[*multiple as usize],
+            ),
+            DagOp::EndIsland { noise } => noise.end_island_value(x, z),
+            DagOp::Unary { op, src, param } => {
+                apply_unary(*op, scalars[*src as usize], *param)
+            }
+            DagOp::Binary { op, lhs, rhs } => {
+                apply_binary(*op, scalars[*lhs as usize], scalars[*rhs as usize])
+            }
+            DagOp::BinaryConst { op, src, c } => {
+                apply_binary(*op, scalars[*src as usize], *c)
+            }
+            DagOp::Clamp { src, min, max } => scalars[*src as usize].clamp(*min, *max),
+            DagOp::Lerp {
+                alpha,
+                first,
+                second,
+            } => {
+                let a = scalars[*alpha as usize];
+                let f = scalars[*first as usize];
+                let s = scalars[*second as usize];
+                f + a * (s - f)
+            }
+            DagOp::LerpConstFirst {
+                alpha,
+                first,
+                second,
+            } => {
+                let a = scalars[*alpha as usize];
+                let s = scalars[*second as usize];
+                *first + a * (s - *first)
+            }
+            DagOp::LerpConstSecond {
+                alpha,
+                first,
+                second,
+            } => {
+                let a = scalars[*alpha as usize];
+                let f = scalars[*first as usize];
+                f + a * (*second - f)
+            }
+            DagOp::RangeChoice {
+                input,
+                min_inc,
+                max_exc,
+                in_range,
+                out_range,
+            } => {
+                let v = scalars[*input as usize];
+                if v >= *min_inc && v < *max_exc {
+                    scalars[*in_range as usize]
+                } else {
+                    scalars[*out_range as usize]
+                }
+            }
+            DagOp::RangeChoiceConst {
+                input,
+                min_inc,
+                max_exc,
+                in_range,
+                out_range,
+            } => {
+                let v = scalars[*input as usize];
+                if v >= *min_inc && v < *max_exc {
+                    *in_range
+                } else {
+                    *out_range
+                }
+            }
+            DagOp::SingleThreshold {
+                input,
+                threshold,
+                if_below,
+                if_above,
+            } => {
+                if scalars[*input as usize] < *threshold {
+                    scalars[*if_below as usize]
+                } else {
+                    scalars[*if_above as usize]
+                }
+            }
+            DagOp::IntervalSelect {
+                input,
+                thresholds,
+                samplers,
+            } => {
+                let branch = eval_interval_index(thresholds, scalars[*input as usize]);
+                scalars[samplers[branch] as usize]
+            }
+            DagOp::PowConstBase { base, exp } => {
+                base.powf(scalars[*exp as usize] as f64) as f32
+            }
+            DagOp::PowConstExp { base, exp } => {
+                (scalars[*base as usize] as f64).powf(*exp) as f32
+            }
+            DagOp::Spline(sp) => sp.eval(&|reg| scalars[reg as usize]),
+            DagOp::Slice {
+                sub_dag,
+                fixed_x,
+                fixed_y,
+                fixed_z,
+            } => eval_dag_point(
+                sub_dag,
+                fixed_x.unwrap_or(x),
+                fixed_y.unwrap_or(y),
+                fixed_z.unwrap_or(z),
+                depth + 1,
+                pool,
+            ),
+            DagOp::FindTopSurface {
+                density,
+                upper,
+                lower_bound,
+                cell_height,
+            } => find_top_surface_with_pool(
+                density,
+                x,
+                z,
+                scalars[*upper as usize],
+                *lower_bound,
+                *cell_height,
+                depth + 1,
+                pool,
+            ),
+            DagOp::Interpolated { .. } => 0.0,
+        };
+        scalars[idx] = value;
+    }
+    scalars[dag.root as usize]
+}

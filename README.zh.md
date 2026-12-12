@@ -33,6 +33,8 @@ Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**—�
 | **Hi-Z 遮挡剔除** | `occlusion_enabled` | 0-JNI FFM + AVX2 3 级 Hi-Z | 带帧间缓存的保守软件体素 Hi-Z 视锥剔除（`SectionOcclusionGraphMixin`） | 原创（Hi-Z） |
 | **性能浮层** | `hud_overlay_enabled` | 纯 JVM 字节码（1 Hz 刷新） | 左上角紧凑实时统计卡片（默认关闭） | 原创 |
 
+> 在 `config/crema.toml` 中设置 `trace_enabled = true` 可开启 Crema 的通用 trace/诊断日志（包括 DensityDAG 编译/体积统计与 Biome BVH 编译统计）。默认 `false`；关闭时 trace 计数与日志会完全跳过。
+
 ## 通用加载器支持
 
 单个 Java 8 字节码 JAR 内含隔离的各加载器入口（当前已在 Windows x86_64 + NeoForge MC 26.3 上验证；欢迎反馈 Fabric / Forge / Linux / macOS / ARM64 / 专用服务器测试结果）：

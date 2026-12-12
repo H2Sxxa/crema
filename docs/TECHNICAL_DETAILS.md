@@ -1,6 +1,6 @@
 # Crema — Technical Details
 
-Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native bridges from a single Rust codebase via [Mocha](https://github.com/H2Sxxa/mocha) into one universal JAR (`~821 KiB`, Java 8 bytecode + split-runtime native library).
+Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native bridges from a single Rust codebase via [Mocha](https://github.com/H2Sxxa/mocha) into one universal JAR (`~855 KiB`, Java 8 bytecode + split-runtime native library).
 
 ---
 
@@ -18,7 +18,9 @@ Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native 
 
 ### 2.1 DensityDAG VM, Interval Pruning & x86-64 AVX2 JIT (`src/modules/density_vm/`)
 - **Hooks**: `DensityBufferMixin` (exposes backing `float[]`), `DensityDagMixin` → 0-JNI FFM `eval_density_dag_raw`.
-- **SSA Compiler (`compile.rs`)**: Lowers MC 26.3 `DensitySampler` trees (`Const`, `Noise`, `ShiftedNoise`, `Binary`, `Unary`, `Clamp`, `Lerp`, `RangeChoice`, `IntervalSelect`, `Pow`, `GradientClamped`, `Spline`, `Interpolated`, `Slice`) into a flat SSA IR (`CompiledDag`) with 2D-invariant hoisting. Unknown modded nodes fall back to vanilla.
+- **SSA Compiler (`compile.rs`)**: Lowers MC 26.3 `DensitySampler` trees (`Const`, `Noise`, `ShiftedXz/XyzNoise`, `ShiftBNoise`, `DistanceToPoint`, `EndIsland`, `Binary`, `Unary`, `Clamp`, `Lerp`, `RangeChoice`, `IntervalSelect`, `Pow`, `Round`, `GradientClamped`, `Spline`, `Interpolated`, `Slice`, `FindTopSurface`) into a flat SSA IR (`CompiledDag`) with 2D-invariant hoisting. `ContextBoundSampler` is compiled through its fallback sampler. Unknown modded nodes fall back to vanilla.
+- **Context-Bound & Blend Guards**: On each volume, native evaluation resolves every context-bound key via `SamplerContext.getField`; `BlendDensityFunction` passes through only when `Blender` is absent or `isEmpty()`. A `Beardifier` override is accepted when its `affectedBox` is null (zero contribution) and the compiled fallback is constant zero; non-empty beardifiers, other overrides, active blending, or non-1 `FindTopSurface` volumes return to vanilla.
+- **Opt-in Trace Diagnostics**: `trace_enabled` (default `false`) is the shared verbose-diagnostics switch. It gates DensityDAG compile/volume/fallback logs and Biome BVH compile stats; when disabled, trace paths reduce to one off-heap bool load and an early return.
 - **Hierarchical Interval Subdivision (`interval.rs`, `exec.rs`)**: Propagates conservative `[lo, hi]` bounds per 32-voxel Y-slab (`libfive`-style). Provably constant slabs (e.g. upper sky bands) collapse to O(1) fill; backward liveness prunes unreachable `RangeChoice`/`SingleThreshold`/`IntervalSelect` subtrees per slab with 100% vanilla equivalence.
 - **Two-Stage 8-Lane Packet Executor (`exec.rs`)**: Stage 2D evaluates `y_invariant` ops once per column; Stage 3D streams Y in L1-locked `slots: [[f32; 8]; N]` with coordinate-clamping tail padding (`size_y = 1/17/33/49/384`), on-the-fly `PreparedInterpolated` trilinear sampling, and `PreparedNoiseStack::eval_packet8` (zero 384 KB full-volume intermediate allocations).
 - **Register-Resident x86-64 AVX2+FMA Micro-JIT (`jit.rs`)**: Emits loop-free W^X (`RW` → `RX`) 8-wide machine code (`fn(slots, scalars, consts)`) with direct `[rcx + r*32]` addressing and `ymm0`–`ymm5` volatile register allocation (100% Win64 & SysV ABI safe), flushing only live-out slots.

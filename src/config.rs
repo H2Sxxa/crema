@@ -30,6 +30,7 @@ pub struct CremaConfig {
     pub dynamic_mixin_enabled: bool,
     pub hud_overlay_enabled: bool,
     pub worker_threads: i32,
+    pub trace_enabled: bool,
 }
 
 /// Strongly-typed module identifier for config queries and dynamic Mixin gating.
@@ -97,6 +98,9 @@ hud_overlay_enabled = false
 
 # Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)
 worker_threads = 0
+
+# Verbose diagnostics/trace logging across Crema (default false)
+trace_enabled = false
 "#;
 
 pub fn default_config_path() -> PathBuf {
@@ -122,6 +126,7 @@ pub fn apply_defaults() {
     CremaConfig::set_dynamic_mixin_enabled(true);
     CremaConfig::set_hud_overlay_enabled(false);
     CremaConfig::set_worker_threads(0);
+    CremaConfig::set_trace_enabled(false);
 }
 
 /// Loads `config/crema.toml` if present, or creates it with defaults if the
@@ -215,6 +220,11 @@ fn parse_and_apply(contents: &str) {
                     CremaConfig::set_worker_threads(n.max(0));
                 }
             }
+            "trace_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_trace_enabled(b);
+                }
+            }
             _ => {}
         }
     }
@@ -245,7 +255,9 @@ occlusion_enabled = {}\n\
 dynamic_mixin_enabled = {}\n\
 hud_overlay_enabled = {}\n\n\
 # Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)\n\
-worker_threads = {}\n",
+worker_threads = {}\n\
+# Verbose diagnostics/trace logging across Crema (default false)\n\
+trace_enabled = {}\n",
         CremaConfig::master_enabled(),
         CremaConfig::noise_enabled(),
         CremaConfig::biome_enabled(),
@@ -257,6 +269,7 @@ worker_threads = {}\n",
         CremaConfig::dynamic_mixin_enabled(),
         CremaConfig::hud_overlay_enabled(),
         CremaConfig::worker_threads(),
+        CremaConfig::trace_enabled(),
     )
 }
 

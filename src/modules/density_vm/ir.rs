@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
+use mocha_jvm::jni::objects::GlobalRef;
+
 use crate::modules::noise::NoiseLayerSpec;
+use crate::modules::noise::SimplexPerm;
 
 use super::jit::JitKernel;
 
@@ -29,6 +32,33 @@ pub enum BinaryOp {
     Max,
     Div,
     Pow,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DistanceMetric {
+    Euclidean,
+    EuclideanSquared,
+    Manhattan,
+    Chebyshev,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum RoundKind {
+    Floor,
+    Round,
+    Ceil,
+    Truncate,
+}
+
+/// Runtime identity check for a `ContextBoundSampler` node.
+///
+/// Native evaluation is only valid when the bound context resolves `key` to
+/// `fallback` (or omits the key entirely, which also yields `fallback`).
+#[derive(Clone)]
+pub struct ContextBoundCheck {
+    pub key: GlobalRef,
+    pub fallback: GlobalRef,
+    pub fallback_is_zero_constant: bool,
 }
 
 #[derive(Clone)]
@@ -228,6 +258,34 @@ pub enum DagOp {
         fixed_y: Option<i32>,
         fixed_z: Option<i32>,
     },
+    /// `ShiftNoiseFunction$ShiftB$1`: `noise.get(z * 0.25, x * 0.25, 0) * 4`.
+    ShiftBNoise {
+        layers: Arc<Vec<NoiseLayerSpec>>,
+    },
+    /// `DistanceToPointFunction$Sampler`.
+    DistanceToPoint {
+        x: i32,
+        y: i32,
+        z: i32,
+        metric: DistanceMetric,
+    },
+    /// `RoundFunction$Sampler` / `RoundFunction$IntegerMultipleSampler`.
+    Round {
+        kind: RoundKind,
+        input: u16,
+        multiple: u16,
+    },
+    /// `FindTopSurfaceFunction$Sampler`; requires a single Y layer.
+    FindTopSurface {
+        density: Arc<CompiledDag>,
+        upper: u16,
+        lower_bound: i32,
+        cell_height: i32,
+    },
+    /// `EndIslandFunction$Sampler`: height from a 2D simplex-noise island field.
+    EndIsland {
+        noise: Arc<SimplexPerm>,
+    },
 }
 
 #[derive(Clone)]
@@ -241,8 +299,32 @@ pub struct CompiledDag {
     pub insts: Vec<DagInst>,
     pub root: u16,
     pub has_blend_density: bool,
+    pub context_checks: Arc<Vec<ContextBoundCheck>>,
+    /// `FindTopSurfaceFunction$Sampler` requires a `sizeY == 1` volume at the JNI
+    /// entrypoints; callers must fall back to Java when this is set and `sizeY != 1`.
+    pub requires_single_y: bool,
     pub hoisted_2d_count: usize,
     pub interp_count: usize,
     pub jit_kernels: Vec<Arc<JitKernel>>,
+}
+
+impl CompiledDag {
+    /// Native evaluation must re-check the Java context before using this DAG.
+    pub fn requires_context_guard(&self) -> bool {
+        self.has_blend_density || !self.context_checks.is_empty()
+    }
+}
+
+/// Returns whether every reachable node can be evaluated at a single `(x, y, z)` point.
+///
+/// `InterpolatedFunction` needs a coarse volume and is therefore only volume-evaluable.
+pub fn insts_point_evaluable(insts: &[DagInst]) -> bool {
+    insts.iter().all(|inst| match &inst.op {
+        DagOp::Interpolated { .. } => false,
+        DagOp::Slice { sub_dag, .. } | DagOp::FindTopSurface { density: sub_dag, .. } => {
+            insts_point_evaluable(&sub_dag.insts)
+        }
+        _ => true,
+    })
 }
 

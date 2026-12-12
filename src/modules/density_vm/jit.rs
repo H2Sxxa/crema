@@ -377,7 +377,10 @@ fn visit_op_inputs(op: &DagOp, mut f: impl FnMut(u16)) {
         | DagOp::GradientClamped { .. }
         | DagOp::Noise { .. }
         | DagOp::Interpolated { .. }
-        | DagOp::Slice { .. } => {}
+        | DagOp::Slice { .. }
+        | DagOp::ShiftBNoise { .. }
+        | DagOp::DistanceToPoint { .. }
+        | DagOp::EndIsland { .. } => {}
         DagOp::ShiftedXzNoise {
             shift_x, shift_z, ..
         } => {
@@ -450,6 +453,13 @@ fn visit_op_inputs(op: &DagOp, mut f: impl FnMut(u16)) {
             }
         }
         DagOp::Spline(sp) => visit_spline(sp, &mut f),
+        DagOp::Round {
+            input, multiple, ..
+        } => {
+            f(*input);
+            f(*multiple);
+        }
+        DagOp::FindTopSurface { upper, .. } => f(*upper),
     }
 }
 

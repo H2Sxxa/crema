@@ -34,7 +34,10 @@ pub(super) fn compile_unary<'local>(
             UnaryOp::LeakyRelu,
             env.get_field(node, "negativeFactor", "F")?.f()?,
         ),
-        _ => return Ok(None),
+        _ => {
+            state.unsupported_class = Some(cname.to_owned());
+            return Ok(None);
+        }
     };
     let y_inv = state.y_inv(src);
     Ok(Some(state.push(DagOp::Unary { op, src, param }, y_inv)))
@@ -82,7 +85,10 @@ pub(super) fn compile_binary<'local>(
             "MinSampler" => BinaryOp::Min,
             "MaxSampler" => BinaryOp::Max,
             "DivSampler" => BinaryOp::Div,
-            _ => return Ok(None),
+            _ => {
+                state.unsupported_class = Some(cname.to_owned());
+                return Ok(None);
+            }
         };
         let y_inv = state.y_inv(lhs) && state.y_inv(rhs);
         Some(state.push(DagOp::Binary { op, lhs, rhs }, y_inv))
@@ -96,48 +102,51 @@ pub(super) fn compile_const_sub<'local>(
     state: &mut DagCompileState<'local>,
     depth: usize,
 ) -> Result<Option<u16>, NativeError> {
-    let reg = if let Ok(l_obj) = get_obj_field(env, node, "left", DS_DESC) {
-        let c = env.get_field(node, "right", "F")?.f()?;
-        let Some(src) = compile_node(env, &l_obj, state, depth + 1)? else {
-            return Ok(None);
-        };
-        let y_inv = state.y_inv(src);
-        Some(state.push(
-            DagOp::BinaryConst {
-                op: BinaryOp::Add,
-                src,
-                c: -c,
-            },
-            y_inv,
-        ))
-    } else {
-        if env.exception_check().unwrap_or(false) {
-            let _ = env.exception_clear();
-        }
-        let c = env.get_field(node, "left", "F")?.f()?;
-        let r_obj = get_obj_field(env, node, "right", DS_DESC)?;
-        let Some(src) = compile_node(env, &r_obj, state, depth + 1)? else {
-            return Ok(None);
-        };
-        let y_inv = state.y_inv(src);
-        let neg = state.push(
-            DagOp::Unary {
-                op: UnaryOp::Negate,
-                src,
-                param: 0.0,
-            },
-            y_inv,
-        );
-        Some(state.push(
-            DagOp::BinaryConst {
-                op: BinaryOp::Add,
-                src: neg,
-                c,
-            },
-            y_inv,
-        ))
+    let c = env.get_field(node, "left", "F")?.f()?;
+    let r_obj = get_obj_field(env, node, "right", DS_DESC)?;
+    let Some(src) = compile_node(env, &r_obj, state, depth + 1)? else {
+        return Ok(None);
     };
-    Ok(reg)
+    let y_inv = state.y_inv(src);
+    let neg = state.push(
+        DagOp::Unary {
+            op: UnaryOp::Negate,
+            src,
+            param: 0.0,
+        },
+        y_inv,
+    );
+    Ok(Some(state.push(
+        DagOp::BinaryConst {
+            op: BinaryOp::Add,
+            src: neg,
+            c,
+        },
+        y_inv,
+    )))
+}
+
+pub(super) fn compile_const_div<'local>(
+    env: &mut JNIEnv<'local>,
+    node: &JObject<'local>,
+    state: &mut DagCompileState<'local>,
+    depth: usize,
+) -> Result<Option<u16>, NativeError> {
+    let c = env.get_field(node, "left", "F")?.f()?;
+    let r_obj = get_obj_field(env, node, "right", DS_DESC)?;
+    let Some(rhs) = compile_node(env, &r_obj, state, depth + 1)? else {
+        return Ok(None);
+    };
+    let lhs = state.push(DagOp::Const(c), true);
+    let y_inv = state.y_inv(rhs);
+    Ok(Some(state.push(
+        DagOp::Binary {
+            op: BinaryOp::Div,
+            lhs,
+            rhs,
+        },
+        y_inv,
+    )))
 }
 
 pub(super) fn compile_binary_const<'local>(
@@ -157,8 +166,10 @@ pub(super) fn compile_binary_const<'local>(
         "ConstMulSampler" => BinaryOp::Mul,
         "ConstMinSampler" => BinaryOp::Min,
         "ConstMaxSampler" => BinaryOp::Max,
-        "ConstDivSampler" => BinaryOp::Div,
-        _ => return Ok(None),
+        _ => {
+            state.unsupported_class = Some(cname.to_owned());
+            return Ok(None);
+        }
     };
     let y_inv = state.y_inv(src);
     Ok(Some(state.push(DagOp::BinaryConst { op, src, c }, y_inv)))
@@ -249,6 +260,9 @@ pub(super) fn compile_lerp<'local>(
                 y_inv,
             )))
         }
-        _ => Ok(None),
+        _ => {
+            state.unsupported_class = Some(cname.to_owned());
+            Ok(None)
+        }
     }
 }

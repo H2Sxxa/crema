@@ -2,15 +2,18 @@
 //!
 //! Organized into:
 //! - [`perlin`]: 3D Perlin permutation/gradient tables and `DirectByteBuffer` octave fill
+//! - [`simplex`]: 2D simplex noise and the End-island height field
 //! - [`stack`]: fused multi-octave AVX2+FMA+Rayon `NoiseStack` / `PerlinNoise` / `SmearedPerlinNoise`
 //! - [`interp`]: collapsed-XZ AVX2+FMA+Rayon trilinear volume interpolation
 
 pub mod interp;
 pub mod perlin;
+pub mod simplex;
 pub mod stack;
 
 pub use interp::*;
 pub use perlin::*;
+pub use simplex::*;
 pub use stack::*;
 
 /// Generic 3D vector for grid coordinates, sizes, offsets, and scales.

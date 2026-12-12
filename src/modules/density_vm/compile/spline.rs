@@ -18,10 +18,28 @@ pub(super) fn compile_spline_node<'local>(
     state: &mut DagCompileState<'local>,
     depth: usize,
 ) -> Result<Option<CompiledSpline>, NativeError> {
-    if node.is_null() || depth > 48 {
+    if node.is_null() {
+        state.unsupported_class = Some("null CubicSpline".to_owned());
+        return Ok(None);
+    }
+    if depth > 48 {
+        state.unsupported_class = Some(format!("CubicSpline depth limit {depth}"));
         return Ok(None);
     }
     let cname = jclass_name(env, node)?;
+    if cname == "net.minecraft.util.CubicSpline$1" {
+        let multipoint = get_obj_field(
+            env,
+            node,
+            "val$multipoint",
+            "Lnet/minecraft/util/CubicSpline$Multipoint;",
+        )?;
+        return compile_spline_node(env, &multipoint, state, depth + 1);
+    }
+    if cname == "net.minecraft.util.BoundedFloatFunction$1" {
+        let value = env.get_field(node, "val$value", "F")?.f()?;
+        return Ok(Some(CompiledSpline::Constant(value)));
+    }
     if cname == "net.minecraft.util.CubicSpline$Constant" {
         let v = env.get_field(node, "value", "F")?.f()?;
         return Ok(Some(CompiledSpline::Constant(v)));
@@ -76,11 +94,20 @@ pub(super) fn compile_sub_dag<'local>(
     env: &mut JNIEnv<'local>,
     sampler: &JObject<'local>,
     depth: usize,
+    parent: &mut DagCompileState<'local>,
 ) -> Result<Option<Arc<CompiledDag>>, NativeError> {
     let mut sub = DagCompileState::new();
     let Some(root) = compile_node(env, sampler, &mut sub, depth + 1)? else {
+        if sub.unsupported_class.is_some() {
+            parent.unsupported_class = sub.unsupported_class;
+        }
         return Ok(None);
     };
+    parent.has_blend_density |= sub.has_blend_density;
+    parent
+        .context_checks
+        .extend(sub.context_checks.iter().cloned());
+    parent.requires_single_y |= sub.requires_single_y;
     let hoisted_2d_count = sub.insts.iter().filter(|i| i.y_invariant).count();
     let interp_count = sub
         .insts
@@ -92,6 +119,8 @@ pub(super) fn compile_sub_dag<'local>(
         insts: sub.insts,
         root,
         has_blend_density: sub.has_blend_density,
+        context_checks: Arc::new(sub.context_checks),
+        requires_single_y: sub.requires_single_y,
         hoisted_2d_count,
         interp_count,
         jit_kernels,

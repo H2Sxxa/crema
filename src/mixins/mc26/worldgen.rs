@@ -54,17 +54,23 @@ pub mod mc26_density_dag_mixin {
             if CremaConfig::noise_enabled() {
                 let sampler: McDensitySampler = McDensitySamplerBound::sampler(self);
                 let id_hash: i32 = JavaSystem::identity_hash_code(sampler);
-                let mut slot: i32 = density_vm::get_density_dag_slot_raw(id_hash);
+                let size_x: i32 = McDensityVolume::get_size_x(volume);
+                let size_y: i32 = McDensityVolume::get_size_y(volume);
+                let size_z: i32 = McDensityVolume::get_size_z(volume);
+                let mut slot: i32 =
+                    density_vm::get_density_dag_slot_raw(id_hash, size_x, size_y, size_z);
                 if slot == -1 {
-                    slot = density_vm::register_density_dag_object(sampler);
+                    slot = density_vm::register_density_dag_object(
+                        sampler, size_x, size_y, size_z,
+                    );
                 }
                 if slot >= 0 {
                     if density_vm::eval_density_dag_raw(
                         slot,
                         McDensityBuffer::crema_values(buffer),
-                        McDensityVolume::get_size_x(volume),
-                        McDensityVolume::get_size_y(volume),
-                        McDensityVolume::get_size_z(volume),
+                        size_x,
+                        size_y,
+                        size_z,
                         McDensityVolume::get_min_x(volume),
                         McDensityVolume::get_min_y(volume),
                         McDensityVolume::get_min_z(volume),

@@ -312,6 +312,25 @@ pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPla
             DagOp::Noise { layers, .. }
             | DagOp::ShiftedXzNoise { layers, .. }
             | DagOp::ShiftedXyzNoise { layers, .. } => noise_stack_bound(layers),
+            DagOp::ShiftBNoise { layers } => {
+                noise_stack_bound(layers).binary(BinaryOp::Mul, Interval::point(4.0))
+            }
+            DagOp::DistanceToPoint { x, y, z, metric } => {
+                let dx = (*x - grid.min.x).abs().max((*x - max_x).abs()) as f32;
+                let dy = (*y - grid.min.y).abs().max((*y - max_y).abs()) as f32;
+                let dz = (*z - grid.min.z).abs().max((*z - max_z).abs()) as f32;
+                let hi = match metric {
+                    super::ir::DistanceMetric::Euclidean => {
+                        (dx * dx + dy * dy + dz * dz).sqrt()
+                    }
+                    super::ir::DistanceMetric::EuclideanSquared => dx * dx + dy * dy + dz * dz,
+                    super::ir::DistanceMetric::Manhattan => dx + dy + dz,
+                    super::ir::DistanceMetric::Chebyshev => dx.max(dy).max(dz),
+                };
+                Interval::new(0.0, hi)
+            }
+            DagOp::Round { .. } | DagOp::FindTopSurface { .. } => Interval::UNBOUNDED,
+            DagOp::EndIsland { .. } => Interval::new(-0.84375, 0.5625),
             DagOp::Unary { op, src, param } => bounds[*src as usize].unary(*op, *param),
             DagOp::Binary { op, lhs, rhs } => {
                 bounds[*lhs as usize].binary(*op, bounds[*rhs as usize])
@@ -511,7 +530,11 @@ pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPla
         // If this register is provably constant, its inputs are not needed if we short-circuit,
         // but keeping inputs for non-branch ops is cheap; the big win is pruning dead branches.
         match &dag.insts[idx].op {
-            DagOp::Const(_) | DagOp::GradientClamped { .. } | DagOp::Noise { .. } => {}
+            DagOp::Const(_)
+            | DagOp::GradientClamped { .. }
+            | DagOp::Noise { .. }
+            | DagOp::ShiftBNoise { .. }
+            | DagOp::DistanceToPoint { .. } => {}
             DagOp::ShiftedXzNoise {
                 shift_x, shift_z, ..
             } => {
@@ -610,6 +633,16 @@ pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPla
                 }
             }
             DagOp::Spline(sp) => mark_spline_live(sp, &mut live),
+            DagOp::Round {
+                input, multiple, ..
+            } => {
+                live[*input as usize] = true;
+                live[*multiple as usize] = true;
+            }
+            DagOp::FindTopSurface { upper, .. } => {
+                live[*upper as usize] = true;
+            }
+            DagOp::EndIsland { .. } => {}
             DagOp::Interpolated { .. } | DagOp::Slice { .. } => {}
         }
     }

@@ -6,16 +6,22 @@
 //! - [`exec`]: L1-cache-hot column-fused Rayon + 2D-hoisted executor
 //! - [`compile`]: zero-`unsafe` reflective Java DAG compiler & `GlobalRef` cache
 
+mod context;
 mod compile;
 mod exec;
 pub mod interval;
 pub mod ir;
 pub mod jit;
+mod point;
+mod scalar;
+mod telemetry;
 
 pub use exec::eval_compiled_dag;
 pub use ir::{BinaryOp, CompiledDag, CompiledSpline, DagInst, DagOp, UnaryOp};
 
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical_mut};
+use mocha_jvm::jni::JNIEnv;
+use mocha_jvm::jni::objects::{JObject, JString};
 
 use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaModule;
@@ -25,19 +31,62 @@ use crate::stats;
 
 const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 
+fn describe_pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
+    if !env.exception_check().unwrap_or(false) {
+        return None;
+    }
+    let throwable = env.exception_occurred().ok();
+    let _ = env.exception_clear();
+    let throwable = throwable?;
+    let throwable_obj: &JObject<'_> = throwable.as_ref();
+    let class =
+        jclass_name(env, throwable_obj).unwrap_or_else(|_| "unknown exception".to_owned());
+    let message = env
+        .call_method(throwable_obj, "getMessage", "()Ljava/lang/String;", &[])
+        .ok()
+        .and_then(|value| value.l().ok())
+        .filter(|value| !value.is_null())
+        .and_then(|value| {
+            let text = JString::from(value);
+            env.get_string(&text)
+                .ok()
+                .map(|text| text.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    Some(if message.is_empty() {
+        class
+    } else {
+        format!("{class}: {message}")
+    })
+}
+
 use compile::{
-    DS_DESC, get_dag_by_slot, get_obj_field, get_or_compile_dag, lookup_dag_slot_by_hash,
+    DS_DESC, get_dag_by_slot, get_obj_field, get_or_compile_dag, jclass_name,
+    lookup_dag_slot_by_hash,
 };
+use context::native_guard_reason;
+use telemetry::{VolumeTrace, should_log_exception};
 
 /// Zero-JNI Panama FFM (standard non-critical downcall) DAG cache lookup.
 ///
-/// Returns `>= 0` (ready slot), `-1` (miss), `-2` (unsupported), or `-3` (needs blend check).
+/// Returns `>= 0` (ready slot), `-1` (miss), `-2` (unsupported), or `-3`
+/// (Java context guard required).
 #[mocha_native(class = ENGINE_NOISE)]
-pub fn get_density_dag_slot_raw(id_hash: i32) -> i32 {
+pub fn get_density_dag_slot_raw(
+    id_hash: i32,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+) -> i32 {
     if !CremaModule::Noise.is_enabled() {
         return -2;
     }
-    lookup_dag_slot_by_hash(id_hash)
+    let trace = VolumeTrace::new(size_x, size_y, size_z);
+    let slot = lookup_dag_slot_by_hash(id_hash);
+    if slot == -2 {
+        trace.fallback("cached unsupported DAG");
+    }
+    slot
 }
 
 /// One-time JNI registration on the first chunk using an unseen `DensitySampler` DAG.
@@ -45,26 +94,39 @@ pub fn get_density_dag_slot_raw(id_hash: i32) -> i32 {
 pub fn register_density_dag_object(
     ctx: &mut NativeContext,
     sampler_obj: JvmObject,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
 ) -> Result<i32, NativeError> {
     if !CremaModule::Noise.is_enabled() {
         return Ok(-2);
     }
     let mut env = ctx.env()?;
+    let trace = VolumeTrace::new(size_x, size_y, size_z);
     let res = sampler_obj.with_jobject(|sampler| {
         if sampler.is_null() {
             return Ok::<_, NativeError>(-2);
         }
         let sampler_local = env.new_local_ref(sampler)?;
         let id_hash = crate::bindings::jdk::JavaSystem::identity_hash_code(&mut env, &sampler_local)?;
-        let _ = get_or_compile_dag(&mut env, &sampler_local)?;
-        Ok(lookup_dag_slot_by_hash(id_hash))
+        let compiled = get_or_compile_dag(&mut env, &sampler_local)?;
+        if compiled.is_none() {
+            trace.fallback("DAG compile unsupported");
+        }
+        let slot = lookup_dag_slot_by_hash(id_hash);
+        Ok(slot)
     });
     match res {
         Ok(slot) => Ok(slot),
         Err(_) => {
-            if env.exception_check().unwrap_or(false) {
+            if should_log_exception() {
+                if let Some(detail) = describe_pending_exception(&mut env) {
+                    eprintln!("[crema] density DAG register error: {detail}");
+                }
+            } else if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
             }
+            trace.fallback("DAG register JNI error");
             Ok(-2)
         }
     }
@@ -89,19 +151,34 @@ pub fn eval_density_dag_raw(
     step_y: i32,
     step_z: i32,
 ) -> bool {
-    if !CremaModule::Noise.is_enabled() || size_x <= 0 || size_y <= 0 || size_z <= 0 {
+    if !CremaModule::Noise.is_enabled() {
+        return false;
+    }
+    let trace = VolumeTrace::new(size_x, size_y, size_z);
+    if size_x <= 0 || size_y <= 0 || size_z <= 0 {
+        trace.fallback("invalid volume dimensions");
         return false;
     }
     let Some(dag) = get_dag_by_slot(slot) else {
+        trace.fallback("DAG slot unavailable");
         return false;
     };
+    if dag.requires_single_y && size_y != 1 {
+        trace.fallback("FindTopSurface requires sizeY=1");
+        return false;
+    }
     let grid = VolumeGrid::new(
         Vec3::new(size_x as usize, size_y as usize, size_z as usize),
         Vec3::new(min_x, min_y, min_z),
         Vec3::new(step_x, step_y, step_z),
     );
+    if dst.len() < grid.total() {
+        trace.fallback("density buffer too short");
+        return false;
+    }
     eval_compiled_dag(&dag, dst, grid);
     stats::record_noise();
+    trace.native(grid.total() as u64);
     true
 }
 
@@ -120,52 +197,44 @@ pub fn eval_bound_density_dag_object(
         return Ok(false);
     }
     let mut env = ctx.env()?;
+    let mut trace = VolumeTrace::unknown();
     let handled = bound_obj.with_jobject(|bound| {
         buffer_obj.with_jobject(|buf| {
             volume_obj.with_jobject(|vol| {
                 if bound.is_null() || buf.is_null() || vol.is_null() {
+                    trace.fallback("null bound/buffer/volume");
                     return Ok::<_, NativeError>(false);
+                }
+                let raw_size_x = McDensityVolume::size_x(&mut env, vol)?;
+                let raw_size_y = McDensityVolume::size_y(&mut env, vol)?;
+                let raw_size_z = McDensityVolume::size_z(&mut env, vol)?;
+                trace = VolumeTrace::new(raw_size_x, raw_size_y, raw_size_z);
+                if raw_size_x <= 0 || raw_size_y <= 0 || raw_size_z <= 0 {
+                    trace.fallback("invalid volume dimensions");
+                    return Ok(false);
                 }
                 let sampler = get_obj_field(&mut env, bound, "sampler", DS_DESC)?;
                 if sampler.is_null() {
+                    trace.fallback("null sampler");
                     return Ok(false);
                 }
                 let Some(dag) = get_or_compile_dag(&mut env, &sampler)? else {
+                    trace.fallback("DAG compile unavailable");
                     return Ok(false);
                 };
 
-                // If the DAG contains BlendDensityFunction, skip when chunk blending is active.
-                if dag.has_blend_density {
-                    let s_ctx = get_obj_field(
-                        &mut env,
-                        bound,
-                        "context",
-                        "Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;",
-                    )?;
-                    if !s_ctx.is_null() {
-                        let uf = get_obj_field(
-                            &mut env,
-                            &s_ctx,
-                            "userFields",
-                            "Lnet/minecraft/util/context/ContextMap;",
-                        )?;
-                        if !uf.is_null() {
-                            let keys = env
-                                .call_method(&uf, "keySet", "()Ljava/util/Set;", &[])?
-                                .l()?;
-                            if !keys.is_null() {
-                                let empty = env.call_method(&keys, "isEmpty", "()Z", &[])?.z()?;
-                                if !empty {
-                                    return Ok(false);
-                                }
-                            }
-                        }
-                    }
+                if let Some(reason) = native_guard_reason(&mut env, &dag, bound)? {
+                    trace.fallback(&reason);
+                    return Ok(false);
                 }
 
-                let size_x = McDensityVolume::size_x(&mut env, vol)? as usize;
-                let size_y = McDensityVolume::size_y(&mut env, vol)? as usize;
-                let size_z = McDensityVolume::size_z(&mut env, vol)? as usize;
+                let size_x = raw_size_x as usize;
+                let size_y = raw_size_y as usize;
+                let size_z = raw_size_z as usize;
+                if dag.requires_single_y && size_y != 1 {
+                    trace.fallback("FindTopSurface requires sizeY=1");
+                    return Ok(false);
+                }
                 let min_x = McDensityVolume::min_x(&mut env, vol)?;
                 let min_y = McDensityVolume::min_y(&mut env, vol)?;
                 let min_z = McDensityVolume::min_z(&mut env, vol)?;
@@ -175,6 +244,7 @@ pub fn eval_bound_density_dag_object(
 
                 let values_obj = McDensityBuffer::values(&mut env, buf)?;
                 if values_obj.is_null() {
+                    trace.fallback("null density buffer values");
                     return Ok(false);
                 }
 
@@ -183,11 +253,20 @@ pub fn eval_bound_density_dag_object(
                     Vec3::new(min_x, min_y, min_z),
                     Vec3::new(step_x, step_y, step_z),
                 );
-                with_array_critical_mut::<f32, _>(&mut env, &values_obj, |dst| {
+                let evaluated = with_array_critical_mut::<f32, _>(&mut env, &values_obj, |dst| {
+                    if dst.len() < grid.total() {
+                        return false;
+                    }
                     eval_compiled_dag(&dag, dst, grid);
+                    true
                 })?;
+                if !evaluated {
+                    trace.fallback("density buffer too short");
+                    return Ok(false);
+                }
 
                 stats::record_noise();
+                trace.native(grid.total() as u64);
                 Ok(true)
             })
         })
@@ -196,9 +275,14 @@ pub fn eval_bound_density_dag_object(
     match handled {
         Ok(v) => Ok(v),
         Err(_) => {
-            if env.exception_check().unwrap_or(false) {
+            if should_log_exception() {
+                if let Some(detail) = describe_pending_exception(&mut env) {
+                    eprintln!("[crema] density entrypoint JNI error: {detail}");
+                }
+            } else if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
             }
+            trace.fallback("density entrypoint JNI error");
             Ok(false)
         }
     }

@@ -10,7 +10,8 @@ use mocha_jvm::jni::objects::{GlobalRef, JObject, JString};
 
 use crate::bindings::jdk::JavaSystem;
 
-use super::ir::{CompiledDag, DagOp};
+use super::ir::{CompiledDag, ContextBoundCheck, DagOp};
+use super::telemetry;
 
 mod noise;
 mod ops;
@@ -21,7 +22,10 @@ mod state;
 
 use self::state::DagCompileState;
 
-fn jclass_name(env: &mut JNIEnv<'_>, obj: &JObject<'_>) -> Result<String, NativeError> {
+pub(super) fn jclass_name(
+    env: &mut JNIEnv<'_>,
+    obj: &JObject<'_>,
+) -> Result<String, NativeError> {
     let cls = env.get_object_class(obj)?;
     let name_obj = env
         .call_method(&cls, "getName", "()Ljava/lang/String;", &[])?
@@ -40,6 +44,18 @@ pub(super) fn get_obj_field<'local>(
     Ok(env.get_field(obj, name, desc)?.l()?)
 }
 
+fn is_zero_constant_sampler(
+    env: &mut JNIEnv<'_>,
+    obj: &JObject<'_>,
+) -> Result<bool, NativeError> {
+    const CONSTANT_SAMPLER: &str =
+        "net.minecraft.world.level.levelgen.densityfunction.generator.ConstantFunction$Sampler";
+    if jclass_name(env, obj)? != CONSTANT_SAMPLER {
+        return Ok(false);
+    }
+    Ok(env.get_field(obj, "value", "F")?.f()? == 0.0)
+}
+
 pub(super) const DS_DESC: &str = "Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler;";
 pub(super) const NOISE_DESC: &str = "Lnet/minecraft/world/level/levelgen/synth/Noise;";
 
@@ -49,7 +65,16 @@ fn compile_node<'local>(
     state: &mut DagCompileState<'local>,
     depth: usize,
 ) -> Result<Option<u16>, NativeError> {
-    if node.is_null() || depth > 96 || state.insts.len() >= 1024 {
+    if node.is_null() {
+        state.unsupported_class = Some("null DensitySampler".to_owned());
+        return Ok(None);
+    }
+    if depth > 96 {
+        state.unsupported_class = Some(format!("DensitySampler depth limit {depth}"));
+        return Ok(None);
+    }
+    if state.insts.len() >= 1024 {
+        state.unsupported_class = Some("DensitySampler instruction limit 1024".to_owned());
         return Ok(None);
     }
 
@@ -63,6 +88,29 @@ fn compile_node<'local>(
 
     let cname = jclass_name(env, node)?;
     let reg_opt: Option<u16> = match cname.as_str() {
+        "net.minecraft.world.level.levelgen.densityfunction.ContextBoundSampler" => {
+            let key_obj = get_obj_field(
+                env,
+                node,
+                "key",
+                "Lnet/minecraft/util/context/ContextKey;",
+            )?;
+            let fallback_obj = get_obj_field(env, node, "fallbackSampler", DS_DESC)?;
+            if key_obj.is_null() || fallback_obj.is_null() {
+                state.unsupported_class =
+                    Some("ContextBoundSampler(null key/fallback)".to_owned());
+                return Ok(None);
+            }
+            let Some(fallback) = compile_node(env, &fallback_obj, state, depth + 1)? else {
+                return Ok(None);
+            };
+            state.context_checks.push(ContextBoundCheck {
+                key: env.new_global_ref(&key_obj)?,
+                fallback: env.new_global_ref(&fallback_obj)?,
+                fallback_is_zero_constant: is_zero_constant_sampler(env, &fallback_obj)?,
+            });
+            Some(fallback)
+        }
         "net.minecraft.world.level.levelgen.densityfunction.CachingDensitySampler" => {
             let inner = get_obj_field(env, node, "input", DS_DESC)?;
             return compile_node(env, &inner, state, depth + 1);
@@ -82,6 +130,12 @@ fn compile_node<'local>(
         | "net.minecraft.world.level.levelgen.densityfunction.generator.NoiseFunction$ShiftedXzSampler"
         | "net.minecraft.world.level.levelgen.densityfunction.generator.NoiseFunction$ShiftedXyzSampler" => {
             noise::compile_noise_node(env, node, &cname, state, depth)?
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.generator.ShiftNoiseFunction$ShiftB$1" => {
+            noise::compile_shift_b(env, node, state)?
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.generator.DistanceToPointFunction$Sampler" => {
+            shape::compile_distance_to_point(env, node, state)?
         }
         // Unary samplers
         "net.minecraft.world.level.levelgen.densityfunction.op.UnaryFunction$AbsSampler"
@@ -113,9 +167,11 @@ fn compile_node<'local>(
         "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$ConstAddSampler"
         | "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$ConstMulSampler"
         | "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$ConstMinSampler"
-        | "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$ConstMaxSampler"
-        | "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$ConstDivSampler" => {
+        | "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$ConstMaxSampler" => {
             ops::compile_binary_const(env, node, &cname, state, depth)?
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.op.BinaryFunction$ConstDivSampler" => {
+            ops::compile_const_div(env, node, state, depth)?
         }
         "net.minecraft.world.level.levelgen.densityfunction.op.ClampFunction$Sampler" => {
             ops::compile_clamp(env, node, state, depth)?
@@ -151,6 +207,16 @@ fn compile_node<'local>(
         | "net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction$XSampler"
         | "net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction$ZSampler" => {
             shape::compile_slice(env, node, &cname, state, depth)?
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.op.RoundFunction$Sampler"
+        | "net.minecraft.world.level.levelgen.densityfunction.op.RoundFunction$IntegerMultipleSampler" => {
+            shape::compile_round(env, node, &cname, state, depth)?
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.op.FindTopSurfaceFunction$Sampler" => {
+            shape::compile_find_top_surface(env, node, state, depth)?
+        }
+        "net.minecraft.world.level.levelgen.densityfunction.generator.EndIslandFunction$Sampler" => {
+            shape::compile_end_island(env, node, state)?
         }
         _ => {
             state.unsupported_class = Some(cname);
@@ -188,13 +254,13 @@ fn dag_cache() -> &'static RwLock<Vec<CachedDag>> {
 /// - `>= 0`: cached DAG slot index (ready for 0-JNI `eval_density_dag_raw`, no blend check needed)
 /// - `-1`: cache miss (caller should invoke one-time `register_density_dag_object`)
 /// - `-2`: cached unsupported DAG (skip cleanly, 0 JNI)
-/// - `-3`: cached DAG with `BlendDensityFunction` (fall back to `eval_bound_density_dag_object`)
+/// - `-3`: cached DAG requiring a Java context guard (blend or `ContextBoundSampler`)
 pub(super) fn lookup_dag_slot_by_hash(id_hash: i32) -> i32 {
     let cache = dag_cache().read().unwrap_or_else(|e| e.into_inner());
     for (idx, entry) in cache.iter().enumerate() {
         if entry.id_hash == id_hash {
             return match &entry.dag {
-                Some(dag) if dag.has_blend_density => -3,
+                Some(dag) if dag.requires_context_guard() => -3,
                 Some(_) => idx as i32,
                 None => -2,
             };
@@ -237,43 +303,51 @@ pub(super) fn get_or_compile_dag<'a>(
         }
     }
 
+    telemetry::record_compile_attempt();
     let mut state = DagCompileState::new();
     let compiled = match compile_node(env, sampler, &mut state, 0)? {
-        Some(root) if state.insts.len() >= 2 => {
+        Some(root) => {
             let hoisted_2d_count = state.insts.iter().filter(|i| i.y_invariant).count();
             let interp_count = state
                 .insts
                 .iter()
                 .filter(|i| matches!(i.op, DagOp::Interpolated { .. }))
                 .count();
+            let context_checks = Arc::new(std::mem::take(&mut state.context_checks));
             let jit_kernels = super::jit::compile_dag_kernels(&state.insts, root);
-            let n = COMPILED_LOG_COUNT.fetch_add(1, Ordering::Relaxed);
-            if n < 8 {
-                eprintln!(
-                    "[crema] compiled DensitySampler DAG #{}: {} ops ({} 2D-hoisted, {} interpolated, {} x64-JIT kernels)",
-                    n + 1,
-                    state.insts.len(),
-                    hoisted_2d_count,
-                    interp_count,
-                    jit_kernels.len(),
-                );
+            if crate::trace::enabled() {
+                let n = COMPILED_LOG_COUNT.fetch_add(1, Ordering::Relaxed);
+                if n < 8 {
+                    let sampler_class =
+                        jclass_name(env, sampler).unwrap_or_else(|_| "unknown".to_owned());
+                    eprintln!(
+                        "[crema] compiled DensitySampler DAG #{} ({}): {} ops ({} 2D-hoisted, {} interpolated, {} x64-JIT kernels)",
+                        n + 1,
+                        sampler_class,
+                        state.insts.len(),
+                        hoisted_2d_count,
+                        interp_count,
+                        jit_kernels.len(),
+                    );
+                }
             }
             Some(Arc::new(CompiledDag {
                 insts: state.insts,
                 root,
                 has_blend_density: state.has_blend_density,
+                context_checks,
+                requires_single_y: state.requires_single_y,
                 hoisted_2d_count,
                 interp_count,
                 jit_kernels,
             }))
         }
         _ => {
-            if let Some(ref unsup) = state.unsupported_class {
-                let n = COMPILED_LOG_COUNT.fetch_add(1, Ordering::Relaxed);
-                if n < 8 {
-                    eprintln!("[crema] DensitySampler DAG fallback (unsupported node: {unsup})");
-                }
-            }
+            let reason = state
+                .unsupported_class
+                .as_deref()
+                .unwrap_or("unknown/truncated");
+            telemetry::record_compile_fallback(reason);
             None
         }
     };

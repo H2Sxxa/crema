@@ -33,6 +33,8 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 | **Hi-Z Occlusion Culling** | `occlusion_enabled` | 0-JNI FFM + AVX2 3-Level Hi-Z | Cached conservative software Voxel Hi-Z frustum culling (`SectionOcclusionGraphMixin`) | Original (Hi-Z) |
 | **HUD Overlay** | `hud_overlay_enabled` | Pure JVM bytecode (1 Hz refresh) | Compact top-left live stats card (`false` by default) | Original |
 
+> `trace_enabled = true` in `config/crema.toml` enables verbose trace/diagnostics across Crema, including DensityDAG compile/volume stats and Biome BVH compile stats. It is `false` by default; when disabled, trace counters and logs are skipped entirely.
+
 ## Universal Loader Support
 
 Single Java 8 bytecode JAR with isolated entrypoints (tested on Windows x86_64 + NeoForge MC 26.3; Fabric / Forge / Linux / macOS / ARM64 / Dedicated Server testing welcome):
