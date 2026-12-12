@@ -183,6 +183,56 @@ $env:RAYON_NUM_THREADS = "1"
     --threads=16 --beardifier=probe
 ```
 
+### 2.4 Column-pattern simulation and 2026-12-13 update
+
+The full-volume simulation above hides a second real call pattern: worldgen also
+samples many narrow `1 x height x 1` volumes through the same
+`DensitySampler.Bound`. `bench/WorldgenColumnsSim.java` replays that pattern
+headlessly. It verifies every full volume and every column against Java before
+timing, then reports column-only and full-volume-plus-columns medians.
+
+Configuration: `seed=20261212`, `4x4 = 16` chunks, `8x8 = 64` columns per chunk
+(step 2), `7` timed rounds, `3` warmup rounds, `--beardifier=probe`,
+`RAYON_NUM_THREADS=1`. Runs were sequential; no benchmark processes overlapped.
+
+| Pattern | Java ms/chunk | Native ms/chunk | Speedup | Parity |
+|---|---:|---:|---:|---:|
+| columns only, 8x8 | 9.523 | **5.870** | **1.622x** | 0 mismatches |
+| full volume + columns, 8x8 | 13.746 | **7.817** | **1.758x** | 0 mismatches |
+| columns only, 2x2 | 0.312 | 0.355 | 0.880x | 0 mismatches |
+| full volume + columns, 2x2 | 4.423 | **2.462** | **1.796x** | 0 mismatches |
+
+Before the column-path fixes, the 8x8 column-only pattern was roughly `0.49x`
+(native slower than Java). Skipping interval slabs, caching per-layer Y tables,
+and sharing normalized coarse interpolation lattices moved it to `1.62x`.
+The `2x2` column-only case remains slightly slower because fixed per-column
+setup dominates and there are too few columns to amortize lattice sharing; the
+representative full-volume-plus-columns case still reaches `1.80x`.
+
+Same-day full-volume rerun on the current build:
+
+| Caller threads | Java ms/chunk | Native ms/chunk | Speedup | Native chunks/s |
+|---:|---:|---:|---:|---:|
+| 1 | 3.393 | **2.275** | **1.491x** | 440 |
+| 16 | 0.591 | **0.227** | **2.599x** | 4,399 |
+
+All numbers in this subsection measure the **density-sampling stage only**. They
+do not include surface rules, carvers, features, lighting, I/O, or scheduling,
+and must not be quoted as end-to-end CPS.
+
+Reproduce:
+
+```powershell
+$cp = "target\bench;target\crema-universal.jar;" +
+    (Get-Content target\bench\mc_classpath.txt -Raw).Trim()
+& "$env:JAVA_HOME\bin\javac.exe" -cp $cp -d target\bench `
+    bench\WorldgenSim.java bench\WorldgenColumnsSim.java
+$env:RAYON_NUM_THREADS = "1"
+& "$env:JAVA_HOME\bin\java.exe" --enable-native-access=ALL-UNNAMED -cp $cp `
+    WorldgenColumnsSim --seed=20261212 --chunks=4 --columns=8 `
+    --rounds=7 --warmup=3 --beardifier=probe
+```
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
