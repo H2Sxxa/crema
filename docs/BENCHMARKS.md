@@ -263,6 +263,40 @@ Native throughput at 16 caller threads is **5,930 chunks/s** for the density
 stage, up from 4,833 chunks/s before the reorder. These are still
 density-sampling numbers only, not end-to-end CPS.
 
+### 2.6 Beardifier support-domain clipping (2026-12-13)
+
+Vanilla's `Beardifier#sampleVolume` walks every voxel in the affected box, even
+though `getBuryContribution` and `getBeardContribution` return exactly `0.0`
+outside a compact support (a radius-6 bury sphere, or a ±12-cell beard kernel).
+For the probe fixture, `BURY`/`BEARD_THIN` cover the full 384-block column and
+the two junctions cover the full affected XZ area, so the old loops performed
+roughly 5-8x more contribution evaluations than necessary.
+
+The native fill now clips each rigid piece and junction to the Y samples inside
+its kernel support, and skips columns whose XZ distance is already outside it.
+Skipping addends that are exactly `0.0` preserves the f32 accumulation order of
+all non-zero terms, so results stay bit-identical.
+
+Isolated `BeardifierProbe` (`16x384x16`, worst-case probe fixture):
+
+| Path | Median | Speedup |
+|---|---:|---:|
+| Java `sampleVolume` | 2.213 ms | 1.00x |
+| Native | **0.326 ms** | **6.78x** |
+
+End-to-end density stage, same configuration as 2.5:
+
+| Workload | Java | Native | Speedup | Parity |
+|---|---:|---:|---:|---:|
+| full volume, 1 thread | 3.399 ms/chunk | **1.705 ms/chunk** | **1.993x** | 0 mismatches |
+| full volume, 16 threads | 0.459-0.566 ms/chunk | **0.158-0.164 ms/chunk** | **2.9-3.6x** | 0 mismatches |
+| columns only, 8x8 | 9.524 ms/chunk | **1.429 ms/chunk** | **6.664x** | 0 mismatches |
+| full volume + columns, 8x8 | 13.453 ms/chunk | **2.022 ms/chunk** | **6.652x** | 0 mismatches |
+
+Native 16-thread throughput is **6,082-6,318 chunks/s** (median 6,250), up from
+5,930 chunks/s before the clipping. The 16-thread Java median moves between runs
+on this machine, so the ratio range is wider than the other rows.
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
