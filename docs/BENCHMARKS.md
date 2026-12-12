@@ -370,6 +370,49 @@ the isolated probe from 0.288 to 0.167 ms. An empty-beardifier run measures
 1.34-1.38 ms/chunk, so the remaining Beardifier cost is roughly 0.13-0.17
 ms/chunk of the staged density pass.
 
+### 2.10 Coarse noise precompute, grouped interpolation, and bulk packet reads (2026-12-13)
+
+Five bit-exact follow-ups on the staged density path:
+
+- **Grouped interpolation**: interpolated nodes with identical geometry are
+  merged into one interleaved 8-lane coarse lattice and resolved by a single
+  AVX2 pass; `transpose8` turns the per-Y rows into per-member columns. Four of
+  the five root interpolations now share one pass.
+- **Coarse 3D noise precompute**: non-Y-invariant `Noise` nodes over small
+  coarse grids (`total <= 2048`) are evaluated once into a `FullVolume` buffer
+  with the fused column kernel, reusing per-cell face coefficients across Y
+  instead of re-assembling packets per voxel.
+- **Zero-fill skip**: freshly allocated Beardifier buffers are already zeroed,
+  so `fill_grid_zeroed` no longer clears them a second time.
+- **Bulk packet reads**: `FullVolume` noise, Beardifier, and Slice lanes are
+  copied as one 32-byte block per interior packet; only the clamped tail uses
+  per-lane indexing.
+- **Vectorized long Y runs**: inside the fused noise column kernel, Y-cell runs
+  of eight or more samples apply four AVX2 FMAs per eight voxels. Short runs
+  keep the scalar path, and FMA order is unchanged, so results stay bit-exact.
+
+| Workload | Java | Native | Speedup | Parity |
+|---|---:|---:|---:|---:|
+| full volume, 1 thread | 3.41-3.43 ms/chunk | **0.897-0.903 ms/chunk** | **3.80x** | 0 mismatches (256 chunks) |
+| full volume, 16 threads | 0.616 ms/chunk | **0.090 ms/chunk** | **6.87x** | 0 mismatches (256 chunks) |
+| columns only, 8x8 | 8.807 ms/chunk | **1.408 ms/chunk** | **6.26x** | 0 mismatches (256 x 64) |
+| full volume + columns, 8x8 | 12.687 ms/chunk | **1.453 ms/chunk** | **8.73x** | 0 mismatches (256 x 64) |
+
+Native 16-thread throughput is **11,159 chunks/s** (up from 7,090 in 2.9); the
+single-thread median falls from 1.506 to 0.897-0.903 ms/chunk. The intermediate
+steps measured 1.082 ms/chunk after grouped interpolation, 0.940 after coarse
+noise precompute, and 0.930 after the zero-fill skip. A second seed
+(`20261214`, 64 chunks) reports 3.80x with 0 mismatches, and an empty
+Beardifier run reports 2.54x with 0 mismatches.
+
+Rejected this round: an 8-column AVX2 batch of the coarse noise kernel
+(0.958 vs 0.948 ms, neutral), batching noise faces in eight-run windows to break
+the shared-face dependency (0.968 ms, worse), and routing tiny noise-bearing
+slice trees through the prepared path instead of scalar point sampling
+(0.960 ms, worse). The 16-thread number is dominated by chunk-level scheduling
+and the Java-side harness, so the single-thread gain only shows up as a small
+throughput movement.
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
