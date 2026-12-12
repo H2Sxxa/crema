@@ -176,6 +176,39 @@ impl PreparedInterpolated {
         }
         out
     }
+
+    /// Single sample for Stage 2D hoisted nodes, avoiding the 8-lane padding
+    /// work when only one Y value is needed.
+    #[inline(always)]
+    fn eval_at(&self, col: usize, iy: usize, size_y: usize) -> f32 {
+        let c = &self.columns[col];
+        let iy = iy.min(size_y.saturating_sub(1));
+        let y0 = self.cy0[iy];
+        let y1 = self.cy1[iy];
+        let b0 = lerp_f32(
+            c.fx,
+            self.coarse[c.base00 as usize + y0],
+            self.coarse[c.base10 as usize + y0],
+        );
+        let b1 = lerp_f32(
+            c.fx,
+            self.coarse[c.base01 as usize + y0],
+            self.coarse[c.base11 as usize + y0],
+        );
+        let v_bot = lerp_f32(c.fz, b0, b1);
+        let t0 = lerp_f32(
+            c.fx,
+            self.coarse[c.base00 as usize + y1],
+            self.coarse[c.base10 as usize + y1],
+        );
+        let t1 = lerp_f32(
+            c.fx,
+            self.coarse[c.base01 as usize + y1],
+            self.coarse[c.base11 as usize + y1],
+        );
+        let v_top = lerp_f32(c.fz, t0, t1);
+        self.fy[iy].mul_add(v_top - v_bot, v_bot)
+    }
 }
 
 enum PreparedNode<'a> {
@@ -183,6 +216,47 @@ enum PreparedNode<'a> {
     InterpolatedCoarse(PreparedInterpolated),
     FullVolume(Vec<f32>),
     NoiseStack(PreparedNoiseStack<'a>),
+}
+
+/// One pre-scheduled step of a slab's 3D packet program.
+#[derive(Clone, Copy)]
+enum SlabStep {
+    /// Interpret a single live, Y-varying SSA instruction.
+    Inst(usize),
+    /// Execute a fully-live register-resident JIT kernel.
+    Kernel(usize),
+}
+
+/// Collapses the full instruction stream into only the work a slab actually
+/// needs. The result is reused by every 8-lane packet in the slab, so the hot
+/// loop no longer scans dead instructions or re-checks JIT liveness.
+fn build_slab_steps(dag: &CompiledDag, plan: &IntervalPlan) -> Vec<SlabStep> {
+    let mut steps = Vec::new();
+    let mut jit_idx = 0usize;
+    let mut r = 0usize;
+    while r < dag.insts.len() {
+        while jit_idx < dag.jit_kernels.len() && dag.jit_kernels[jit_idx].end_inst <= r {
+            jit_idx += 1;
+        }
+        if jit_idx < dag.jit_kernels.len() && dag.jit_kernels[jit_idx].start_inst == r {
+            let kernel = &dag.jit_kernels[jit_idx];
+            if plan.live[kernel.start_inst..kernel.end_inst]
+                .iter()
+                .all(|&live| live)
+            {
+                steps.push(SlabStep::Kernel(jit_idx));
+                r = kernel.end_inst;
+                jit_idx += 1;
+                continue;
+            }
+            jit_idx += 1;
+        }
+        if plan.live[r] && !dag.insts[r].y_invariant {
+            steps.push(SlabStep::Inst(r));
+        }
+        r += 1;
+    }
+    steps
 }
 
 /// Evaluates an entire [`CompiledDag`] into `dst` (layout `(iz * size_x + ix) * size_y + iy`).
@@ -224,6 +298,16 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
     } else {
         vec![(0, size_y, root_plan)]
     };
+    let slab_steps: Vec<Vec<SlabStep>> = slabs
+        .iter()
+        .map(|(_, _, plan)| {
+            if plan.const_root.is_some() {
+                Vec::new()
+            } else {
+                build_slab_steps(dag, plan)
+            }
+        })
+        .collect();
 
     // Fast path: if every Y-slab independently collapsed to a constant, fill in O(1).
     if slabs.iter().all(|(_, _, p)| p.const_root.is_some()) {
@@ -353,7 +437,6 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
 
     // 2. Two-stage per-column evaluation: Stage 2D -> Stage 3D fixed 8-lane packets.
     let num_cols = size_z * size_x;
-    let can_jit = !dag.jit_kernels.is_empty();
     let root = dag.root as usize;
     let root_is_2d = dag.insts[root].y_invariant;
 
@@ -624,9 +707,7 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                         },
                         DagOp::Interpolated { .. } => match &prepared[r] {
                             PreparedNode::FullVolume(buf) => buf[col_base],
-                            PreparedNode::InterpolatedCoarse(pi) => {
-                                pi.eval_packet8(col_idx, 0, size_y)[0]
-                            }
+                            PreparedNode::InterpolatedCoarse(pi) => pi.eval_at(col_idx, 0, size_y),
                             _ => 0.0,
                         },
                     };
@@ -639,43 +720,22 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                 }
 
                 // --- Stage 3D: stream Y per slab in fixed 8-lane L1-resident packets ---
-                for &(slab_y0, slab_y1, ref slab_plan) in &slabs {
+                for (slab_idx, &(slab_y0, slab_y1, ref slab_plan)) in slabs.iter().enumerate() {
                     if let Some(c) = slab_plan.const_root {
                         col_out[slab_y0..slab_y1].fill(c);
                         continue;
                     }
                     let mut iy0 = slab_y0;
                     while iy0 < slab_y1 {
-                        let mut jit_idx = 0usize;
-                        let mut r = 0usize;
-                        while r < num_insts {
-                            if can_jit {
-                                while jit_idx < dag.jit_kernels.len()
-                                    && dag.jit_kernels[jit_idx].end_inst <= r
-                                {
-                                    jit_idx += 1;
+                        for &step in &slab_steps[slab_idx] {
+                            let r = match step {
+                                SlabStep::Kernel(kernel) => {
+                                    dag.jit_kernels[kernel]
+                                        .execute_packet8(&mut slots, &scalars);
+                                    continue;
                                 }
-                                if jit_idx < dag.jit_kernels.len()
-                                    && dag.jit_kernels[jit_idx].start_inst == r
-                                {
-                                    let kernel = &dag.jit_kernels[jit_idx];
-                                    if slab_plan.live[kernel.start_inst..kernel.end_inst]
-                                        .iter()
-                                        .all(|&l| l)
-                                    {
-                                        kernel.execute_packet8(&mut slots, &scalars);
-                                        r = kernel.end_inst;
-                                        jit_idx += 1;
-                                        continue;
-                                    }
-                                    jit_idx += 1;
-                                }
-                            }
-
-                            if !slab_plan.live[r] || dag.insts[r].y_invariant {
-                                r += 1;
-                                continue;
-                            }
+                                SlabStep::Inst(r) => r,
+                            };
 
                         let out_pkt: [f32; 8] = match &dag.insts[r].op {
                             DagOp::Interpolated { .. } => match &prepared[r] {
@@ -1057,7 +1117,6 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                             DagOp::Const(c) => [*c; 8],
                         };
                         slots[r] = out_pkt;
-                        r += 1;
                     }
 
                     let rem = (slab_y1 - iy0).min(8);
