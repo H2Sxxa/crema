@@ -48,7 +48,7 @@ Crema compiles all JVM classes, Mixin annotations, runtime bindings, and native 
 - **BitStorage (`bitstorage.rs`)**: Specialized 4/5/6/8-bit SWAR unpack (`unpack_bit_storage_raw`), zero-GC histogram count, and fused multi-heightmap priming (`HeightmapPrimeMixin`).
 - **Compression (`compression.rs`)**: Pure-Rust `zlib-rs` SIMD deflate/inflate with safepoint-safe zero-copy off-heap Netty direct `ByteBuf` paths (`CompressionMixin`, `CompressionDecoderMixin`) and region storage (`RegionDecompressMixin`, `RegionCompressMixin`).
 
-### 2.6 Structure Beardifier (`src/modules/beardifier.rs`)
+### 2.6 Structure Beardifier (`src/modules/beardifier/mod.rs`, `box_kernel.rs`)
 - **Hook**: `BeardifierMixin` cancels `Beardifier#sampleVolume(SamplerContext, DensityBuffer, DensityVolume)` at `HEAD` and runs the whole volume natively.
 - **Volume Snapshot**: `BeardifierData` copies the immutable piece/junction lists and `BEARD_KERNEL` once per volume (cheap, bounded to 4,096 entries), hoists piece bounds out of the Y loop, and writes straight into the `DensityBuffer` backing `float[]` through one array critical section. The same snapshot feeds `DagOp::Beardifier` when the node appears inside a compiled density DAG, so the two entrypoints share one implementation.
 - **Support-Domain Clipping**: Both contribution kernels return exactly `0.0` outside their compact support, so each rigid piece and junction clips its Y loop to the sampled lattice inside that support (radius-6 bury sphere, ±12-cell beard kernel) and skips columns whose XZ distance already exceeds it. Zero addends are skipped, never reordered, so the non-zero f32 accumulation and output bits are unchanged; the worst-case probe drops from 2.21 ms to 0.33 ms in isolation.
