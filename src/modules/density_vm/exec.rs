@@ -13,7 +13,7 @@ use rayon::prelude::*;
 
 use crate::modules::noise::{
     ColumnLayer, FaceCarry, NoiseScale, PreparedNoiseStack, Vec3, VolumeGrid,
-    eval_noise_layers_point, lerp_f32,
+    eval_noise_layers_point, eval_noise_layers_point_shifted, lerp_f32,
 };
 
 use super::interval::{IntervalPlan, analyze_dag_intervals};
@@ -410,11 +410,14 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                         } => {
                             let sx = scalars[*shift_x as usize] as f64;
                             let sz = scalars[*shift_z as usize] as f64;
-                            eval_noise_layers_point(
+                            eval_noise_layers_point_shifted(
                                 layers,
-                                bx as f64 + sx,
+                                bx as f64,
                                 min_y as f64,
-                                bz as f64 + sz,
+                                bz as f64,
+                                sx,
+                                0.0,
+                                sz,
                                 *xz_scale,
                                 *y_scale,
                             )
@@ -430,11 +433,14 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                             let sx = scalars[*shift_x as usize] as f64;
                             let sy = scalars[*shift_y as usize] as f64;
                             let sz = scalars[*shift_z as usize] as f64;
-                            eval_noise_layers_point(
+                            eval_noise_layers_point_shifted(
                                 layers,
-                                bx as f64 + sx,
-                                min_y as f64 + sy,
-                                bz as f64 + sz,
+                                bx as f64,
+                                min_y as f64,
+                                bz as f64,
+                                sx,
+                                sy,
+                                sz,
                                 *xz_scale,
                                 *y_scale,
                             )
@@ -721,11 +727,14 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                                 let mut p = [0.0f32; 8];
                                 for lane in 0..8 {
                                     let by = min_y + ((iy0 + lane).min(max_y) as i32) * step_y;
-                                    p[lane] = eval_noise_layers_point(
+                                    p[lane] = eval_noise_layers_point_shifted(
                                         layers,
-                                        bx as f64 + sx_p[lane] as f64,
+                                        bx as f64,
                                         by as f64,
-                                        bz as f64 + sz_p[lane] as f64,
+                                        bz as f64,
+                                        sx_p[lane] as f64,
+                                        0.0,
+                                        sz_p[lane] as f64,
                                         *xz_scale,
                                         *y_scale,
                                     );
@@ -746,11 +755,14 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                                 let mut p = [0.0f32; 8];
                                 for lane in 0..8 {
                                     let by = min_y + ((iy0 + lane).min(max_y) as i32) * step_y;
-                                    p[lane] = eval_noise_layers_point(
+                                    p[lane] = eval_noise_layers_point_shifted(
                                         layers,
-                                        bx as f64 + sx_p[lane] as f64,
-                                        by as f64 + sy_p[lane] as f64,
-                                        bz as f64 + sz_p[lane] as f64,
+                                        bx as f64,
+                                        by as f64,
+                                        bz as f64,
+                                        sx_p[lane] as f64,
+                                        sy_p[lane] as f64,
+                                        sz_p[lane] as f64,
                                         *xz_scale,
                                         *y_scale,
                                     );

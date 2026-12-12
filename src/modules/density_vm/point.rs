@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use crate::modules::noise::eval_noise_layers_point;
+use crate::modules::noise::{eval_noise_layers_point, eval_noise_layers_point_shifted};
 
 use super::ir::{CompiledDag, DagOp};
 use super::scalar::{
@@ -135,11 +135,14 @@ fn eval_dag_point_into(
             } => {
                 let sx = scalars[*shift_x as usize] as f64;
                 let sz = scalars[*shift_z as usize] as f64;
-                eval_noise_layers_point(
+                eval_noise_layers_point_shifted(
                     layers,
-                    x as f64 + sx,
+                    x as f64,
                     y as f64,
-                    z as f64 + sz,
+                    z as f64,
+                    sx,
+                    0.0,
+                    sz,
                     *xz_scale,
                     *y_scale,
                 )
@@ -155,11 +158,14 @@ fn eval_dag_point_into(
                 let sx = scalars[*shift_x as usize] as f64;
                 let sy = scalars[*shift_y as usize] as f64;
                 let sz = scalars[*shift_z as usize] as f64;
-                eval_noise_layers_point(
+                eval_noise_layers_point_shifted(
                     layers,
-                    x as f64 + sx,
-                    y as f64 + sy,
-                    z as f64 + sz,
+                    x as f64,
+                    y as f64,
+                    z as f64,
+                    sx,
+                    sy,
+                    sz,
                     *xz_scale,
                     *y_scale,
                 )

@@ -106,13 +106,30 @@ pub(crate) fn eval_noise_layers_point(
     xz_scale: f64,
     y_scale: f64,
 ) -> f32 {
+    eval_noise_layers_point_shifted(layers, bx, by, bz, 0.0, 0.0, 0.0, xz_scale, y_scale)
+}
+
+/// Evaluates a shifted noise node. MC applies the shift after scaling the
+/// block coordinate: `noise.get(x * xzScale + shiftX, ...)`.
+#[inline(always)]
+pub(crate) fn eval_noise_layers_point_shifted(
+    layers: &[NoiseLayerSpec],
+    bx: f64,
+    by: f64,
+    bz: f64,
+    shift_x: f64,
+    shift_y: f64,
+    shift_z: f64,
+    xz_scale: f64,
+    y_scale: f64,
+) -> f32 {
     let mut sum = 0.0f32;
     for layer in layers {
         let f_xz = xz_scale * layer.frequency;
         let f_y = y_scale * layer.frequency;
-        let x = bx * f_xz + layer.offset_x;
-        let y = by * f_y + layer.offset_y;
-        let z = bz * f_xz + layer.offset_z;
+        let x = bx * f_xz + shift_x * layer.frequency + layer.offset_x;
+        let y = by * f_y + shift_y * layer.frequency + layer.offset_y;
+        let z = bz * f_xz + shift_z * layer.frequency + layer.offset_z;
 
         let xi = x.floor();
         let yi = y.floor();
