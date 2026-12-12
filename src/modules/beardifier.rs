@@ -430,6 +430,35 @@ fn floor_div(value: i32, divisor: i32) -> i32 {
     }
 }
 
+/// Intersects `[lo_block, hi_block]` (block coordinates) with the sampled Y
+/// lattice and the caller's current column window.
+///
+/// Both contribution kernels return exactly `0.0` outside their compact
+/// support, so skipping those samples leaves the accumulated f32 value
+/// bit-identical.
+#[allow(clippy::too_many_arguments)]
+fn y_window(
+    min_y: i32,
+    step_y: i32,
+    lo_block: i64,
+    hi_block: i64,
+    cur_lo: usize,
+    cur_hi: usize,
+) -> Option<(usize, usize)> {
+    let base = i64::from(min_y);
+    let step = i64::from(step_y);
+    let offset_lo = lo_block - base;
+    let offset_hi = hi_block - base;
+    let lo = offset_lo.div_euclid(step) + i64::from(offset_lo.rem_euclid(step) != 0);
+    let hi = offset_hi.div_euclid(step);
+    let lo = lo.max(cur_lo as i64);
+    let hi = hi.min(cur_hi as i64);
+    if lo > hi {
+        return None;
+    }
+    Some((lo as usize, hi as usize))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_volume(
     dst: &mut [f32],
@@ -500,16 +529,46 @@ fn write_volume(
 
                 match piece.terrain_adjustment {
                     BURY => {
+                        let planar_sq =
+                            i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
+                        if planar_sq >= 36 {
+                            continue;
+                        }
+                        // distance^2 = (dy / 2)^2 + planar_sq < 36
+                        let limit = 2.0 * (36.0 - planar_sq as f64).sqrt() + 2.0;
+                        let Some((y_lo, y_hi)) = y_window(
+                            min_y,
+                            step_y,
+                            (f64::from(ground_y) - limit).floor() as i64,
+                            (f64::from(ground_y) + limit).ceil() as i64,
+                            min_yi,
+                            max_yi,
+                        ) else {
+                            continue;
+                        };
                         let dx = dx as f32;
                         let dz = dz as f32;
-                        for yi in min_yi..=max_yi {
+                        for yi in y_lo..=y_hi {
                             let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                             let dy = block_y.wrapping_sub(ground_y);
                             dst[column + yi] += get_bury_contribution(dx, dy as f32 / 2.0, dz);
                         }
                     }
                     BEARD_THIN => {
-                        for yi in min_yi..=max_yi {
+                        if !(0..24).contains(&(dx + 12)) || !(0..24).contains(&(dz + 12)) {
+                            continue;
+                        }
+                        let Some((y_lo, y_hi)) = y_window(
+                            min_y,
+                            step_y,
+                            i64::from(ground_y) - 12,
+                            i64::from(ground_y) + 11,
+                            min_yi,
+                            max_yi,
+                        ) else {
+                            continue;
+                        };
+                        for yi in y_lo..=y_hi {
                             let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                             let dy = block_y.wrapping_sub(ground_y);
                             dst[column + yi] +=
@@ -517,7 +576,20 @@ fn write_volume(
                         }
                     }
                     BEARD_BOX => {
-                        for yi in min_yi..=max_yi {
+                        if !(0..24).contains(&(dx + 12)) || !(0..24).contains(&(dz + 12)) {
+                            continue;
+                        }
+                        let Some((y_lo, y_hi)) = y_window(
+                            min_y,
+                            step_y,
+                            i64::from(ground_y) - 11,
+                            i64::from(piece.bounds.max_y) + 11,
+                            min_yi,
+                            max_yi,
+                        ) else {
+                            continue;
+                        };
+                        for yi in y_lo..=y_hi {
                             let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                             let dy = block_y.wrapping_sub(ground_y);
                             let offset = ground_y
@@ -529,9 +601,26 @@ fn write_volume(
                         }
                     }
                     ENCAPSULATE => {
+                        let planar_sq =
+                            i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
+                        if planar_sq >= 144 {
+                            continue;
+                        }
+                        // distance^2 = (dx^2 + dz^2 + offset^2) / 4 < 36
+                        let limit = (144.0 - planar_sq as f64).sqrt() + 2.0;
+                        let Some((y_lo, y_hi)) = y_window(
+                            min_y,
+                            step_y,
+                            (f64::from(piece.bounds.min_y) - limit).floor() as i64,
+                            (f64::from(piece.bounds.max_y) + limit).ceil() as i64,
+                            min_yi,
+                            max_yi,
+                        ) else {
+                            continue;
+                        };
                         let dx = dx as f32 / 2.0;
                         let dz = dz as f32 / 2.0;
-                        for yi in min_yi..=max_yi {
+                        for yi in y_lo..=y_hi {
                             let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                             let offset = piece
                                 .bounds
@@ -550,7 +639,20 @@ fn write_volume(
             for junction in junctions {
                 let dx = block_x.wrapping_sub(junction.source_x);
                 let dz = block_z.wrapping_sub(junction.source_z);
-                for yi in min_yi..=max_yi {
+                if !(0..24).contains(&(dx + 12)) || !(0..24).contains(&(dz + 12)) {
+                    continue;
+                }
+                let Some((y_lo, y_hi)) = y_window(
+                    min_y,
+                    step_y,
+                    i64::from(junction.source_ground_y) - 12,
+                    i64::from(junction.source_ground_y) + 11,
+                    min_yi,
+                    max_yi,
+                ) else {
+                    continue;
+                };
+                for yi in y_lo..=y_hi {
                     let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                     let dy = block_y.wrapping_sub(junction.source_ground_y);
                     dst[column + yi] += get_beard_contribution(dx, dy, dz, dy, kernel) * 0.4;
