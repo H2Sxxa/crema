@@ -19,6 +19,7 @@ pub(super) struct PreparedInterpolated {
     cy0: Vec<usize>,
     cy1: Vec<usize>,
     fy: Vec<f32>,
+    use_avx2: bool,
 }
 
 impl PreparedInterpolated {
@@ -71,17 +72,33 @@ impl PreparedInterpolated {
             fy.push((rel_y % cell_y) as f32 * inv_y);
         }
 
+        #[cfg(target_arch = "x86_64")]
+        let use_avx2 = std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma");
+        #[cfg(not(target_arch = "x86_64"))]
+        let use_avx2 = false;
+
         Self {
             coarse,
             columns,
             cy0,
             cy1,
             fy,
+            use_avx2,
         }
     }
 
     #[inline(always)]
     pub(super) fn eval_packet8(&self, col: usize, iy0: usize, size_y: usize) -> [f32; 8] {
+        #[cfg(target_arch = "x86_64")]
+        if self.use_avx2 {
+            // SAFETY: Runtime feature check confirmed AVX2 + FMA support.
+            return unsafe { self.eval_packet8_avx2(col, iy0, size_y) };
+        }
+        self.eval_packet8_scalar(col, iy0, size_y)
+    }
+
+    fn eval_packet8_scalar(&self, col: usize, iy0: usize, size_y: usize) -> [f32; 8] {
         let c = &self.columns[col];
         let (base00, base10, base01, base11) = (
             c.base00 as usize,
@@ -132,6 +149,52 @@ impl PreparedInterpolated {
                 delta = v_top - v_bot;
             }
             out[lane] = self.fy[iy].mul_add(delta, v_bot);
+        }
+        out
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2", enable = "fma")]
+    unsafe fn eval_packet8_avx2(&self, col: usize, iy0: usize, size_y: usize) -> [f32; 8] {
+        let mut out = [0.0f32; 8];
+        let max_y = size_y - 1;
+        let first_iy = iy0.min(max_y);
+        let last_iy = (iy0 + 7).min(max_y);
+        // Most real chunks use a Y cell of 8, so a packet usually stays inside
+        // one cell and only needs the final per-lane interpolation.
+        if self.cy0[first_iy] != self.cy0[last_iy] {
+            return self.eval_packet8_scalar(col, iy0, size_y);
+        }
+
+        let c = &self.columns[col];
+        let (base00, base10, base01, base11) = (
+            c.base00 as usize,
+            c.base10 as usize,
+            c.base01 as usize,
+            c.base11 as usize,
+        );
+        let y0 = self.cy0[first_iy];
+        let y1 = self.cy1[first_iy];
+        let b0 = lerp_f32(c.fx, self.coarse[base00 + y0], self.coarse[base10 + y0]);
+        let b1 = lerp_f32(c.fx, self.coarse[base01 + y0], self.coarse[base11 + y0]);
+        let v_bot = lerp_f32(c.fz, b0, b1);
+        let t0 = lerp_f32(c.fx, self.coarse[base00 + y1], self.coarse[base10 + y1]);
+        let t1 = lerp_f32(c.fx, self.coarse[base01 + y1], self.coarse[base11 + y1]);
+        let v_top = lerp_f32(c.fz, t0, t1);
+        let delta = v_top - v_bot;
+
+        if iy0 + 7 < size_y {
+            use std::arch::x86_64::{
+                _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_storeu_ps,
+            };
+            let fy = unsafe { _mm256_loadu_ps(self.fy.as_ptr().add(iy0)) };
+            let value = _mm256_fmadd_ps(fy, _mm256_set1_ps(delta), _mm256_set1_ps(v_bot));
+            unsafe { _mm256_storeu_ps(out.as_mut_ptr(), value) };
+        } else {
+            for lane in 0..8 {
+                let iy = (iy0 + lane).min(max_y);
+                out[lane] = self.fy[iy].mul_add(delta, v_bot);
+            }
         }
         out
     }
