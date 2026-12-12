@@ -358,7 +358,11 @@ public final class WorldgenSim {
             float[] nativeValues = (float[]) BUFFER_VALUES.get(nativeBuffer);
             bound.sampleVolume(javaBuffer, volume);
             boolean ok = slot == -3
-                    ? NoiseNative.eval_bound_density_dag_object(bound, nativeBuffer, volume)
+                    ? NoiseNative.eval_bound_density_dag_args(
+                            bound, System.identityHashCode(bound), nativeValues,
+                            volume.sizeX(), volume.sizeY(), volume.sizeZ(),
+                            volume.minBlockX(), volume.minBlockY(), volume.minBlockZ(),
+                            volume.stepBlockX(), volume.stepBlockY(), volume.stepBlockZ())
                     : NoiseNative.eval_density_dag_raw(
                             slot, nativeValues,
                             volume.sizeX(), volume.sizeY(), volume.sizeZ(),
@@ -544,8 +548,12 @@ public final class WorldgenSim {
 
         void sampleNative() {
             if (boundNative) {
-                if (!NoiseNative.eval_bound_density_dag_object(bound, nativeBuffer, volume)) {
-                    throw new IllegalStateException("eval_bound_density_dag_object failed");
+                if (!NoiseNative.eval_bound_density_dag_args(
+                        bound, System.identityHashCode(bound), nativeValues,
+                        volume.sizeX(), volume.sizeY(), volume.sizeZ(),
+                        volume.minBlockX(), volume.minBlockY(), volume.minBlockZ(),
+                        volume.stepBlockX(), volume.stepBlockY(), volume.stepBlockZ())) {
+                    throw new IllegalStateException("eval_bound_density_dag_args failed");
                 }
                 sink += Float.floatToIntBits(nativeValues[0]);
                 return;
@@ -619,7 +627,11 @@ public final class WorldgenSim {
             long start = System.nanoTime();
             boolean ok;
             if (boundNative) {
-                ok = NoiseNative.eval_bound_density_dag_object(bound, nativeBuffer, volume);
+                ok = NoiseNative.eval_bound_density_dag_args(
+                        bound, System.identityHashCode(bound), nativeValues,
+                        volume.sizeX(), volume.sizeY(), volume.sizeZ(),
+                        volume.minBlockX(), volume.minBlockY(), volume.minBlockZ(),
+                        volume.stepBlockX(), volume.stepBlockY(), volume.stepBlockZ());
             } else {
                 ok = NoiseNative.eval_density_dag_raw(
                         nativeSlot, nativeValues,

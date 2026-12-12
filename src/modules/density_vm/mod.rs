@@ -25,6 +25,7 @@ use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_
 
 use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaModule;
+use crate::modules::beardifier::BeardifierData;
 use crate::modules::noise::{Vec3, VolumeGrid};
 use crate::package::{pkg, root};
 use crate::stats;
@@ -238,83 +239,93 @@ pub fn eval_density_dag_raw_by_hash(
     }
 }
 
+fn resolve_native_guard(
+    env: &mut JNIEnv<'_>,
+    bound_obj: JvmObject,
+    bound_hash: i32,
+    trace: &VolumeTrace,
+) -> Result<Option<BoundGuard>, NativeError> {
+    let mut guard = None;
+    bound_obj.with_jobject(|bound| {
+        if bound.is_null() {
+            trace.fallback("null bound");
+            return Ok::<_, NativeError>(());
+        }
+        guard = Some(resolve_bound_guard(env, bound, bound_hash)?);
+        Ok(())
+    })?;
+    Ok(guard)
+}
+
+fn eval_guarded_dag(
+    dag: &CompiledDag,
+    beardifier: Option<&BeardifierData>,
+    dst: &mut [f32],
+    grid: VolumeGrid,
+    trace: &VolumeTrace,
+) -> bool {
+    if dst.len() < grid.total() {
+        trace.fallback("density buffer too short");
+        return false;
+    }
+    eval_compiled_dag(dag, dst, grid, beardifier);
+    stats::record_noise();
+    trace.native(grid.total() as u64);
+    true
+}
+
 fn eval_bound_density_dag_inner(
     ctx: &mut NativeContext,
     bound_obj: JvmObject,
-    buffer_obj: JvmObject,
-    volume_obj: JvmObject,
+    bound_hash: i32,
+    values_obj: JvmObject,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    step_x: i32,
+    step_y: i32,
+    step_z: i32,
 ) -> Result<bool, NativeError> {
     if !CremaModule::Noise.is_enabled() {
         return Ok(false);
     }
     let mut env = ctx.env()?;
-    let mut trace = VolumeTrace::unknown();
-    let handled = bound_obj.with_jobject(|bound| {
-        buffer_obj.with_jobject(|buf| {
-            volume_obj.with_jobject(|vol| {
-                if bound.is_null() || buf.is_null() || vol.is_null() {
-                    trace.fallback("null bound/buffer/volume");
-                    return Ok::<_, NativeError>(false);
-                }
-                let raw_size_x = McDensityVolume::size_x(&mut env, vol)?;
-                let raw_size_y = McDensityVolume::size_y(&mut env, vol)?;
-                let raw_size_z = McDensityVolume::size_z(&mut env, vol)?;
-                trace = VolumeTrace::new(raw_size_x, raw_size_y, raw_size_z);
-                if raw_size_x <= 0 || raw_size_y <= 0 || raw_size_z <= 0 {
-                    trace.fallback("invalid volume dimensions");
-                    return Ok(false);
-                }
-                let (dag, beardifier) = match resolve_bound_guard(&mut env, bound)? {
-                    BoundGuard::Native { dag, beardifier } => (dag, beardifier),
-                    BoundGuard::Fallback(reason) => {
-                        trace.fallback(&reason);
-                        return Ok(false);
-                    }
-                };
-
-                let size_x = raw_size_x as usize;
-                let size_y = raw_size_y as usize;
-                let size_z = raw_size_z as usize;
-                if dag.requires_single_y && size_y != 1 {
-                    trace.fallback("FindTopSurface requires sizeY=1");
-                    return Ok(false);
-                }
-                let min_x = McDensityVolume::min_x(&mut env, vol)?;
-                let min_y = McDensityVolume::min_y(&mut env, vol)?;
-                let min_z = McDensityVolume::min_z(&mut env, vol)?;
-                let step_x = McDensityVolume::step_x(&mut env, vol)?;
-                let step_y = McDensityVolume::step_y(&mut env, vol)?;
-                let step_z = McDensityVolume::step_z(&mut env, vol)?;
-
-                let values_obj = McDensityBuffer::values(&mut env, buf)?;
-                if values_obj.is_null() {
-                    trace.fallback("null density buffer values");
-                    return Ok(false);
-                }
-
-                let grid = VolumeGrid::new(
-                    Vec3::new(size_x, size_y, size_z),
-                    Vec3::new(min_x, min_y, min_z),
-                    Vec3::new(step_x, step_y, step_z),
-                );
-                let evaluated = with_array_critical_mut::<f32, _>(&mut env, &values_obj, |dst| {
-                    if dst.len() < grid.total() {
-                        return false;
-                    }
-                    eval_compiled_dag(&dag, dst, grid, beardifier.as_deref());
-                    true
-                })?;
-                if !evaluated {
-                    trace.fallback("density buffer too short");
-                    return Ok(false);
-                }
-
-                stats::record_noise();
-                trace.native(grid.total() as u64);
-                Ok(true)
+    let trace = VolumeTrace::new(size_x, size_y, size_z);
+    if size_x <= 0 || size_y <= 0 || size_z <= 0 {
+        trace.fallback("invalid volume dimensions");
+        return Ok(false);
+    }
+    let handled = (|| -> Result<bool, NativeError> {
+        let Some(guard) = resolve_native_guard(&mut env, bound_obj, bound_hash, &trace)? else {
+            return Ok(false);
+        };
+        let (dag, beardifier) = match guard {
+            BoundGuard::Native { dag, beardifier } => (dag, beardifier),
+            BoundGuard::Fallback(reason) => {
+                trace.fallback(&reason);
+                return Ok(false);
+            }
+        };
+        let size_y = size_y as usize;
+        if dag.requires_single_y && size_y != 1 {
+            trace.fallback("FindTopSurface requires sizeY=1");
+            return Ok(false);
+        }
+        let grid = VolumeGrid::new(
+            Vec3::new(size_x as usize, size_y, size_z as usize),
+            Vec3::new(min_x, min_y, min_z),
+            Vec3::new(step_x, step_y, step_z),
+        );
+        let evaluated = values_obj.with_jobject(|values| {
+            with_array_critical_mut::<f32, _>(&mut env, values, |dst| {
+                eval_guarded_dag(&dag, beardifier.as_deref(), dst, grid, &trace)
             })
-        })
-    });
+        })?;
+        Ok(evaluated)
+    })();
 
     match handled {
         Ok(v) => Ok(v),
@@ -332,6 +343,32 @@ fn eval_bound_density_dag_inner(
     }
 }
 
+/// Guarded volume entrypoint with the output array and volume geometry passed
+/// directly by the bytecode mixin, avoiding the per-sample `DensityBuffer` and
+/// `DensityVolume` field reads.
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = ENGINE_NOISE)]
+pub fn eval_bound_density_dag_args(
+    ctx: &mut NativeContext,
+    bound_obj: JvmObject,
+    bound_hash: i32,
+    values_obj: JvmObject,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    step_x: i32,
+    step_y: i32,
+    step_z: i32,
+) -> Result<bool, NativeError> {
+    eval_bound_density_dag_inner(
+        ctx, bound_obj, bound_hash, values_obj, size_x, size_y, size_z, min_x, min_y, min_z,
+        step_x, step_y, step_z,
+    )
+}
+
 /// Real MC 26.3 Mixin entrypoint for `DensitySampler$Bound#sampleVolume(DensityBuffer, DensityVolume)`.
 ///
 /// Compiles the entire Java `DensitySampler` DAG once into a fused SSA register program
@@ -343,5 +380,59 @@ pub fn eval_bound_density_dag_object(
     buffer_obj: JvmObject,
     volume_obj: JvmObject,
 ) -> Result<bool, NativeError> {
-    eval_bound_density_dag_inner(ctx, bound_obj, buffer_obj, volume_obj)
+    let (geometry, bound_hash, values_obj) = {
+        let mut env = ctx.env()?;
+        let mut args = None;
+        volume_obj.with_jobject(|vol| {
+            if vol.is_null() {
+                return Ok::<_, NativeError>(false);
+            }
+            args = Some((
+                McDensityVolume::size_x(&mut env, vol)?,
+                McDensityVolume::size_y(&mut env, vol)?,
+                McDensityVolume::size_z(&mut env, vol)?,
+                McDensityVolume::min_x(&mut env, vol)?,
+                McDensityVolume::min_y(&mut env, vol)?,
+                McDensityVolume::min_z(&mut env, vol)?,
+                McDensityVolume::step_x(&mut env, vol)?,
+                McDensityVolume::step_y(&mut env, vol)?,
+                McDensityVolume::step_z(&mut env, vol)?,
+            ));
+            Ok(true)
+        })?;
+        let Some(geometry) = args else {
+            return Ok(false);
+        };
+        let bound_hash = bound_obj.with_jobject(|bound| {
+            if bound.is_null() {
+                return Ok::<_, NativeError>(None);
+            }
+            Ok(Some(crate::bindings::jdk::JavaSystem::identity_hash_code(
+                &mut env, bound,
+            )?))
+        })?;
+        let Some(bound_hash) = bound_hash else {
+            return Ok(false);
+        };
+        let values_obj = buffer_obj.with_jobject(|buf| {
+            if buf.is_null() {
+                return Ok::<_, NativeError>(None);
+            }
+            Ok(Some(McDensityBuffer::values(&mut env, buf)?))
+        })?;
+        let Some(values_obj) = values_obj else {
+            return Ok(false);
+        };
+        (geometry, bound_hash, values_obj.into_raw())
+    };
+    let (sx, sy, sz, min_x, min_y, min_z, step_x, step_y, step_z) = geometry;
+    if values_obj.is_null() {
+        return Ok(false);
+    }
+    // SAFETY: `values_obj` is a JNI local reference owned by this native call.
+    let values_obj = unsafe { JvmObject::from_raw(values_obj) };
+    eval_bound_density_dag_inner(
+        ctx, bound_obj, bound_hash, values_obj, sx, sy, sz, min_x, min_y, min_z, step_x, step_y,
+        step_z,
+    )
 }

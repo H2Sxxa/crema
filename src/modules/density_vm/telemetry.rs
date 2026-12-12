@@ -45,10 +45,6 @@ impl VolumeTrace {
         }
     }
 
-    pub(super) fn unknown() -> Self {
-        Self::new(0, 0, 0)
-    }
-
     pub(super) fn native(&self, voxels: u64) {
         if !enabled() {
             return;

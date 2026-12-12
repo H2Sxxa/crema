@@ -130,6 +130,7 @@ pub(super) enum BoundGuard {
 }
 
 struct BoundCacheEntry {
+    hash: i32,
     bound: GlobalRef,
     guard: BoundGuard,
 }
@@ -198,22 +199,27 @@ pub(super) fn native_guard(
 pub(super) fn resolve_bound_guard(
     env: &mut JNIEnv<'_>,
     bound: &JObject<'_>,
+    hash: i32,
 ) -> Result<BoundGuard, NativeError> {
-    if let Some(cached) = lookup_cached_bound(env, bound)? {
+    if let Some(cached) = lookup_cached_bound(env, bound, hash)? {
         return Ok(cached);
     }
     let guard = compute_bound_guard(env, bound)?;
-    store_cached_bound(env, bound, &guard)?;
+    store_cached_bound(env, bound, hash, &guard)?;
     Ok(guard)
 }
 
 fn lookup_cached_bound(
     env: &mut JNIEnv<'_>,
     bound: &JObject<'_>,
+    hash: i32,
 ) -> Result<Option<BoundGuard>, NativeError> {
     let mut cache = bound_cache().lock().unwrap_or_else(|e| e.into_inner());
     for index in (0..cache.len()).rev() {
         let entry = &cache[index];
+        if entry.hash != hash {
+            continue;
+        }
         if env.is_same_object(bound, entry.bound.as_obj())? {
             let guard = entry.guard.clone();
             let entry = cache.remove(index);
@@ -227,6 +233,7 @@ fn lookup_cached_bound(
 fn store_cached_bound(
     env: &mut JNIEnv<'_>,
     bound: &JObject<'_>,
+    hash: i32,
     guard: &BoundGuard,
 ) -> Result<(), NativeError> {
     let bound = env.new_global_ref(bound)?;
@@ -235,6 +242,7 @@ fn store_cached_bound(
         cache.remove(0);
     }
     cache.push(BoundCacheEntry {
+        hash,
         bound,
         guard: guard.clone(),
     });

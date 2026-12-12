@@ -55,6 +55,7 @@ pub mod mc26_density_dag_mixin {
             if CremaConfig::noise_enabled() {
                 let sampler: McDensitySampler = McDensitySamplerBound::sampler(self);
                 let id_hash: i32 = JavaSystem::identity_hash_code(sampler);
+                let bound_hash: i32 = JavaSystem::identity_hash_code(self);
                 let size_x: i32 = McDensityVolume::get_size_x(volume);
                 let size_y: i32 = McDensityVolume::get_size_y(volume);
                 let size_z: i32 = McDensityVolume::get_size_z(volume);
@@ -82,12 +83,18 @@ pub mod mc26_density_dag_mixin {
                             CallbackInfo::cancel(ci);
                         }
                     } else if slot == -3 {
-                        if density_vm::eval_bound_density_dag_object(self, buffer, volume) {
+                        if density_vm::eval_bound_density_dag_args(
+                            self, bound_hash, values, size_x, size_y, size_z, min_x, min_y, min_z,
+                            step_x, step_y, step_z,
+                        ) {
                             CallbackInfo::cancel(ci);
                         }
                     }
                 } else if result == -3 {
-                    if density_vm::eval_bound_density_dag_object(self, buffer, volume) {
+                    if density_vm::eval_bound_density_dag_args(
+                        self, bound_hash, values, size_x, size_y, size_z, min_x, min_y, min_z,
+                        step_x, step_y, step_z,
+                    ) {
                         CallbackInfo::cancel(ci);
                     }
                 }
