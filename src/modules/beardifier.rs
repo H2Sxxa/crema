@@ -15,12 +15,12 @@ use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_
 use crate::bindings::jdk::JavaUtilList;
 use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaConfig;
+use crate::modules::noise::VolumeGrid;
 use crate::package::{pkg, root};
 
 const ENGINE_WORLDGEN: &str = pkg!("engine/WorldgenNative");
 const BEARDIFIER_CLASS: &str = "net/minecraft/world/level/levelgen/Beardifier";
-const BOUNDING_BOX_DESC: &str =
-    "Lnet/minecraft/world/level/levelgen/structure/BoundingBox;";
+const BOUNDING_BOX_DESC: &str = "Lnet/minecraft/world/level/levelgen/structure/BoundingBox;";
 const TERRAIN_ADJUSTMENT_DESC: &str =
     "Lnet/minecraft/world/level/levelgen/structure/TerrainAdjustment;";
 const BEARD_KERNEL_LEN: usize = 13_824;
@@ -117,6 +117,127 @@ impl Volume {
             && bounds.max_z >= self.min_z
             && bounds.min_z <= self.max_z
     }
+
+    fn from_grid(grid: VolumeGrid) -> Option<Self> {
+        let size_x = i32::try_from(grid.size.x).ok()?;
+        let size_y = i32::try_from(grid.size.y).ok()?;
+        let size_z = i32::try_from(grid.size.z).ok()?;
+        if size_x <= 0 || size_y <= 0 || size_z <= 0 {
+            return None;
+        }
+        if grid.step.x <= 0 || grid.step.y <= 0 || grid.step.z <= 0 {
+            return None;
+        }
+        Some(Self {
+            size_x,
+            size_y,
+            size_z,
+            min_x: grid.min.x,
+            min_y: grid.min.y,
+            min_z: grid.min.z,
+            step_x: grid.step.x,
+            step_y: grid.step.y,
+            step_z: grid.step.z,
+            max_x: grid
+                .min
+                .x
+                .wrapping_add((size_x - 1).wrapping_mul(grid.step.x)),
+            max_y: grid
+                .min
+                .y
+                .wrapping_add((size_y - 1).wrapping_mul(grid.step.y)),
+            max_z: grid
+                .min
+                .z
+                .wrapping_add((size_z - 1).wrapping_mul(grid.step.z)),
+        })
+    }
+
+    fn total(&self) -> usize {
+        self.size_x as usize * self.size_y as usize * self.size_z as usize
+    }
+}
+
+/// Immutable per-chunk beardifier description shared by the volume entrypoint
+/// and native density-DAG nodes.
+pub(crate) struct BeardifierData {
+    affected: Option<Bounds>,
+    pieces: Vec<Piece>,
+    junctions: Vec<Junction>,
+    kernel: &'static [f32],
+}
+
+impl BeardifierData {
+    pub(crate) fn read(
+        env: &mut JNIEnv<'_>,
+        beardifier: &JObject<'_>,
+    ) -> Result<Self, NativeError> {
+        let affected_object = env
+            .get_field(beardifier, "affectedBox", BOUNDING_BOX_DESC)?
+            .l()?;
+        let affected = if affected_object.is_null() {
+            None
+        } else {
+            Some(read_bounds(env, &affected_object)?)
+        };
+        if affected.is_none() {
+            return Ok(Self {
+                affected,
+                pieces: Vec::new(),
+                junctions: Vec::new(),
+                kernel: &[],
+            });
+        }
+        let pieces = read_pieces(env, beardifier)?;
+        let junctions = read_junctions(env, beardifier)?;
+        let kernel = if pieces.is_empty() && junctions.is_empty() {
+            &[][..]
+        } else {
+            beard_kernel(env)?
+        };
+        Ok(Self {
+            affected,
+            pieces,
+            junctions,
+            kernel,
+        })
+    }
+
+    pub(crate) fn is_zero(&self) -> bool {
+        self.affected.is_none() || (self.pieces.is_empty() && self.junctions.is_empty())
+    }
+
+    pub(crate) fn fill_grid(&self, dst: &mut [f32], grid: VolumeGrid) -> bool {
+        let Some(volume) = Volume::from_grid(grid) else {
+            return false;
+        };
+        self.fill_volume(dst, &volume)
+    }
+
+    fn fill_volume(&self, dst: &mut [f32], volume: &Volume) -> bool {
+        let total = volume.total();
+        if dst.len() < total {
+            return false;
+        }
+        dst[..total].fill(0.0);
+        if self.is_zero() {
+            return true;
+        }
+        let Some(affected) = self.affected.as_ref() else {
+            return true;
+        };
+        if !volume.intersects(affected) {
+            return true;
+        }
+        write_volume(
+            dst,
+            volume,
+            affected,
+            &self.pieces,
+            &self.junctions,
+            self.kernel,
+        )
+    }
 }
 
 fn read_bounds(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Result<Bounds, NativeError> {
@@ -136,10 +257,7 @@ fn read_bounds(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Result<Bounds, Nat
     })
 }
 
-fn read_pieces(
-    env: &mut JNIEnv<'_>,
-    beardifier: &JObject<'_>,
-) -> Result<Vec<Piece>, NativeError> {
+fn read_pieces(env: &mut JNIEnv<'_>, beardifier: &JObject<'_>) -> Result<Vec<Piece>, NativeError> {
     let list = env
         .get_field(beardifier, "pieces", "Ljava/util/List;")?
         .l()?;
@@ -283,9 +401,7 @@ fn get_beard_contribution(dx: i32, dy: i32, dz: i32, dy_arg: i32, kernel: &[f32]
     let kernel_x = dx + 12;
     let kernel_y = dy + 12;
     let kernel_z = dz + 12;
-    if !(0..24).contains(&kernel_x)
-        || !(0..24).contains(&kernel_y)
-        || !(0..24).contains(&kernel_z)
+    if !(0..24).contains(&kernel_x) || !(0..24).contains(&kernel_y) || !(0..24).contains(&kernel_z)
     {
         return 0.0;
     }
@@ -379,17 +495,14 @@ fn write_volume(
                         let dx = dx as f32;
                         let dz = dz as f32;
                         for yi in min_yi..=max_yi {
-                            let block_y =
-                                min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
+                            let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                             let dy = block_y.wrapping_sub(ground_y);
-                            dst[column + yi] +=
-                                get_bury_contribution(dx, dy as f32 / 2.0, dz);
+                            dst[column + yi] += get_bury_contribution(dx, dy as f32 / 2.0, dz);
                         }
                     }
                     BEARD_THIN => {
                         for yi in min_yi..=max_yi {
-                            let block_y =
-                                min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
+                            let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                             let dy = block_y.wrapping_sub(ground_y);
                             dst[column + yi] +=
                                 get_beard_contribution(dx, dy, dz, dy, kernel) * 0.8;
@@ -397,8 +510,7 @@ fn write_volume(
                     }
                     BEARD_BOX => {
                         for yi in min_yi..=max_yi {
-                            let block_y =
-                                min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
+                            let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                             let dy = block_y.wrapping_sub(ground_y);
                             let offset = ground_y
                                 .wrapping_sub(block_y)
@@ -412,8 +524,7 @@ fn write_volume(
                         let dx = dx as f32 / 2.0;
                         let dz = dz as f32 / 2.0;
                         for yi in min_yi..=max_yi {
-                            let block_y =
-                                min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
+                            let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                             let offset = piece
                                 .bounds
                                 .min_y
@@ -434,8 +545,7 @@ fn write_volume(
                 for yi in min_yi..=max_yi {
                     let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
                     let dy = block_y.wrapping_sub(junction.source_ground_y);
-                    dst[column + yi] +=
-                        get_beard_contribution(dx, dy, dz, dy, kernel) * 0.4;
+                    dst[column + yi] += get_beard_contribution(dx, dy, dz, dy, kernel) * 0.4;
                 }
             }
         }
@@ -464,47 +574,14 @@ fn sample_volume(
         return Ok(false);
     }
 
-    let affected_object = env
-        .get_field(beardifier, "affectedBox", BOUNDING_BOX_DESC)?
-        .l()?;
-    let affected = if affected_object.is_null() {
-        None
-    } else {
-        Some(read_bounds(env, &affected_object)?)
-    };
-    let active = affected
-        .as_ref()
-        .is_some_and(|bounds| volume.intersects(bounds));
-
-    let (pieces, junctions, kernel) = if active {
-        let pieces = read_pieces(env, beardifier)?;
-        let junctions = read_junctions(env, beardifier)?;
-        let kernel = if pieces.is_empty() && junctions.is_empty() {
-            &[][..]
-        } else {
-            beard_kernel(env)?
-        };
-        (pieces, junctions, kernel)
-    } else {
-        (Vec::new(), Vec::new(), &[][..])
-    };
+    let data = BeardifierData::read(env, beardifier)?;
 
     let values = McDensityBuffer::values(env, buffer)?;
     let applied = with_array_critical_mut::<f32, _>(env, &values, |dst| {
         if buffer_size as usize > dst.len() {
             return false;
         }
-        dst[..buffer_size as usize].fill(0.0);
-        if !active {
-            return true;
-        }
-        if pieces.is_empty() && junctions.is_empty() {
-            return true;
-        }
-        let Some(affected) = affected.as_ref() else {
-            return true;
-        };
-        write_volume(dst, &volume, affected, &pieces, &junctions, kernel)
+        data.fill_volume(dst, &volume)
     })?;
     Ok(applied)
 }

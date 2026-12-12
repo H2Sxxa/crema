@@ -44,10 +44,18 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
         let (col_idx, col_base, ix, iz) = (self.col_idx, self.col_base, self.ix, self.iz);
         let dag = self.dag;
         match &dag.insts[r].op {
-            DagOp::Interpolated { .. } => match &self.prepared[r] {
-                PreparedNode::InterpolatedCoarse(pi) => {
-                    pi.eval_packet8(col_idx, iy0, size_y)
+            DagOp::Beardifier => match &self.prepared[r] {
+                PreparedNode::FullVolume(buf) => {
+                    let mut p = [0.0f32; 8];
+                    for lane in 0..8 {
+                        p[lane] = buf[col_base + (iy0 + lane).min(max_y)];
+                    }
+                    p
                 }
+                _ => [0.0f32; 8],
+            },
+            DagOp::Interpolated { .. } => match &self.prepared[r] {
+                PreparedNode::InterpolatedCoarse(pi) => pi.eval_packet8(col_idx, iy0, size_y),
                 PreparedNode::FullVolume(buf) => {
                     let mut p = [0.0f32; 8];
                     for lane in 0..8 {
@@ -100,12 +108,7 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
                     for lane in 0..8 {
                         let by = min_y + ((iy0 + lane).min(max_y) as i32) * step_y;
                         p[lane] = eval_noise_layers_point(
-                            layers,
-                            bx as f64,
-                            by as f64,
-                            bz as f64,
-                            *xz_scale,
-                            *y_scale,
+                            layers, bx as f64, by as f64, bz as f64, *xz_scale, *y_scale,
                         );
                     }
                     p
@@ -166,8 +169,8 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
                 p
             }
             DagOp::ShiftBNoise { layers } => {
-                let v = 4.0
-                    * eval_noise_layers_point(layers, bz as f64, bx as f64, 0.0, 0.25, 0.25);
+                let v =
+                    4.0 * eval_noise_layers_point(layers, bz as f64, bx as f64, 0.0, 0.25, 0.25);
                 [v; 8]
             }
             DagOp::DistanceToPoint { x, y, z, metric } => {

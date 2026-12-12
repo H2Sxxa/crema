@@ -111,11 +111,7 @@ impl<'a, 'p> ScalarCtx<'a, 'p> {
                 kind,
                 input,
                 multiple,
-            } => apply_round(
-                *kind,
-                scalars[*input as usize],
-                scalars[*multiple as usize],
-            ),
+            } => apply_round(*kind, scalars[*input as usize], scalars[*multiple as usize]),
             DagOp::FindTopSurface {
                 density,
                 upper,
@@ -212,12 +208,8 @@ impl<'a, 'p> ScalarCtx<'a, 'p> {
                 let idx = eval_interval_index(thresholds, scalars[*input as usize]);
                 scalars[samplers[idx] as usize]
             }
-            DagOp::PowConstBase { base, exp } => {
-                base.powf(scalars[*exp as usize] as f64) as f32
-            }
-            DagOp::PowConstExp { base, exp } => {
-                (scalars[*base as usize] as f64).powf(*exp) as f32
-            }
+            DagOp::PowConstBase { base, exp } => base.powf(scalars[*exp as usize] as f64) as f32,
+            DagOp::PowConstExp { base, exp } => (scalars[*base as usize] as f64).powf(*exp) as f32,
             DagOp::Spline(sp) => sp.eval(&|reg| scalars[reg as usize]),
             DagOp::Slice {
                 fixed_x,
@@ -239,7 +231,10 @@ impl<'a, 'p> ScalarCtx<'a, 'p> {
                 PreparedNode::InterpolatedCoarse(pi) => pi.eval_at(col_idx, 0, size_y),
                 _ => 0.0,
             },
+            DagOp::Beardifier => match &self.prepared[r] {
+                PreparedNode::FullVolume(buf) => buf[col_base],
+                _ => 0.0,
+            },
         }
     }
-
 }

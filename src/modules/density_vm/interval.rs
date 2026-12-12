@@ -118,10 +118,7 @@ impl Interval {
                 let a = self.unary(UnaryOp::Abs, 0.0);
                 Self::new(a.lo * a.lo, a.hi * a.hi)
             }
-            UnaryOp::Cube => Self::new(
-                self.lo * self.lo * self.lo,
-                self.hi * self.hi * self.hi,
-            ),
+            UnaryOp::Cube => Self::new(self.lo * self.lo * self.lo, self.hi * self.hi * self.hi),
             UnaryOp::Squeeze => {
                 // Monotonically increasing on [-1, 1]: f(c) = c/2 - c^3/24.
                 let c = self.clamp(-1.0, 1.0);
@@ -272,7 +269,11 @@ fn mark_spline_live(spline: &CompiledSpline, live: &mut [bool]) {
 
 /// Runs forward conservative interval propagation followed by backward dead-branch
 /// liveness pruning over `dag` for `grid`.
-pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPlan {
+pub fn analyze_dag_intervals(
+    dag: &CompiledDag,
+    grid: VolumeGrid,
+    beardifier_active: bool,
+) -> IntervalPlan {
     let n = dag.insts.len();
     let mut bounds = vec![Interval::UNBOUNDED; n];
     if n == 0 {
@@ -320,9 +321,7 @@ pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPla
                 let dy = (*y - grid.min.y).abs().max((*y - max_y).abs()) as f32;
                 let dz = (*z - grid.min.z).abs().max((*z - max_z).abs()) as f32;
                 let hi = match metric {
-                    super::ir::DistanceMetric::Euclidean => {
-                        (dx * dx + dy * dy + dz * dz).sqrt()
-                    }
+                    super::ir::DistanceMetric::Euclidean => (dx * dx + dy * dy + dz * dz).sqrt(),
                     super::ir::DistanceMetric::EuclideanSquared => dx * dx + dy * dy + dz * dz,
                     super::ir::DistanceMetric::Manhattan => dx + dy + dz,
                     super::ir::DistanceMetric::Chebyshev => dx.max(dy).max(dz),
@@ -331,6 +330,13 @@ pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPla
             }
             DagOp::Round { .. } | DagOp::FindTopSurface { .. } => Interval::UNBOUNDED,
             DagOp::EndIsland { .. } => Interval::new(-0.84375, 0.5625),
+            DagOp::Beardifier => {
+                if beardifier_active {
+                    Interval::UNBOUNDED
+                } else {
+                    Interval::point(0.0)
+                }
+            }
             DagOp::Unary { op, src, param } => bounds[*src as usize].unary(*op, *param),
             DagOp::Binary { op, lhs, rhs } => {
                 bounds[*lhs as usize].binary(*op, bounds[*rhs as usize])
@@ -454,14 +460,20 @@ pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPla
                     let max_cy = max_y.div_euclid(*cell_y);
                     let max_cz = max_z.div_euclid(*cell_xz);
                     let c_sx = ((max_cx - min_cx + 1)
-                        + if max_x.rem_euclid(*cell_xz) != 0 { 1 } else { 0 })
-                        as usize;
+                        + if max_x.rem_euclid(*cell_xz) != 0 {
+                            1
+                        } else {
+                            0
+                        }) as usize;
                     let c_sy = ((max_cy - min_cy + 1)
                         + if max_y.rem_euclid(*cell_y) != 0 { 1 } else { 0 })
                         as usize;
                     let c_sz = ((max_cz - min_cz + 1)
-                        + if max_z.rem_euclid(*cell_xz) != 0 { 1 } else { 0 })
-                        as usize;
+                        + if max_z.rem_euclid(*cell_xz) != 0 {
+                            1
+                        } else {
+                            0
+                        }) as usize;
                     VolumeGrid::new(
                         crate::modules::noise::Vec3::new(c_sx, c_sy, c_sz),
                         crate::modules::noise::Vec3::new(
@@ -474,7 +486,7 @@ pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPla
                 } else {
                     grid
                 };
-                let sub = analyze_dag_intervals(sub_dag, coarse_grid);
+                let sub = analyze_dag_intervals(sub_dag, coarse_grid, beardifier_active);
                 sub.bounds
                     .get(sub_dag.root as usize)
                     .copied()
@@ -499,7 +511,7 @@ pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPla
                     ),
                     grid.step,
                 );
-                let sub = analyze_dag_intervals(sub_dag, slice_grid);
+                let sub = analyze_dag_intervals(sub_dag, slice_grid, beardifier_active);
                 sub.bounds
                     .get(sub_dag.root as usize)
                     .copied()
@@ -642,7 +654,7 @@ pub fn analyze_dag_intervals(dag: &CompiledDag, grid: VolumeGrid) -> IntervalPla
             DagOp::FindTopSurface { upper, .. } => {
                 live[*upper as usize] = true;
             }
-            DagOp::EndIsland { .. } => {}
+            DagOp::EndIsland { .. } | DagOp::Beardifier => {}
             DagOp::Interpolated { .. } | DagOp::Slice { .. } => {}
         }
     }

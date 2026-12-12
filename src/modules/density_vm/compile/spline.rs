@@ -45,8 +45,12 @@ pub(super) fn compile_spline_node<'local>(
         return Ok(Some(CompiledSpline::Constant(v)));
     }
     if cname == "net.minecraft.util.CubicSpline$Multipoint" {
-        let coord_obj =
-            get_obj_field(env, node, "coordinate", "Lnet/minecraft/util/BoundedFloatFunction;")?;
+        let coord_obj = get_obj_field(
+            env,
+            node,
+            "coordinate",
+            "Lnet/minecraft/util/BoundedFloatFunction;",
+        )?;
         let coord_sampler = get_obj_field(
             env,
             &coord_obj,
@@ -104,6 +108,7 @@ pub(super) fn compile_sub_dag<'local>(
         return Ok(None);
     };
     parent.has_blend_density |= sub.has_blend_density;
+    parent.has_beardifier |= sub.has_beardifier;
     parent
         .context_checks
         .extend(sub.context_checks.iter().cloned());
@@ -119,6 +124,7 @@ pub(super) fn compile_sub_dag<'local>(
         insts: sub.insts,
         root,
         has_blend_density: sub.has_blend_density,
+        has_beardifier: sub.has_beardifier,
         context_checks: Arc::new(sub.context_checks),
         requires_single_y: sub.requires_single_y,
         hoisted_2d_count,
@@ -133,8 +139,12 @@ pub(super) fn compile_spline_function<'local>(
     state: &mut DagCompileState<'local>,
     depth: usize,
 ) -> Result<Option<u16>, NativeError> {
-    let sp_obj =
-        get_obj_field(env, node, "sampler", "Lnet/minecraft/util/BoundedFloatFunction;")?;
+    let sp_obj = get_obj_field(
+        env,
+        node,
+        "sampler",
+        "Lnet/minecraft/util/BoundedFloatFunction;",
+    )?;
     let Some(compiled_sp) = compile_spline_node(env, &sp_obj, state, depth + 1)? else {
         return Ok(None);
     };

@@ -26,6 +26,7 @@ use crate::modules::noise::{ColumnLayer, FaceCarry, Vec3, VolumeGrid};
 
 use super::interval::{IntervalPlan, analyze_dag_intervals};
 use super::ir::{CompiledDag, DagOp};
+use crate::modules::beardifier::BeardifierData;
 
 thread_local! {
     static VM_SLOTS: RefCell<Vec<[f32; 8]>> = RefCell::new(Vec::with_capacity(256));
@@ -48,7 +49,12 @@ impl NoiseScratch {
 }
 
 /// Evaluates an entire [`CompiledDag`] into `dst` (layout `(iz * size_x + ix) * size_y + iy`).
-pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
+pub(crate) fn eval_compiled_dag(
+    dag: &CompiledDag,
+    dst: &mut [f32],
+    grid: VolumeGrid,
+    beardifier: Option<&BeardifierData>,
+) {
     let (size_x, size_y, size_z) = (grid.size.x, grid.size.y, grid.size.z);
     let (min_x, min_y, min_z) = (grid.min.x, grid.min.y, grid.min.z);
     let (step_x, step_y, step_z) = (grid.step.x, grid.step.y, grid.step.z);
@@ -65,7 +71,7 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
     //    32-voxel Y slabs so constant sky/deep bands collapse in O(1) and per-slab dead
     //    `RangeChoice`/`SingleThreshold`/`IntervalSelect` branches are pruned without
     //    re-evaluating Stage 2D.
-    let root_plan = analyze_dag_intervals(dag, grid);
+    let root_plan = analyze_dag_intervals(dag, grid, beardifier.is_some());
     if let Some(c) = root_plan.const_root {
         dst[..total].fill(c);
         return;
@@ -83,7 +89,11 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                 Vec3::new(min_x, min_y + (y0 as i32) * step_y, min_z),
                 grid.step,
             );
-            out.push((y0, y1, analyze_dag_intervals(dag, slab_grid)));
+            out.push((
+                y0,
+                y1,
+                analyze_dag_intervals(dag, slab_grid, beardifier.is_some()),
+            ));
             y0 = y1;
         }
         out
@@ -124,7 +134,7 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
         }
     }
 
-    let prepared = prepare_nodes(dag, grid, &union_live, total);
+    let prepared = prepare_nodes(dag, grid, &union_live, total, beardifier);
 
     let max_noise_layers = dag
         .insts
@@ -228,8 +238,7 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                     }
 
                     // --- Stage 3D: stream Y per slab in fixed 8-lane L1-resident packets ---
-                    for (slab_idx, &(slab_y0, slab_y1, ref slab_plan)) in slabs.iter().enumerate()
-                    {
+                    for (slab_idx, &(slab_y0, slab_y1, ref slab_plan)) in slabs.iter().enumerate() {
                         if let Some(c) = slab_plan.const_root {
                             col_out[slab_y0..slab_y1].fill(c);
                             continue;

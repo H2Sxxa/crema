@@ -131,8 +131,14 @@ mod native_kernel_tests {
                     },
                     y_invariant: false,
                 },
-                DagInst { op: DagOp::Const(-99.0), y_invariant: true },
-                DagInst { op: DagOp::Const(42.0), y_invariant: true },
+                DagInst {
+                    op: DagOp::Const(-99.0),
+                    y_invariant: true,
+                },
+                DagInst {
+                    op: DagOp::Const(42.0),
+                    y_invariant: true,
+                },
                 DagInst {
                     op: DagOp::RangeChoice {
                         input: 0,
@@ -146,14 +152,19 @@ mod native_kernel_tests {
             ],
             root: 3,
             has_blend_density: false,
+            has_beardifier: false,
             context_checks: std::sync::Arc::new(Vec::new()),
             requires_single_y: false,
             hoisted_2d_count: 2,
             interp_count: 0,
             jit_kernels: Vec::new(),
         };
-        let grid = VolumeGrid::new(Vec3::new(4, 16, 4), Vec3::new(0, 100, 0), Vec3::new(1, 1, 1));
-        let plan = analyze_dag_intervals(&dag, grid);
+        let grid = VolumeGrid::new(
+            Vec3::new(4, 16, 4),
+            Vec3::new(0, 100, 0),
+            Vec3::new(1, 1, 1),
+        );
+        let plan = analyze_dag_intervals(&dag, grid, false);
         assert_eq!(plan.const_root, Some(42.0));
     }
 
@@ -161,16 +172,58 @@ mod native_kernel_tests {
     fn x64_avx2_jit_matches_scalar_reference() {
         let dag = CompiledDag {
             insts: vec![
-                DagInst { op: DagOp::Const(0.0), y_invariant: false },
-                DagInst { op: DagOp::Const(0.0), y_invariant: false },
-                DagInst { op: DagOp::Binary { op: BinaryOp::Add, lhs: 0, rhs: 1 }, y_invariant: false },
-                DagInst { op: DagOp::Unary { op: UnaryOp::Abs, src: 2, param: 0.0 }, y_invariant: false },
-                DagInst { op: DagOp::Clamp { src: 3, min: 0.25, max: 3.5 }, y_invariant: false },
-                DagInst { op: DagOp::LerpConstSecond { alpha: 0, first: 4, second: 10.0 }, y_invariant: false },
-                DagInst { op: DagOp::Unary { op: UnaryOp::Squeeze, src: 5, param: 0.0 }, y_invariant: false },
+                DagInst {
+                    op: DagOp::Const(0.0),
+                    y_invariant: false,
+                },
+                DagInst {
+                    op: DagOp::Const(0.0),
+                    y_invariant: false,
+                },
+                DagInst {
+                    op: DagOp::Binary {
+                        op: BinaryOp::Add,
+                        lhs: 0,
+                        rhs: 1,
+                    },
+                    y_invariant: false,
+                },
+                DagInst {
+                    op: DagOp::Unary {
+                        op: UnaryOp::Abs,
+                        src: 2,
+                        param: 0.0,
+                    },
+                    y_invariant: false,
+                },
+                DagInst {
+                    op: DagOp::Clamp {
+                        src: 3,
+                        min: 0.25,
+                        max: 3.5,
+                    },
+                    y_invariant: false,
+                },
+                DagInst {
+                    op: DagOp::LerpConstSecond {
+                        alpha: 0,
+                        first: 4,
+                        second: 10.0,
+                    },
+                    y_invariant: false,
+                },
+                DagInst {
+                    op: DagOp::Unary {
+                        op: UnaryOp::Squeeze,
+                        src: 5,
+                        param: 0.0,
+                    },
+                    y_invariant: false,
+                },
             ],
             root: 6,
             has_blend_density: false,
+            has_beardifier: false,
             context_checks: std::sync::Arc::new(Vec::new()),
             requires_single_y: false,
             hoisted_2d_count: 0,
@@ -195,7 +248,10 @@ mod native_kernel_tests {
             let c = r5.clamp(-1.0, 1.0);
             let expected = c * 0.5 - (c * c * c) * (1.0 / 24.0);
             let got = slots[6][lane];
-            assert!((got - expected).abs() < 1e-5, "lane {lane}: got={got}, expected={expected}");
+            assert!(
+                (got - expected).abs() < 1e-5,
+                "lane {lane}: got={got}, expected={expected}"
+            );
         }
     }
 
@@ -226,13 +282,34 @@ mod native_kernel_tests {
     fn x64_avx2_jit_mixed_2d_scalar_and_3d_vector() {
         let dag = CompiledDag {
             insts: vec![
-                DagInst { op: DagOp::Const(0.0), y_invariant: false }, // r0: 3D
-                DagInst { op: DagOp::Const(0.0), y_invariant: true },  // r1: hoisted 2D scalar
-                DagInst { op: DagOp::Binary { op: BinaryOp::Mul, lhs: 0, rhs: 1 }, y_invariant: false }, // r2 = r0 * s1
-                DagInst { op: DagOp::Lerp { alpha: 1, first: 0, second: 2 }, y_invariant: false }, // r3 = r0 + s1 * (r2 - r0)
+                DagInst {
+                    op: DagOp::Const(0.0),
+                    y_invariant: false,
+                }, // r0: 3D
+                DagInst {
+                    op: DagOp::Const(0.0),
+                    y_invariant: true,
+                }, // r1: hoisted 2D scalar
+                DagInst {
+                    op: DagOp::Binary {
+                        op: BinaryOp::Mul,
+                        lhs: 0,
+                        rhs: 1,
+                    },
+                    y_invariant: false,
+                }, // r2 = r0 * s1
+                DagInst {
+                    op: DagOp::Lerp {
+                        alpha: 1,
+                        first: 0,
+                        second: 2,
+                    },
+                    y_invariant: false,
+                }, // r3 = r0 + s1 * (r2 - r0)
             ],
             root: 3,
             has_blend_density: false,
+            has_beardifier: false,
             context_checks: std::sync::Arc::new(Vec::new()),
             requires_single_y: false,
             hoisted_2d_count: 1,
@@ -254,7 +331,10 @@ mod native_kernel_tests {
             let r2 = v0 * s1;
             let expected = v0 + s1 * (r2 - v0);
             let got = slots[3][lane];
-            assert!((got - expected).abs() < 1e-5, "lane {lane}: got={got}, expected={expected}");
+            assert!(
+                (got - expected).abs() < 1e-5,
+                "lane {lane}: got={got}, expected={expected}"
+            );
         }
     }
 
@@ -262,23 +342,50 @@ mod native_kernel_tests {
     fn x64_avx2_jit_extended_unary_and_pow_match_scalar() {
         let mut dag = CompiledDag {
             insts: vec![
-                DagInst { op: DagOp::Const(0.0), y_invariant: false }, // r0: slot input
                 DagInst {
-                    op: DagOp::Unary { op: UnaryOp::Reciprocal, src: 0, param: 0.0 },
+                    op: DagOp::Const(0.0),
+                    y_invariant: false,
+                }, // r0: slot input
+                DagInst {
+                    op: DagOp::Unary {
+                        op: UnaryOp::Reciprocal,
+                        src: 0,
+                        param: 0.0,
+                    },
                     y_invariant: false,
                 }, // r1 = 1 / r0
                 DagInst {
-                    op: DagOp::Unary { op: UnaryOp::Sign, src: 1, param: 0.0 },
+                    op: DagOp::Unary {
+                        op: UnaryOp::Sign,
+                        src: 1,
+                        param: 0.0,
+                    },
                     y_invariant: false,
                 }, // r2 = sign(r1)
-                DagInst { op: DagOp::PowConstExp { base: 0, exp: 2.0 }, y_invariant: false }, // r3
-                DagInst { op: DagOp::PowConstExp { base: 0, exp: 3.0 }, y_invariant: false }, // r4
-                DagInst { op: DagOp::PowConstExp { base: 0, exp: 0.5 }, y_invariant: false }, // r5
-                DagInst { op: DagOp::PowConstExp { base: 0, exp: -1.0 }, y_invariant: false }, // r6
-                DagInst { op: DagOp::PowConstExp { base: 0, exp: -2.0 }, y_invariant: false }, // r7
+                DagInst {
+                    op: DagOp::PowConstExp { base: 0, exp: 2.0 },
+                    y_invariant: false,
+                }, // r3
+                DagInst {
+                    op: DagOp::PowConstExp { base: 0, exp: 3.0 },
+                    y_invariant: false,
+                }, // r4
+                DagInst {
+                    op: DagOp::PowConstExp { base: 0, exp: 0.5 },
+                    y_invariant: false,
+                }, // r5
+                DagInst {
+                    op: DagOp::PowConstExp { base: 0, exp: -1.0 },
+                    y_invariant: false,
+                }, // r6
+                DagInst {
+                    op: DagOp::PowConstExp { base: 0, exp: -2.0 },
+                    y_invariant: false,
+                }, // r7
             ],
             root: 1,
             has_blend_density: false,
+            has_beardifier: false,
             context_checks: std::sync::Arc::new(Vec::new()),
             requires_single_y: false,
             hoisted_2d_count: 0,
@@ -359,10 +466,22 @@ mod native_kernel_tests {
     fn x64_avx2_jit_interval_select_matches_scalar() {
         let dag = CompiledDag {
             insts: vec![
-                DagInst { op: DagOp::Const(0.0), y_invariant: false }, // r0 input
-                DagInst { op: DagOp::Const(10.0), y_invariant: false }, // r1
-                DagInst { op: DagOp::Const(20.0), y_invariant: false }, // r2
-                DagInst { op: DagOp::Const(30.0), y_invariant: false }, // r3
+                DagInst {
+                    op: DagOp::Const(0.0),
+                    y_invariant: false,
+                }, // r0 input
+                DagInst {
+                    op: DagOp::Const(10.0),
+                    y_invariant: false,
+                }, // r1
+                DagInst {
+                    op: DagOp::Const(20.0),
+                    y_invariant: false,
+                }, // r2
+                DagInst {
+                    op: DagOp::Const(30.0),
+                    y_invariant: false,
+                }, // r3
                 DagInst {
                     op: DagOp::IntervalSelect {
                         input: 0,
@@ -374,6 +493,7 @@ mod native_kernel_tests {
             ],
             root: 4,
             has_blend_density: false,
+            has_beardifier: false,
             context_checks: std::sync::Arc::new(Vec::new()),
             requires_single_y: false,
             hoisted_2d_count: 0,
@@ -413,13 +533,34 @@ mod native_kernel_tests {
     fn x64_avx2_jit_interval_select_handles_register_pressure() {
         let dag = CompiledDag {
             insts: vec![
-                DagInst { op: DagOp::Const(0.0), y_invariant: false }, // r0 input
-                DagInst { op: DagOp::Const(10.0), y_invariant: false }, // r1
-                DagInst { op: DagOp::Const(20.0), y_invariant: false }, // r2
-                DagInst { op: DagOp::Const(30.0), y_invariant: false }, // r3
-                DagInst { op: DagOp::Const(40.0), y_invariant: false }, // r4
-                DagInst { op: DagOp::Const(50.0), y_invariant: false }, // r5
-                DagInst { op: DagOp::Const(60.0), y_invariant: false }, // r6
+                DagInst {
+                    op: DagOp::Const(0.0),
+                    y_invariant: false,
+                }, // r0 input
+                DagInst {
+                    op: DagOp::Const(10.0),
+                    y_invariant: false,
+                }, // r1
+                DagInst {
+                    op: DagOp::Const(20.0),
+                    y_invariant: false,
+                }, // r2
+                DagInst {
+                    op: DagOp::Const(30.0),
+                    y_invariant: false,
+                }, // r3
+                DagInst {
+                    op: DagOp::Const(40.0),
+                    y_invariant: false,
+                }, // r4
+                DagInst {
+                    op: DagOp::Const(50.0),
+                    y_invariant: false,
+                }, // r5
+                DagInst {
+                    op: DagOp::Const(60.0),
+                    y_invariant: false,
+                }, // r6
                 DagInst {
                     op: DagOp::IntervalSelect {
                         input: 0,
@@ -431,6 +572,7 @@ mod native_kernel_tests {
             ],
             root: 7,
             has_blend_density: false,
+            has_beardifier: false,
             context_checks: std::sync::Arc::new(Vec::new()),
             requires_single_y: false,
             hoisted_2d_count: 0,
@@ -497,9 +639,30 @@ mod native_kernel_tests {
                 },
                 y_invariant: true,
             }, // r1: 2D X gradient
-            DagInst { op: DagOp::Binary { op: BinaryOp::Mul, lhs: 0, rhs: 1 }, y_invariant: false }, // r2
-            DagInst { op: DagOp::Unary { op: UnaryOp::Abs, src: 2, param: 0.0 }, y_invariant: false }, // r3
-            DagInst { op: DagOp::Clamp { src: 3, min: 0.1, max: 0.9 }, y_invariant: false }, // r4
+            DagInst {
+                op: DagOp::Binary {
+                    op: BinaryOp::Mul,
+                    lhs: 0,
+                    rhs: 1,
+                },
+                y_invariant: false,
+            }, // r2
+            DagInst {
+                op: DagOp::Unary {
+                    op: UnaryOp::Abs,
+                    src: 2,
+                    param: 0.0,
+                },
+                y_invariant: false,
+            }, // r3
+            DagInst {
+                op: DagOp::Clamp {
+                    src: 3,
+                    min: 0.1,
+                    max: 0.9,
+                },
+                y_invariant: false,
+            }, // r4
         ];
         let jit_kernels = compile_dag_kernels(&insts, 4);
         assert!(!jit_kernels.is_empty());
@@ -507,6 +670,7 @@ mod native_kernel_tests {
             insts,
             root: 4,
             has_blend_density: false,
+            has_beardifier: false,
             context_checks: std::sync::Arc::new(Vec::new()),
             requires_single_y: false,
             hoisted_2d_count: 1,
@@ -516,7 +680,7 @@ mod native_kernel_tests {
         // Coarse MC grid shape (5×49×5): 49 is NOT a multiple of 8.
         let grid = VolumeGrid::new(Vec3::new(5, 49, 5), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
         let mut dst = vec![0.0f32; grid.total()];
-        eval_compiled_dag(&dag, &mut dst, grid);
+        eval_compiled_dag(&dag, &mut dst, grid, None);
         for iz in 0..5 {
             for ix in 0..5 {
                 let s1 = 0.25 + (ix as f32) * 0.25;
@@ -548,8 +712,18 @@ mod native_kernel_tests {
                 },
                 y_invariant: false,
             }, // r0 = y
-            DagInst { op: DagOp::BinaryConst { op: BinaryOp::Mul, src: 0, c: 0.01 }, y_invariant: false }, // r1
-            DagInst { op: DagOp::Const(-1.0), y_invariant: true }, // r2
+            DagInst {
+                op: DagOp::BinaryConst {
+                    op: BinaryOp::Mul,
+                    src: 0,
+                    c: 0.01,
+                },
+                y_invariant: false,
+            }, // r1
+            DagInst {
+                op: DagOp::Const(-1.0),
+                y_invariant: true,
+            }, // r2
             DagInst {
                 op: DagOp::RangeChoice {
                     input: 0,
@@ -566,6 +740,7 @@ mod native_kernel_tests {
             insts,
             root: 3,
             has_blend_density: false,
+            has_beardifier: false,
             context_checks: std::sync::Arc::new(Vec::new()),
             requires_single_y: false,
             hoisted_2d_count: 1,
@@ -574,12 +749,15 @@ mod native_kernel_tests {
         };
         let grid = VolumeGrid::new(Vec3::new(4, 128, 4), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
         let mut dst = vec![0.0f32; grid.total()];
-        eval_compiled_dag(&dag, &mut dst, grid);
+        eval_compiled_dag(&dag, &mut dst, grid, None);
         for col in 0..16 {
             for y in 0..128 {
                 let expected = if y < 64 { (y as f32) * 0.01 } else { -1.0 };
                 let got = dst[col * 128 + y];
-                assert!((got - expected).abs() < 1e-5, "col {col} y {y}: got={got}, expected={expected}");
+                assert!(
+                    (got - expected).abs() < 1e-5,
+                    "col {col} y {y}: got={got}, expected={expected}"
+                );
             }
         }
     }
@@ -593,7 +771,15 @@ mod native_kernel_tests {
         for k in 0..6usize {
             let base = (k as i32 - 3) * 3000;
             let mn = [base, base - 500, -1000, -500, 0, -2000, (k as i32) * 100];
-            let mx = [base + 2000, base + 1500, 1000, 500, 1000, 2000, (k as i32) * 100];
+            let mx = [
+                base + 2000,
+                base + 1500,
+                1000,
+                500,
+                1000,
+                2000,
+                (k as i32) * 100,
+            ];
             leaves.push(BiomeLeaf {
                 min: mn,
                 max: mx,
@@ -659,7 +845,11 @@ mod native_kernel_tests {
                     best_p = leaf.palette_idx;
                 }
             }
-            assert_eq!(out[i], best_p, "sample {i}: got={}, expected={best_p}", out[i]);
+            assert_eq!(
+                out[i], best_p,
+                "sample {i}: got={}, expected={best_p}",
+                out[i]
+            );
         }
     }
 
@@ -708,10 +898,22 @@ mod native_kernel_tests {
         let near = 0.1f32;
         let far = 500.0f32;
         let m: [f32; 16] = [
-            f / aspect, 0.0, 0.0, 0.0,
-            0.0, f, 0.0, 0.0,
-            0.0, 0.0, -(far + near) / (far - near), -1.0,
-            0.0, 0.0, -(2.0 * far * near) / (far - near), 0.0,
+            f / aspect,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            f,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            -(far + near) / (far - near),
+            -1.0,
+            0.0,
+            0.0,
+            -(2.0 * far * near) / (far - near),
+            0.0,
         ];
         // Build a 4x4 solid wall of sections at sz = -3 (z = -48..-32), sx in -2..2, sy in -2..2.
         let mut nodes = Vec::new();
@@ -738,9 +940,18 @@ mod native_kernel_tests {
         let mut vis = vec![1i8; nodes.len()];
         let mut hiz = VoxelHiZ::new();
         let culled = hiz.cull_sections(&m, (8.0, 8.0, 0.0), &nodes, &solid, &mut vis);
-        assert!(culled >= 1, "expected hidden section behind solid wall to be culled");
-        assert_eq!(vis[hidden_idx], 0, "section directly behind solid wall must be culled");
-        assert_eq!(vis[front_idx], 1, "section in front of wall must stay visible");
+        assert!(
+            culled >= 1,
+            "expected hidden section behind solid wall to be culled"
+        );
+        assert_eq!(
+            vis[hidden_idx], 0,
+            "section directly behind solid wall must be culled"
+        );
+        assert_eq!(
+            vis[front_idx], 1,
+            "section in front of wall must stay visible"
+        );
         assert_eq!(vis[above_idx], 1, "section above wall must stay visible");
     }
 
@@ -750,6 +961,7 @@ mod native_kernel_tests {
             insts,
             root,
             has_blend_density: false,
+            has_beardifier: false,
             context_checks: std::sync::Arc::new(Vec::new()),
             requires_single_y,
             hoisted_2d_count: 0,
@@ -772,7 +984,7 @@ mod native_kernel_tests {
         );
         let grid = VolumeGrid::new(Vec3::new(2, 2, 2), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
         let mut dst = vec![0.0f32; grid.total()];
-        eval_compiled_dag(&distance, &mut dst, grid);
+        eval_compiled_dag(&distance, &mut dst, grid, None);
         for z in 0..2 {
             for x in 0..2 {
                 for y in 0..2 {
@@ -806,7 +1018,7 @@ mod native_kernel_tests {
         );
         let grid = VolumeGrid::new(Vec3::new(1, 1, 1), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
         let mut dst = [0.0f32; 1];
-        eval_compiled_dag(&round, &mut dst, grid);
+        eval_compiled_dag(&round, &mut dst, grid, None);
         assert_eq!(dst[0], 2.0);
 
         let density = std::sync::Arc::new(empty_dag(
@@ -845,7 +1057,7 @@ mod native_kernel_tests {
         );
         let grid = VolumeGrid::new(Vec3::new(1, 1, 1), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
         let mut dst = [0.0f32; 1];
-        eval_compiled_dag(&top_surface, &mut dst, grid);
+        eval_compiled_dag(&top_surface, &mut dst, grid, None);
         assert_eq!(dst[0], 48.0);
     }
 
@@ -875,9 +1087,7 @@ mod native_kernel_tests {
             }
         }
 
-        let mut rng = FakeRandom {
-            state: 123_456_789,
-        };
+        let mut rng = FakeRandom { state: 123_456_789 };
         let _offset_x = rng.next_double();
         let _offset_y = rng.next_double();
         let _offset_z = rng.next_double();

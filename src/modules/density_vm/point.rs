@@ -5,14 +5,10 @@
 
 use std::cell::RefCell;
 
-use crate::modules::noise::{
-    VolumeGrid, eval_noise_layers_point, eval_noise_layers_point_shifted,
-};
+use crate::modules::noise::{VolumeGrid, eval_noise_layers_point, eval_noise_layers_point_shifted};
 
 use super::ir::{CompiledDag, DagOp};
-use super::scalar::{
-    apply_binary, apply_distance, apply_round, apply_unary, eval_interval_index,
-};
+use super::scalar::{apply_binary, apply_distance, apply_round, apply_unary, eval_interval_index};
 
 thread_local! {
     static POINT_SCRATCH: RefCell<Vec<Vec<f32>>> = const { RefCell::new(Vec::new()) };
@@ -156,14 +152,7 @@ fn eval_dag_point_into(
                 layers,
                 xz_scale,
                 y_scale,
-            } => eval_noise_layers_point(
-                layers,
-                x as f64,
-                y as f64,
-                z as f64,
-                *xz_scale,
-                *y_scale,
-            ),
+            } => eval_noise_layers_point(layers, x as f64, y as f64, z as f64, *xz_scale, *y_scale),
             DagOp::ShiftedXzNoise {
                 shift_x,
                 shift_z,
@@ -174,15 +163,7 @@ fn eval_dag_point_into(
                 let sx = scalars[*shift_x as usize] as f64;
                 let sz = scalars[*shift_z as usize] as f64;
                 eval_noise_layers_point_shifted(
-                    layers,
-                    x as f64,
-                    y as f64,
-                    z as f64,
-                    sx,
-                    0.0,
-                    sz,
-                    *xz_scale,
-                    *y_scale,
+                    layers, x as f64, y as f64, z as f64, sx, 0.0, sz, *xz_scale, *y_scale,
                 )
             }
             DagOp::ShiftedXyzNoise {
@@ -197,15 +178,7 @@ fn eval_dag_point_into(
                 let sy = scalars[*shift_y as usize] as f64;
                 let sz = scalars[*shift_z as usize] as f64;
                 eval_noise_layers_point_shifted(
-                    layers,
-                    x as f64,
-                    y as f64,
-                    z as f64,
-                    sx,
-                    sy,
-                    sz,
-                    *xz_scale,
-                    *y_scale,
+                    layers, x as f64, y as f64, z as f64, sx, sy, sz, *xz_scale, *y_scale,
                 )
             }
             DagOp::ShiftBNoise { layers } => {
@@ -226,21 +199,13 @@ fn eval_dag_point_into(
                 kind,
                 input,
                 multiple,
-            } => apply_round(
-                *kind,
-                scalars[*input as usize],
-                scalars[*multiple as usize],
-            ),
+            } => apply_round(*kind, scalars[*input as usize], scalars[*multiple as usize]),
             DagOp::EndIsland { noise } => noise.end_island_value(x, z),
-            DagOp::Unary { op, src, param } => {
-                apply_unary(*op, scalars[*src as usize], *param)
-            }
+            DagOp::Unary { op, src, param } => apply_unary(*op, scalars[*src as usize], *param),
             DagOp::Binary { op, lhs, rhs } => {
                 apply_binary(*op, scalars[*lhs as usize], scalars[*rhs as usize])
             }
-            DagOp::BinaryConst { op, src, c } => {
-                apply_binary(*op, scalars[*src as usize], *c)
-            }
+            DagOp::BinaryConst { op, src, c } => apply_binary(*op, scalars[*src as usize], *c),
             DagOp::Clamp { src, min, max } => scalars[*src as usize].clamp(*min, *max),
             DagOp::Lerp {
                 alpha,
@@ -318,12 +283,8 @@ fn eval_dag_point_into(
                 let branch = eval_interval_index(thresholds, scalars[*input as usize]);
                 scalars[samplers[branch] as usize]
             }
-            DagOp::PowConstBase { base, exp } => {
-                base.powf(scalars[*exp as usize] as f64) as f32
-            }
-            DagOp::PowConstExp { base, exp } => {
-                (scalars[*base as usize] as f64).powf(*exp) as f32
-            }
+            DagOp::PowConstBase { base, exp } => base.powf(scalars[*exp as usize] as f64) as f32,
+            DagOp::PowConstExp { base, exp } => (scalars[*base as usize] as f64).powf(*exp) as f32,
             DagOp::Spline(sp) => sp.eval(&|reg| scalars[reg as usize]),
             DagOp::Slice {
                 sub_dag,
@@ -353,7 +314,7 @@ fn eval_dag_point_into(
                 depth + 1,
                 pool,
             ),
-            DagOp::Interpolated { .. } => 0.0,
+            DagOp::Interpolated { .. } | DagOp::Beardifier => 0.0,
         };
         scalars[idx] = value;
     }

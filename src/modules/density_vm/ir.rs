@@ -9,7 +9,6 @@ use crate::modules::noise::SimplexPerm;
 
 use super::jit::JitKernel;
 
-
 #[derive(Clone, Copy, Debug)]
 pub enum UnaryOp {
     Abs,
@@ -286,6 +285,9 @@ pub enum DagOp {
     EndIsland {
         noise: Arc<SimplexPerm>,
     },
+    /// `ContextBoundSampler(BEARDIFIER, zero)`: the per-chunk beard offset.
+    /// Evaluated from a precomputed volume supplied by the bound context.
+    Beardifier,
 }
 
 #[derive(Clone)]
@@ -299,6 +301,7 @@ pub struct CompiledDag {
     pub insts: Vec<DagInst>,
     pub root: u16,
     pub has_blend_density: bool,
+    pub has_beardifier: bool,
     pub context_checks: Arc<Vec<ContextBoundCheck>>,
     /// A Y-dependent `FindTopSurfaceFunction$Sampler` requires a `sizeY == 1`
     /// volume at the JNI entrypoints; callers must fall back to Java when this
@@ -312,7 +315,7 @@ pub struct CompiledDag {
 impl CompiledDag {
     /// Native evaluation must re-check the Java context before using this DAG.
     pub fn requires_context_guard(&self) -> bool {
-        self.has_blend_density || !self.context_checks.is_empty()
+        self.has_blend_density || self.has_beardifier || !self.context_checks.is_empty()
     }
 }
 
@@ -321,11 +324,11 @@ impl CompiledDag {
 /// `InterpolatedFunction` needs a coarse volume and is therefore only volume-evaluable.
 pub fn insts_point_evaluable(insts: &[DagInst]) -> bool {
     insts.iter().all(|inst| match &inst.op {
-        DagOp::Interpolated { .. } => false,
-        DagOp::Slice { sub_dag, .. } | DagOp::FindTopSurface { density: sub_dag, .. } => {
-            insts_point_evaluable(&sub_dag.insts)
-        }
+        DagOp::Interpolated { .. } | DagOp::Beardifier => false,
+        DagOp::Slice { sub_dag, .. }
+        | DagOp::FindTopSurface {
+            density: sub_dag, ..
+        } => insts_point_evaluable(&sub_dag.insts),
         _ => true,
     })
 }
-

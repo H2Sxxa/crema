@@ -27,6 +27,7 @@ pub(super) fn visit_op_inputs(op: &DagOp, mut f: impl FnMut(u16)) {
         | DagOp::Slice { .. }
         | DagOp::ShiftBNoise { .. }
         | DagOp::DistanceToPoint { .. }
+        | DagOp::Beardifier
         | DagOp::EndIsland { .. } => {}
         DagOp::ShiftedXzNoise {
             shift_x, shift_z, ..

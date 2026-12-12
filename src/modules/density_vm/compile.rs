@@ -22,10 +22,7 @@ mod state;
 
 use self::state::DagCompileState;
 
-pub(super) fn jclass_name(
-    env: &mut JNIEnv<'_>,
-    obj: &JObject<'_>,
-) -> Result<String, NativeError> {
+pub(super) fn jclass_name(env: &mut JNIEnv<'_>, obj: &JObject<'_>) -> Result<String, NativeError> {
     let cls = env.get_object_class(obj)?;
     let name_obj = env
         .call_method(&cls, "getName", "()Ljava/lang/String;", &[])?
@@ -44,10 +41,7 @@ pub(super) fn get_obj_field<'local>(
     Ok(env.get_field(obj, name, desc)?.l()?)
 }
 
-fn is_zero_constant_sampler(
-    env: &mut JNIEnv<'_>,
-    obj: &JObject<'_>,
-) -> Result<bool, NativeError> {
+fn is_zero_constant_sampler(env: &mut JNIEnv<'_>, obj: &JObject<'_>) -> Result<bool, NativeError> {
     const CONSTANT_SAMPLER: &str =
         "net.minecraft.world.level.levelgen.densityfunction.generator.ConstantFunction$Sampler";
     if jclass_name(env, obj)? != CONSTANT_SAMPLER {
@@ -56,7 +50,8 @@ fn is_zero_constant_sampler(
     Ok(env.get_field(obj, "value", "F")?.f()? == 0.0)
 }
 
-pub(super) const DS_DESC: &str = "Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler;";
+pub(super) const DS_DESC: &str =
+    "Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler;";
 pub(super) const NOISE_DESC: &str = "Lnet/minecraft/world/level/levelgen/synth/Noise;";
 
 fn compile_node<'local>(
@@ -89,17 +84,18 @@ fn compile_node<'local>(
     let cname = jclass_name(env, node)?;
     let reg_opt: Option<u16> = match cname.as_str() {
         "net.minecraft.world.level.levelgen.densityfunction.ContextBoundSampler" => {
-            let key_obj = get_obj_field(
-                env,
-                node,
-                "key",
-                "Lnet/minecraft/util/context/ContextKey;",
-            )?;
+            let key_obj =
+                get_obj_field(env, node, "key", "Lnet/minecraft/util/context/ContextKey;")?;
             let fallback_obj = get_obj_field(env, node, "fallbackSampler", DS_DESC)?;
             if key_obj.is_null() || fallback_obj.is_null() {
-                state.unsupported_class =
-                    Some("ContextBoundSampler(null key/fallback)".to_owned());
+                state.unsupported_class = Some("ContextBoundSampler(null key/fallback)".to_owned());
                 return Ok(None);
+            }
+            if super::context::is_beardifier_key(env, &key_obj)?
+                && is_zero_constant_sampler(env, &fallback_obj)?
+            {
+                state.has_beardifier = true;
+                return Ok(Some(state.push(DagOp::Beardifier, false)));
             }
             let Some(fallback) = compile_node(env, &fallback_obj, state, depth + 1)? else {
                 return Ok(None);
@@ -396,6 +392,7 @@ fn compile_and_cache<'a>(
                 insts: state.insts,
                 root,
                 has_blend_density: state.has_blend_density,
+                has_beardifier: state.has_beardifier,
                 context_checks,
                 requires_single_y: state.requires_single_y,
                 hoisted_2d_count,

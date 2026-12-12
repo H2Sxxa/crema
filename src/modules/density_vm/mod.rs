@@ -6,8 +6,8 @@
 //! - [`exec`]: L1-cache-hot column-fused Rayon + 2D-hoisted executor
 //! - [`compile`]: zero-`unsafe` reflective Java DAG compiler & `GlobalRef` cache
 
-mod context;
 mod compile;
+mod context;
 mod exec;
 pub mod interval;
 pub mod ir;
@@ -16,12 +16,12 @@ mod point;
 mod scalar;
 mod telemetry;
 
-pub use exec::eval_compiled_dag;
+pub(crate) use exec::eval_compiled_dag;
 pub use ir::{BinaryOp, CompiledDag, CompiledSpline, DagInst, DagOp, UnaryOp};
 
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical_mut};
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{JObject, JString};
+use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical_mut};
 
 use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaModule;
@@ -39,8 +39,7 @@ fn describe_pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
     let _ = env.exception_clear();
     let throwable = throwable?;
     let throwable_obj: &JObject<'_> = throwable.as_ref();
-    let class =
-        jclass_name(env, throwable_obj).unwrap_or_else(|_| "unknown exception".to_owned());
+    let class = jclass_name(env, throwable_obj).unwrap_or_else(|_| "unknown exception".to_owned());
     let message = env
         .call_method(throwable_obj, "getMessage", "()Ljava/lang/String;", &[])
         .ok()
@@ -61,10 +60,10 @@ fn describe_pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
 }
 
 use compile::{
-    DS_DESC, get_dag_by_slot, get_obj_field, get_or_compile_dag, jclass_name,
-    lookup_dag_by_hash, lookup_dag_slot_by_hash,
+    DS_DESC, get_dag_by_slot, get_obj_field, get_or_compile_dag, jclass_name, lookup_dag_by_hash,
+    lookup_dag_slot_by_hash,
 };
-use context::native_guard_reason;
+use context::{ContextGuard, native_guard};
 use telemetry::{VolumeTrace, should_log_exception};
 
 /// Zero-JNI Panama FFM (standard non-critical downcall) DAG cache lookup.
@@ -72,12 +71,7 @@ use telemetry::{VolumeTrace, should_log_exception};
 /// Returns `>= 0` (ready slot), `-1` (miss), `-2` (unsupported), or `-3`
 /// (Java context guard required).
 #[mocha_native(class = ENGINE_NOISE)]
-pub fn get_density_dag_slot_raw(
-    id_hash: i32,
-    size_x: i32,
-    size_y: i32,
-    size_z: i32,
-) -> i32 {
+pub fn get_density_dag_slot_raw(id_hash: i32, size_x: i32, size_y: i32, size_z: i32) -> i32 {
     if !CremaModule::Noise.is_enabled() {
         return -2;
     }
@@ -108,7 +102,8 @@ pub fn register_density_dag_object(
             return Ok::<_, NativeError>(-2);
         }
         let sampler_local = env.new_local_ref(sampler)?;
-        let id_hash = crate::bindings::jdk::JavaSystem::identity_hash_code(&mut env, &sampler_local)?;
+        let id_hash =
+            crate::bindings::jdk::JavaSystem::identity_hash_code(&mut env, &sampler_local)?;
         let compiled = get_or_compile_dag(&mut env, &sampler_local)?;
         if compiled.is_none() {
             trace.fallback("DAG compile unsupported");
@@ -167,7 +162,7 @@ fn eval_dag_volume(
         trace.fallback("density buffer too short");
         return false;
     }
-    eval_compiled_dag(dag, dst, grid);
+    eval_compiled_dag(dag, dst, grid, None);
     stats::record_noise();
     trace.native(grid.total() as u64);
     true
@@ -197,8 +192,7 @@ pub fn eval_density_dag_raw(
         return false;
     };
     eval_dag_volume(
-        &dag, dst, size_x, size_y, size_z, min_x, min_y, min_z, step_x, step_y, step_z,
-        &trace,
+        &dag, dst, size_x, size_y, size_z, min_x, min_y, min_z, step_x, step_y, step_z, &trace,
     )
 }
 
@@ -237,8 +231,7 @@ pub fn eval_density_dag_raw_by_hash(
         return -1;
     };
     if eval_dag_volume(
-        &dag, dst, size_x, size_y, size_z, min_x, min_y, min_z, step_x, step_y, step_z,
-        &trace,
+        &dag, dst, size_x, size_y, size_z, min_x, min_y, min_z, step_x, step_y, step_z, &trace,
     ) {
         0
     } else {
@@ -282,10 +275,13 @@ fn eval_bound_density_dag_inner(
                     return Ok(false);
                 };
 
-                if let Some(reason) = native_guard_reason(&mut env, &dag, bound)? {
-                    trace.fallback(&reason);
-                    return Ok(false);
-                }
+                let beardifier = match native_guard(&mut env, &dag, bound)? {
+                    ContextGuard::Native(beardifier) => beardifier,
+                    ContextGuard::Fallback(reason) => {
+                        trace.fallback(&reason);
+                        return Ok(false);
+                    }
+                };
 
                 let size_x = raw_size_x as usize;
                 let size_y = raw_size_y as usize;
@@ -316,7 +312,7 @@ fn eval_bound_density_dag_inner(
                     if dst.len() < grid.total() {
                         return false;
                     }
-                    eval_compiled_dag(&dag, dst, grid);
+                    eval_compiled_dag(&dag, dst, grid, beardifier.as_ref());
                     true
                 })?;
                 if !evaluated {
