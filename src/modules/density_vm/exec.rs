@@ -24,7 +24,7 @@ use schedule::{SlabStep, build_slab_steps};
 
 use crate::modules::noise::{ColumnLayer, FaceCarry, Vec3, VolumeGrid};
 
-use super::interval::{IntervalPlan, analyze_dag_intervals};
+use super::interval::{Interval, IntervalPlan, analyze_dag_intervals};
 use super::ir::{CompiledDag, DagOp};
 use crate::modules::beardifier::BeardifierData;
 
@@ -71,7 +71,16 @@ pub(crate) fn eval_compiled_dag(
     //    32-voxel Y slabs so constant sky/deep bands collapse in O(1) and per-slab dead
     //    `RangeChoice`/`SingleThreshold`/`IntervalSelect` branches are pruned without
     //    re-evaluating Stage 2D.
-    let root_plan = analyze_dag_intervals(dag, grid, beardifier.is_some());
+    let single_column = size_x == 1 && size_z == 1;
+    let root_plan = if single_column {
+        IntervalPlan {
+            bounds: vec![Interval::UNBOUNDED; dag.insts.len()],
+            live: vec![true; dag.insts.len()],
+            const_root: None,
+        }
+    } else {
+        analyze_dag_intervals(dag, grid, beardifier.is_some())
+    };
     if let Some(c) = root_plan.const_root {
         dst[..total].fill(c);
         return;
@@ -79,7 +88,7 @@ pub(crate) fn eval_compiled_dag(
 
     let num_insts = dag.insts.len();
     const SLAB_Y: usize = 32;
-    let slabs: Vec<(usize, usize, IntervalPlan)> = if size_y >= 64 {
+    let slabs: Vec<(usize, usize, IntervalPlan)> = if size_y >= 64 && size_x * size_z > 1 {
         let mut out = Vec::with_capacity(size_y.div_ceil(SLAB_Y));
         let mut y0 = 0usize;
         while y0 < size_y {
