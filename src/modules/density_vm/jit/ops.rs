@@ -6,7 +6,7 @@ use super::emitter::X64Avx2Emitter;
 use super::regalloc::RegAlloc6;
 
 /// Calls `f(reg)` for every SSA source register read by `op`.
-pub(super) fn visit_op_inputs(op: &DagOp, mut f: impl FnMut(u16)) {
+pub(crate) fn visit_op_inputs(op: &DagOp, mut f: impl FnMut(u16)) {
     fn visit_spline(sp: &CompiledSpline, f: &mut impl FnMut(u16)) {
         if let CompiledSpline::Multipoint {
             coord_reg, values, ..
@@ -108,6 +108,112 @@ pub(super) fn visit_op_inputs(op: &DagOp, mut f: impl FnMut(u16)) {
             f(*multiple);
         }
         DagOp::FindTopSurface { upper, .. } => f(*upper),
+    }
+}
+
+/// Calls `f(reg)` for every mutable SSA source register read by `op`.
+pub(crate) fn visit_op_inputs_mut(op: &mut DagOp, mut f: impl FnMut(&mut u16)) {
+    fn visit_spline(sp: &mut CompiledSpline, f: &mut impl FnMut(&mut u16)) {
+        if let CompiledSpline::Multipoint {
+            coord_reg, values, ..
+        } = sp
+        {
+            f(coord_reg);
+            for value in values {
+                visit_spline(value, f);
+            }
+        }
+    }
+
+    match op {
+        DagOp::Const(_)
+        | DagOp::GradientClamped { .. }
+        | DagOp::Noise { .. }
+        | DagOp::Interpolated { .. }
+        | DagOp::Slice { .. }
+        | DagOp::ShiftBNoise { .. }
+        | DagOp::DistanceToPoint { .. }
+        | DagOp::Beardifier
+        | DagOp::EndIsland { .. } => {}
+        DagOp::ShiftedXzNoise {
+            shift_x, shift_z, ..
+        } => {
+            f(shift_x);
+            f(shift_z);
+        }
+        DagOp::ShiftedXyzNoise {
+            shift_x,
+            shift_y,
+            shift_z,
+            ..
+        } => {
+            f(shift_x);
+            f(shift_y);
+            f(shift_z);
+        }
+        DagOp::Unary { src, .. }
+        | DagOp::BinaryConst { src, .. }
+        | DagOp::Clamp { src, .. }
+        | DagOp::RangeChoiceConst { input: src, .. }
+        | DagOp::PowConstBase { exp: src, .. }
+        | DagOp::PowConstExp { base: src, .. } => f(src),
+        DagOp::Binary { lhs, rhs, .. } => {
+            f(lhs);
+            f(rhs);
+        }
+        DagOp::Lerp {
+            alpha,
+            first,
+            second,
+        } => {
+            f(alpha);
+            f(first);
+            f(second);
+        }
+        DagOp::LerpConstFirst { alpha, second, .. } => {
+            f(alpha);
+            f(second);
+        }
+        DagOp::LerpConstSecond { alpha, first, .. } => {
+            f(alpha);
+            f(first);
+        }
+        DagOp::SingleThreshold {
+            input,
+            if_below,
+            if_above,
+            ..
+        } => {
+            f(input);
+            f(if_below);
+            f(if_above);
+        }
+        DagOp::RangeChoice {
+            input,
+            in_range,
+            out_range,
+            ..
+        } => {
+            f(input);
+            f(in_range);
+            f(out_range);
+        }
+        DagOp::IntervalSelect {
+            input, samplers, ..
+        } => {
+            f(input);
+            for sampler in samplers {
+                f(sampler);
+            }
+        }
+        DagOp::Spline(sp) => visit_spline(sp, &mut f),
+        DagOp::Round {
+            input, multiple, ..
+        } => {
+            f(input);
+            f(multiple);
+        }
+        DagOp::FindTopSurface { upper, .. } => f(upper),
     }
 }
 

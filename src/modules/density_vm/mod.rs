@@ -13,6 +13,7 @@ pub mod interval;
 pub mod ir;
 pub mod jit;
 mod point;
+mod reorder;
 mod scalar;
 mod telemetry;
 

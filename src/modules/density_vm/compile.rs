@@ -364,6 +364,7 @@ fn compile_and_cache<'a>(
     let mut state = DagCompileState::new();
     let compiled = match compile_node(env, sampler, &mut state, 0)? {
         Some(root) => {
+            let root = super::reorder::reorder_for_jit(&mut state.insts, root);
             let hoisted_2d_count = state.insts.iter().filter(|i| i.y_invariant).count();
             let interp_count = state
                 .insts

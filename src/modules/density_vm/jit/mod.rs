@@ -17,7 +17,7 @@ use ops::is_jit_eligible_inst;
 #[cfg(target_arch = "x86_64")]
 use emitter::X64Avx2Emitter;
 #[cfg(target_arch = "x86_64")]
-use ops::{emit_op, visit_op_inputs};
+use ops::emit_op;
 #[cfg(target_arch = "x86_64")]
 use platform::{alloc_rw_pages, free_exec_pages, make_rx_pages};
 #[cfg(target_arch = "x86_64")]
@@ -32,6 +32,7 @@ mod platform;
 mod regalloc;
 
 pub use ops::is_jit_supported_op;
+pub(crate) use ops::{visit_op_inputs, visit_op_inputs_mut};
 
 /// Executable W^X x86-64 AVX2+FMA micro-kernel covering `start_inst..end_inst` of a [`CompiledDag`].
 pub struct JitKernel {
