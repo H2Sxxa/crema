@@ -6,9 +6,7 @@ use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{JByteArray, JObject};
 
-use crate::modules::density_vm::ir::{
-    DagOp, DistanceMetric, RoundKind, insts_point_evaluable,
-};
+use crate::modules::density_vm::ir::{DagOp, DistanceMetric, RoundKind, insts_point_evaluable};
 use crate::modules::noise::SimplexPerm;
 
 use super::spline::compile_sub_dag;
@@ -186,10 +184,9 @@ pub(super) fn compile_distance_to_point<'local>(
             return Ok(None);
         }
     };
-    Ok(Some(state.push(
-        DagOp::DistanceToPoint { x, y, z, metric },
-        false,
-    )))
+    Ok(Some(
+        state.push(DagOp::DistanceToPoint { x, y, z, metric }, false),
+    ))
 }
 
 pub(super) fn compile_round<'local>(

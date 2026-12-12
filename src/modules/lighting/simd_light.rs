@@ -599,24 +599,15 @@ unsafe fn dilate_frontier_avx2(
             _mm256_srli_epi64(s, 48),
             0x90, // lanes [c0, c0, c1, c2]
         );
-        let zp_v = _mm256_or_si256(
-            _mm256_slli_epi64(s, 16),
-            _mm256_and_si256(zp_c, zp_mask),
-        );
+        let zp_v = _mm256_or_si256(_mm256_slli_epi64(s, 16), _mm256_and_si256(zp_c, zp_mask));
 
         let zm_c = _mm256_permute4x64_epi64(
             _mm256_slli_epi64(s, 48),
             0xF9, // lanes [c1, c2, c3, c3]
         );
-        let zm_v = _mm256_or_si256(
-            _mm256_srli_epi64(s, 16),
-            _mm256_and_si256(zm_c, zm_mask),
-        );
+        let zm_v = _mm256_or_si256(_mm256_srli_epi64(s, 16), _mm256_and_si256(zm_c, zm_mask));
 
-        let mut d = _mm256_or_si256(
-            _mm256_or_si256(xp_v, xm_v),
-            _mm256_or_si256(zp_v, zm_v),
-        );
+        let mut d = _mm256_or_si256(_mm256_or_si256(xp_v, xm_v), _mm256_or_si256(zp_v, zm_v));
         if y > 0 {
             d = _mm256_or_si256(d, unsafe { _mm256_loadu_si256(src_ptr.add(y - 1)) });
         }

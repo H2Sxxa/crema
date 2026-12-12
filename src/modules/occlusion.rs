@@ -322,8 +322,7 @@ impl VoxelHiZ {
 
         // 2. Test all candidate sections with conservatively expanded AABB `[-0.5, 16.5]`.
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("fma")
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
         {
             return unsafe { self.test_candidates_avx2(m, cam, sec_nodes, out_visible, count) };
         }
@@ -531,9 +530,7 @@ impl VoxelHiZ {
 
 #[inline(always)]
 pub fn pack_section_pos(sx: i32, sy: i32, sz: i32) -> i64 {
-    (((sx as i64) & 0x3F_FFFF) << 42)
-        | (((sz as i64) & 0x3F_FFFF) << 20)
-        | ((sy as i64) & 0xF_FFFF)
+    (((sx as i64) & 0x3F_FFFF) << 42) | (((sz as i64) & 0x3F_FFFF) << 20) | ((sy as i64) & 0xF_FFFF)
 }
 
 #[inline(always)]

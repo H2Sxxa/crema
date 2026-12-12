@@ -79,7 +79,9 @@ pub fn crema_pool() -> &'static rayon::ThreadPool {
 /// and no other thread is concurrently running a native compute kernel (`active == 1`).
 /// Otherwise returns `(guard, None)` so the caller executes sequentially on its own thread.
 #[inline]
-pub fn enter_adaptive(allow_parallel: bool) -> (ActiveTaskGuard, Option<&'static rayon::ThreadPool>) {
+pub fn enter_adaptive(
+    allow_parallel: bool,
+) -> (ActiveTaskGuard, Option<&'static rayon::ThreadPool>) {
     let (guard, active) = ActiveTaskGuard::enter();
     if allow_parallel && active == 1 {
         let pool = crema_pool();

@@ -158,8 +158,8 @@ pub mod mc26_config_screen {
 
 #[mocha_class(BUTTON_PROXY_HANDLER, implements = [JInvocationHandler])]
 pub mod button_press_handler {
-    use mocha_jvm::{Array, Object};
     use crate::bindings::jdk::{JInvocationHandler, JMethod};
+    use mocha_jvm::{Array, Object};
 
     pub fn new() {}
 
@@ -175,9 +175,7 @@ pub mod button_press_handler {
 #[mocha_class(pkg!("config/CremaHudOverlay"))]
 pub mod hud_overlay {
     use crate::bindings::jdk::JavaSystem;
-    use crate::bindings::mc_gui::{
-        Mc26GuiGraphicsExtractor as Gui, MojmapComponent, MojmapFont,
-    };
+    use crate::bindings::mc_gui::{Mc26GuiGraphicsExtractor as Gui, MojmapComponent, MojmapFont};
 
     #[rename("nextRefreshMs")]
     pub static mut NEXT_REFRESH_MS: i64 = 0;
@@ -227,16 +225,9 @@ pub mod hud_overlay {
 
 #[derive(Clone, Copy)]
 enum ButtonAction {
-    ToggleModule {
-        key: &'static str,
-        gui_kind: i32,
-    },
-    ResetDefaults {
-        gui_kind: i32,
-    },
-    Done {
-        gui_kind: i32,
-    },
+    ToggleModule { key: &'static str, gui_kind: i32 },
+    ResetDefaults { gui_kind: i32 },
+    Done { gui_kind: i32 },
 }
 
 struct ToggleButtonRef {
@@ -264,7 +255,11 @@ fn toggle_buttons() -> &'static Mutex<Vec<ToggleButtonRef>> {
 }
 
 const CORE_BUTTONS: &[(&str, &str, &str)] = &[
-    ("master", "crema.config.module.master", "crema.config.tooltip.master"),
+    (
+        "master",
+        "crema.config.module.master",
+        "crema.config.tooltip.master",
+    ),
     (
         "hud_overlay",
         "crema.config.module.hud_overlay",
@@ -278,13 +273,41 @@ const CORE_BUTTONS: &[(&str, &str, &str)] = &[
 ];
 
 const MODULE_BUTTONS: &[(&str, &str, &str)] = &[
-    ("noise", "crema.config.module.noise", "crema.config.tooltip.noise"),
-    ("biome", "crema.config.module.biome", "crema.config.tooltip.biome"),
-    ("lighting", "crema.config.module.lighting", "crema.config.tooltip.lighting"),
-    ("compression", "crema.config.module.compression", "crema.config.tooltip.compression"),
-    ("bitstorage", "crema.config.module.bitstorage", "crema.config.tooltip.bitstorage"),
-    ("meshing", "crema.config.module.meshing", "crema.config.tooltip.meshing"),
-    ("occlusion", "crema.config.module.occlusion", "crema.config.tooltip.occlusion"),
+    (
+        "noise",
+        "crema.config.module.noise",
+        "crema.config.tooltip.noise",
+    ),
+    (
+        "biome",
+        "crema.config.module.biome",
+        "crema.config.tooltip.biome",
+    ),
+    (
+        "lighting",
+        "crema.config.module.lighting",
+        "crema.config.tooltip.lighting",
+    ),
+    (
+        "compression",
+        "crema.config.module.compression",
+        "crema.config.tooltip.compression",
+    ),
+    (
+        "bitstorage",
+        "crema.config.module.bitstorage",
+        "crema.config.tooltip.bitstorage",
+    ),
+    (
+        "meshing",
+        "crema.config.module.meshing",
+        "crema.config.tooltip.meshing",
+    ),
+    (
+        "occlusion",
+        "crema.config.module.occlusion",
+        "crema.config.tooltip.occlusion",
+    ),
 ];
 
 /// Returns `(core_hdr_y, core_start_y, mod_hdr_y, mod_start_y, total_content_height)`.
@@ -346,7 +369,11 @@ fn env_text<'local>(
     gui: &GuiMapping,
 ) -> Result<JObject<'local>, NativeError> {
     let (mc_ver, profile, mapping) = match versions::active_version() {
-        Some(info) => (info.version.raw.as_str(), info.profile_id, info.mapping.as_str()),
+        Some(info) => (
+            info.version.raw.as_str(),
+            info.profile_id,
+            info.mapping.as_str(),
+        ),
         None => ("unknown", "generic", "auto"),
     };
     let v: JObject<'_> = env.new_string(mc_ver)?.into();
@@ -370,8 +397,14 @@ fn register_button(
     press_proxy: &JObject<'_>,
     spec: ButtonSpec<'_>,
 ) -> Result<(), NativeError> {
-    let button =
-        gui.build_and_add_button(env, screen, press_proxy, spec.text, spec.tooltip_key, spec.rect)?;
+    let button = gui.build_and_add_button(
+        env,
+        screen,
+        press_proxy,
+        spec.text,
+        spec.tooltip_key,
+        spec.rect,
+    )?;
     let hash = jdk::identity_hash_code(env, &button)?;
     if let Ok(mut map) = action_map().lock() {
         map.insert(hash, spec.action);
@@ -618,7 +651,11 @@ pub fn on_screen_render(
             batch.text_centered(stats_line, cx, 37, 0xFF4A_DE80);
 
             // --- Scrollable Section Headers ---
-            let draw_section = |env: &mut JNIEnv<'_>, batch: &mut GuiBatch, content_y: i32, key: &str| -> Result<(), NativeError> {
+            let draw_section = |env: &mut JNIEnv<'_>,
+                                batch: &mut GuiBatch,
+                                content_y: i32,
+                                key: &str|
+             -> Result<(), NativeError> {
                 let y = list_top + content_y - scroll;
                 if y >= list_top && y + 10 <= list_bottom {
                     let hdr = gui.translatable(env, key)?;
@@ -627,7 +664,12 @@ pub fn on_screen_render(
                 }
                 Ok(())
             };
-            draw_section(&mut env, &mut batch, core_hdr_y, "crema.config.section.core")?;
+            draw_section(
+                &mut env,
+                &mut batch,
+                core_hdr_y,
+                "crema.config.section.core",
+            )?;
             draw_section(
                 &mut env,
                 &mut batch,
@@ -636,35 +678,39 @@ pub fn on_screen_render(
             )?;
 
             // --- Scrollable Single-Column Tiles (left card + label; right button drawn by super) ---
-            let draw_tile =
-                |env: &mut JNIEnv<'_>, batch: &mut GuiBatch, content_y: i32, key: &str, lang_key: &str| -> Result<(), NativeError> {
-                    let row_y = list_top + content_y - scroll;
-                    if row_y < list_top || row_y + ROW_HEIGHT > list_bottom {
-                        return Ok(());
-                    }
-                    let enabled = get_module_enabled(key.to_string());
-                    let hovered = mouse_x >= x1
-                        && mouse_x <= x2
-                        && mouse_y >= row_y
-                        && mouse_y <= row_y + ROW_HEIGHT;
-                    let bg = if hovered { 0xB81E_2533 } else { 0x9913_1822 };
-                    let accent = if enabled { 0xFF22_C55E } else { 0xFF64_748B };
+            let draw_tile = |env: &mut JNIEnv<'_>,
+                             batch: &mut GuiBatch,
+                             content_y: i32,
+                             key: &str,
+                             lang_key: &str|
+             -> Result<(), NativeError> {
+                let row_y = list_top + content_y - scroll;
+                if row_y < list_top || row_y + ROW_HEIGHT > list_bottom {
+                    return Ok(());
+                }
+                let enabled = get_module_enabled(key.to_string());
+                let hovered = mouse_x >= x1
+                    && mouse_x <= x2
+                    && mouse_y >= row_y
+                    && mouse_y <= row_y + ROW_HEIGHT;
+                let bg = if hovered { 0xB81E_2533 } else { 0x9913_1822 };
+                let accent = if enabled { 0xFF22_C55E } else { 0xFF64_748B };
 
-                    batch.fill(x1, row_y, left_tile_x2, row_y + ROW_HEIGHT, bg);
-                    batch.fill(x1, row_y, x1 + 2, row_y + ROW_HEIGHT, accent);
-                    batch.fill(
-                        x1 + 2,
-                        row_y + ROW_HEIGHT - 1,
-                        left_tile_x2,
-                        row_y + ROW_HEIGHT,
-                        0x3333_4155,
-                    );
+                batch.fill(x1, row_y, left_tile_x2, row_y + ROW_HEIGHT, bg);
+                batch.fill(x1, row_y, x1 + 2, row_y + ROW_HEIGHT, accent);
+                batch.fill(
+                    x1 + 2,
+                    row_y + ROW_HEIGHT - 1,
+                    left_tile_x2,
+                    row_y + ROW_HEIGHT,
+                    0x3333_4155,
+                );
 
-                    let label = gui.translatable(env, lang_key)?;
-                    let label_color = if enabled { 0xFFF1_F5F9 } else { 0xFF94_A3B8 };
-                    batch.text_left(label, x1 + 10, row_y + 8, label_color);
-                    Ok(())
-                };
+                let label = gui.translatable(env, lang_key)?;
+                let label_color = if enabled { 0xFFF1_F5F9 } else { 0xFF94_A3B8 };
+                batch.text_left(label, x1 + 10, row_y + 8, label_color);
+                Ok(())
+            };
 
             for (i, &(key, lang_key, _)) in CORE_BUTTONS.iter().enumerate() {
                 draw_tile(
@@ -792,10 +838,7 @@ trait HudOverlayFields {
 /// Refreshes the static fields of `io.github.h2sxxa.crema.config.CremaHudOverlay` for the
 /// zero-JNI-per-frame JVM HUD overlay, invoked at most once per second (1 Hz).
 #[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
-pub fn refresh_hud_state_object(
-    ctx: &mut NativeContext,
-    gui_kind: i32,
-) -> Result<(), NativeError> {
+pub fn refresh_hud_state_object(ctx: &mut NativeContext, gui_kind: i32) -> Result<(), NativeError> {
     let gui = GuiMapping::by_kind(gui_kind);
     let mut env = ctx.env()?;
 
@@ -836,11 +879,26 @@ pub fn refresh_hud_state_object(
     }
     let r1 = fmt_row(&mut env, gui, "crema.hud.row.noise", stats::noise_calls())?;
     HudOverlayFields::set_r1(&mut env, &r1)?;
-    let r2 = fmt_row(&mut env, gui, "crema.hud.row.lighting", stats::lighting_calls())?;
+    let r2 = fmt_row(
+        &mut env,
+        gui,
+        "crema.hud.row.lighting",
+        stats::lighting_calls(),
+    )?;
     HudOverlayFields::set_r2(&mut env, &r2)?;
-    let r3 = fmt_row(&mut env, gui, "crema.hud.row.compression", stats::compression_calls())?;
+    let r3 = fmt_row(
+        &mut env,
+        gui,
+        "crema.hud.row.compression",
+        stats::compression_calls(),
+    )?;
     HudOverlayFields::set_r3(&mut env, &r3)?;
-    let r4 = fmt_row(&mut env, gui, "crema.hud.row.meshing", stats::meshing_calls())?;
+    let r4 = fmt_row(
+        &mut env,
+        gui,
+        "crema.hud.row.meshing",
+        stats::meshing_calls(),
+    )?;
     HudOverlayFields::set_r4(&mut env, &r4)?;
 
     // Publish `font` last so `CremaHudOverlay` never sees null lines when `font != null`.
@@ -896,10 +954,26 @@ pub fn on_hud_render(
         gui.fill_rect(&mut env, graphics, x1, y1, x1 + 2, y2, 0xFFF9_7316)?;
 
         let font = cache.font.as_obj();
-        gui.draw_left_text(&mut env, graphics, font, cache.header.as_obj(), x1 + 6, y1 + 4, 0xFFFF_FFFF)?;
+        gui.draw_left_text(
+            &mut env,
+            graphics,
+            font,
+            cache.header.as_obj(),
+            x1 + 6,
+            y1 + 4,
+            0xFFFF_FFFF,
+        )?;
         for (idx, line) in cache.rows.iter().enumerate() {
             let ry = y1 + 19 + (idx as i32) * 10;
-            gui.draw_left_text(&mut env, graphics, font, line.as_obj(), x1 + 6, ry, 0xFFCB_D5E1)?;
+            gui.draw_left_text(
+                &mut env,
+                graphics,
+                font,
+                line.as_obj(),
+                x1 + 6,
+                ry,
+                0xFFCB_D5E1,
+            )?;
         }
 
         Ok(())
@@ -984,7 +1058,12 @@ pub fn on_button_proxy_invoke(
         }
     }
 
-    let _ = (CremaConfig::master_enabled(), GUI_FABRIC_121, GUI_MOJMAP_121, GUI_MC26);
+    let _ = (
+        CremaConfig::master_enabled(),
+        GUI_FABRIC_121,
+        GUI_MOJMAP_121,
+        GUI_MC26,
+    );
     Ok(JvmObject::null())
 }
 

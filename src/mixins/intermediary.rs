@@ -7,10 +7,10 @@ use crate::package::{pkg, root};
 #[mocha_class(pkg!("mixin/intermediary/BitStorageMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.class_3508"] })]
 pub mod intermediary_bitstorage_mixin {
-    use mocha_jvm::Array;
     use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
     use crate::config::CremaConfig;
     use crate::modules::bitstorage;
+    use mocha_jvm::Array;
 
     pub fn new() {}
 

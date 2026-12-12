@@ -32,12 +32,12 @@ pub mod mc26_light_scan_mixin {
 
 #[mocha_class(pkg!("engine/CremaSkyLightHelper"))]
 pub mod mc26_sky_light_helper {
-    use mocha_jvm::{Array, Object};
     use crate::bindings::mc::{
         McBitStorage, McBlockState, McChunkAccess, McLevelChunkSection, McPalette,
         McPalettedContainer,
     };
     use crate::modules::lighting;
+    use mocha_jvm::{Array, Object};
 
     /// Zero-JNI sky-light heightmap fill:
     /// - Skips `hasOnlyAir()` sections in 1 cycle.
@@ -75,85 +75,86 @@ pub mod mc26_sky_light_helper {
                 sec_idx = -1;
             } else {
                 let sec: McLevelChunkSection = McChunkAccess::get_section(chunk, sec_idx);
-            if sec != null {
-                if !McLevelChunkSection::has_only_air(sec) {
-                    let states: McPalettedContainer = McLevelChunkSection::get_states(sec);
-                    if states != null {
-                        let pal: McPalette = McPalettedContainer::crema_palette(states);
-                        let storage: McBitStorage = McPalettedContainer::crema_storage(states);
-                        if pal != null {
-                            if storage != null {
-                                let pal_size: i32 = McPalette::get_size(pal);
-                                if pal_size <= 0 {
-                                    return false;
-                                }
-                                if pal_size > 256 {
-                                    return false;
-                                }
-                                let mut m0: i64 = 0i64;
-                                let mut m1: i64 = 0i64;
-                                let mut m2: i64 = 0i64;
-                                let mut m3: i64 = 0i64;
-                                let mut pid: i32 = 0;
-                                while pid < pal_size {
-                                    let st_obj: Object = McPalette::value_for(pal, pid);
-                                    if st_obj != null {
-                                        let st: McBlockState = st_obj as McBlockState;
-                                        if McBlockState::use_shape_for_light_occlusion(st) {
-                                            return false;
-                                        }
-                                        let mut blocks: bool =
-                                            !McBlockState::propagates_skylight_down(st);
-                                        if !blocks {
-                                            if McBlockState::get_light_block(st) > 0 {
-                                                blocks = true;
-                                            }
-                                        }
-                                        if blocks {
-                                            if pid < 64 {
-                                                m0 = m0 | (1i64 << pid);
-                                            } else if pid < 128 {
-                                                m1 = m1 | (1i64 << (pid - 64));
-                                            } else if pid < 192 {
-                                                m2 = m2 | (1i64 << (pid - 128));
-                                            } else {
-                                                m3 = m3 | (1i64 << (pid - 192));
-                                            }
-                                        }
+                if sec != null {
+                    if !McLevelChunkSection::has_only_air(sec) {
+                        let states: McPalettedContainer = McLevelChunkSection::get_states(sec);
+                        if states != null {
+                            let pal: McPalette = McPalettedContainer::crema_palette(states);
+                            let storage: McBitStorage = McPalettedContainer::crema_storage(states);
+                            if pal != null {
+                                if storage != null {
+                                    let pal_size: i32 = McPalette::get_size(pal);
+                                    if pal_size <= 0 {
+                                        return false;
                                     }
-                                    pid = pid + 1;
-                                }
-                                if (m0 | m1 | m2 | m3) != 0i64 {
-                                    let base_y: i32 = (min_sec_y + sec_idx) << 4;
-                                    let bits: i32 = McBitStorage::get_bits(storage);
-                                    if bits == 0 {
-                                        if pal_size == 1 {
-                                            if (m0 & 1i64) != 0i64 {
-                                                remaining =
-                                                    lighting::sky_light_fill_solid_raw(base_y + 16);
+                                    if pal_size > 256 {
+                                        return false;
+                                    }
+                                    let mut m0: i64 = 0i64;
+                                    let mut m1: i64 = 0i64;
+                                    let mut m2: i64 = 0i64;
+                                    let mut m3: i64 = 0i64;
+                                    let mut pid: i32 = 0;
+                                    while pid < pal_size {
+                                        let st_obj: Object = McPalette::value_for(pal, pid);
+                                        if st_obj != null {
+                                            let st: McBlockState = st_obj as McBlockState;
+                                            if McBlockState::use_shape_for_light_occlusion(st) {
+                                                return false;
+                                            }
+                                            let mut blocks: bool =
+                                                !McBlockState::propagates_skylight_down(st);
+                                            if !blocks {
+                                                if McBlockState::get_light_block(st) > 0 {
+                                                    blocks = true;
+                                                }
+                                            }
+                                            if blocks {
+                                                if pid < 64 {
+                                                    m0 = m0 | (1i64 << pid);
+                                                } else if pid < 128 {
+                                                    m1 = m1 | (1i64 << (pid - 64));
+                                                } else if pid < 192 {
+                                                    m2 = m2 | (1i64 << (pid - 128));
+                                                } else {
+                                                    m3 = m3 | (1i64 << (pid - 192));
+                                                }
                                             }
                                         }
-                                    } else {
-                                        if bits > 8 {
-                                            return false;
+                                        pid = pid + 1;
+                                    }
+                                    if (m0 | m1 | m2 | m3) != 0i64 {
+                                        let base_y: i32 = (min_sec_y + sec_idx) << 4;
+                                        let bits: i32 = McBitStorage::get_bits(storage);
+                                        if bits == 0 {
+                                            if pal_size == 1 {
+                                                if (m0 & 1i64) != 0i64 {
+                                                    remaining = lighting::sky_light_fill_solid_raw(
+                                                        base_y + 16,
+                                                    );
+                                                }
+                                            }
+                                        } else {
+                                            if bits > 8 {
+                                                return false;
+                                            }
+                                            if McBitStorage::get_size(storage) != 4096 {
+                                                return false;
+                                            }
+                                            let raw: Array<i64> = McBitStorage::get_raw(storage);
+                                            if raw == null {
+                                                return false;
+                                            }
+                                            remaining = lighting::sky_light_scan_section_raw(
+                                                raw, bits, base_y, m0, m1, m2, m3,
+                                            );
                                         }
-                                        if McBitStorage::get_size(storage) != 4096 {
-                                            return false;
-                                        }
-                                        let raw: Array<i64> = McBitStorage::get_raw(storage);
-                                        if raw == null {
-                                            return false;
-                                        }
-                                        remaining = lighting::sky_light_scan_section_raw(
-                                            raw, bits, base_y, m0, m1, m2, m3,
-                                        );
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
                 sec_idx = sec_idx - 1;
             }
         }

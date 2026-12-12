@@ -20,8 +20,8 @@ const FORGE_CONFIG_FACTORY_CLASS: &str =
 
 #[mocha_class(PROXY_HANDLER_CLASS, implements = [JInvocationHandler])]
 pub mod config_proxy_handler {
-    use mocha_jvm::{Array, Object};
     use crate::bindings::jdk::{JInvocationHandler, JMethod};
+    use mocha_jvm::{Array, Object};
 
     pub fn new() {}
 
@@ -32,8 +32,8 @@ pub mod config_proxy_handler {
 
 #[mocha_class(FORGE_SUPPLIER_CLASS, implements = [JavaSupplier])]
 pub mod forge_config_supplier {
-    use mocha_jvm::Object;
     use crate::bindings::jdk::JavaSupplier;
+    use mocha_jvm::Object;
 
     pub struct Fields {
         value: Object,
@@ -55,15 +55,17 @@ pub fn handle_proxy_invoke(
     args: JvmObject,
 ) -> Result<JvmObject, NativeError> {
     let mut env = ctx.env()?;
-    if let Some(res) =
-        jdk::try_handle_object_method(&mut env, &method, "CremaUniversalConfigFactory", 0x4352_454D)?
-    {
+    if let Some(res) = jdk::try_handle_object_method(
+        &mut env,
+        &method,
+        "CremaUniversalConfigFactory",
+        0x4352_454D,
+    )? {
         return Ok(res);
     }
 
     let parent_screen = jdk::get_arg_element(&mut env, &args, 0, true)?;
-    if let Some(screen) =
-        crate::config_screen::try_create_in_game_screen(&mut env, &parent_screen)
+    if let Some(screen) = crate::config_screen::try_create_in_game_screen(&mut env, &parent_screen)
     {
         return Ok(JvmObject::from_local(screen));
     }

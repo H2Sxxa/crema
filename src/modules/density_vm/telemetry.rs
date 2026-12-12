@@ -125,9 +125,7 @@ fn record_fallback_volume_shaped(reason: &str, size_x: i32, size_y: i32, size_z:
     let fallback = FALLBACK_VOLUMES.fetch_add(1, Ordering::Relaxed) + 1;
     FALLBACK_VOXELS.fetch_add(voxels, Ordering::Relaxed);
     {
-        let mut details = fallback_details()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut details = fallback_details().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(bucket) = details.iter_mut().find(|bucket| bucket.reason == reason) {
             bucket.count += 1;
             bucket.voxels = bucket.voxels.saturating_add(voxels);
@@ -159,9 +157,7 @@ fn log_periodic(total: usize) {
     let native_voxels = NATIVE_VOXELS.load(Ordering::Relaxed);
     let fallback_voxels = FALLBACK_VOXELS.load(Ordering::Relaxed);
     let total_voxels = native_voxels.saturating_add(fallback_voxels);
-    let details = fallback_details()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let details = fallback_details().lock().unwrap_or_else(|e| e.into_inner());
     let top_count = details.iter().max_by_key(|bucket| bucket.count);
     let top_voxels = details.iter().max_by_key(|bucket| bucket.voxels);
     let top_count_text = top_count

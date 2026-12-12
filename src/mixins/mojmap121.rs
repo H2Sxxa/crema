@@ -7,11 +7,11 @@ use crate::package::{pkg, root};
 #[mocha_class(pkg!("mixin/mojmap121/BitStorageMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
 pub mod mojmap121_bitstorage_mixin {
-    use mocha_jvm::Array;
     use crate::bindings::mc::McSimpleBitStorage;
     use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
     use crate::config::CremaConfig;
     use crate::modules::bitstorage;
+    use mocha_jvm::Array;
 
     pub fn new() {}
 
@@ -66,12 +66,12 @@ pub mod mojmap121_paletted_count_mixin {
 #[mocha_class(pkg!("mixin/mojmap121/PalettedReencodeMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
 pub mod mojmap121_paletted_reencode_mixin {
-    use mocha_jvm::Object;
     use crate::bindings::mixin::{
         At, CallbackInfoReturnable, Inject, Mixin, MojmapBitStorage, MojmapPalette,
     };
     use crate::config::CremaConfig;
     use crate::modules::bitstorage;
+    use mocha_jvm::Object;
 
     pub fn new() {}
 
@@ -89,8 +89,11 @@ pub mod mojmap121_paletted_reencode_mixin {
     ) {
         if CremaConfig::master_enabled() {
             if CremaConfig::bitstorage_enabled() {
-                let remapped: Object =
-                    bitstorage::reencode_paletted_contents_object(storage, old_palette, new_palette);
+                let remapped: Object = bitstorage::reencode_paletted_contents_object(
+                    storage,
+                    old_palette,
+                    new_palette,
+                );
                 if remapped != null {
                     CallbackInfoReturnable::set_return_value(cir, remapped);
                 }
@@ -136,10 +139,10 @@ pub mod mojmap121_compression_mixin {
 #[mocha_class(pkg!("mixin/mojmap121/RegionDecompressMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mojmap121_region_decompress_mixin {
-    use mocha_jvm::Object;
     use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, JavaInputStream, Mixin};
     use crate::config::CremaConfig;
     use crate::modules::compression;
+    use mocha_jvm::Object;
 
     pub fn new() {}
 
@@ -190,10 +193,10 @@ pub mod mojmap121_light_scan_mixin {
 #[mocha_class(pkg!("mixin/mojmap121/VisGraphMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
 pub mod mojmap121_vis_graph_mixin {
-    use mocha_jvm::Object;
     use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, Mixin};
     use crate::config::CremaConfig;
     use crate::modules::meshing;
+    use mocha_jvm::Object;
 
     pub fn new() {}
 

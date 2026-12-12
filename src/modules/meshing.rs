@@ -362,9 +362,7 @@ pub fn solve_vis_graph_bits(opaque_words: &[u64; 64], empty_count: i32) -> u64 {
         }
 
         let mut reached = 0u8;
-        if (needed_mask & (1 << 1)) != 0
-            && (wave[60] | wave[61] | wave[62] | wave[63]) != 0
-        {
+        if (needed_mask & (1 << 1)) != 0 && (wave[60] | wave[61] | wave[62] | wave[63]) != 0 {
             reached |= 1 << 1;
         }
         if (needed_mask & ((1 << 2) | (1 << 3) | (1 << 4) | (1 << 5))) != 0 {
@@ -561,12 +559,24 @@ pub fn cull_section_faces_raw(padded_opaque: &[i8], out_face_masks: &mut [i8]) -
             for lx in 0..16usize {
                 let bit = 1u32 << (lx + 1);
                 let mut m = 0u8;
-                if (vis_neg_x & bit) != 0 { m |= 1 << 0; }
-                if (vis_pos_x & bit) != 0 { m |= 1 << 1; }
-                if (vis_neg_z & bit) != 0 { m |= 1 << 2; }
-                if (vis_pos_z & bit) != 0 { m |= 1 << 3; }
-                if (vis_neg_y & bit) != 0 { m |= 1 << 4; }
-                if (vis_pos_y & bit) != 0 { m |= 1 << 5; }
+                if (vis_neg_x & bit) != 0 {
+                    m |= 1 << 0;
+                }
+                if (vis_pos_x & bit) != 0 {
+                    m |= 1 << 1;
+                }
+                if (vis_neg_z & bit) != 0 {
+                    m |= 1 << 2;
+                }
+                if (vis_pos_z & bit) != 0 {
+                    m |= 1 << 3;
+                }
+                if (vis_neg_y & bit) != 0 {
+                    m |= 1 << 4;
+                }
+                if (vis_pos_y & bit) != 0 {
+                    m |= 1 << 5;
+                }
                 out_face_masks[dst_base + lx] = m as i8;
                 visible_faces += m.count_ones() as i32;
             }

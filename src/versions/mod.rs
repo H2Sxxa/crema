@@ -201,12 +201,22 @@ fn read_shared_constants_version(ctx: &mut NativeContext) -> Option<String> {
 fn read_classpath_version_json(ctx: &mut NativeContext) -> Option<String> {
     let mut env = ctx.env().ok()?;
     let thread = env
-        .call_static_method("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", &[])
+        .call_static_method(
+            "java/lang/Thread",
+            "currentThread",
+            "()Ljava/lang/Thread;",
+            &[],
+        )
         .ok()?
         .l()
         .ok()?;
     let loader = env
-        .call_method(&thread, "getContextClassLoader", "()Ljava/lang/ClassLoader;", &[])
+        .call_method(
+            &thread,
+            "getContextClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            &[],
+        )
         .ok()?
         .l()
         .ok()?;

@@ -156,7 +156,10 @@ pub trait McSingleValuePalette {}
 
 #[mocha_bind("net/minecraft/world/level/chunk/ChunkAccess")]
 pub trait McChunkAccess {
-    #[field("sections", descriptor = "[Lnet/minecraft/world/level/chunk/LevelChunkSection;")]
+    #[field(
+        "sections",
+        descriptor = "[Lnet/minecraft/world/level/chunk/LevelChunkSection;"
+    )]
     fn sections(&self) -> Array<Object>;
 
     #[rename("getSection")]
@@ -183,10 +186,16 @@ pub trait McChunkAccess {
 
 #[mocha_bind("net/minecraft/world/level/levelgen/Heightmap$Types")]
 pub trait McHeightmapTypes {
-    #[field("OCEAN_FLOOR_WG", descriptor = "Lnet/minecraft/world/level/levelgen/Heightmap$Types;")]
+    #[field(
+        "OCEAN_FLOOR_WG",
+        descriptor = "Lnet/minecraft/world/level/levelgen/Heightmap$Types;"
+    )]
     fn ocean_floor_wg() -> McHeightmapTypes;
 
-    #[field("WORLD_SURFACE_WG", descriptor = "Lnet/minecraft/world/level/levelgen/Heightmap$Types;")]
+    #[field(
+        "WORLD_SURFACE_WG",
+        descriptor = "Lnet/minecraft/world/level/levelgen/Heightmap$Types;"
+    )]
     fn world_surface_wg() -> McHeightmapTypes;
 }
 
@@ -367,7 +376,10 @@ pub trait McSmearedPerlinNoise {
 
 #[mocha_bind("net/minecraft/world/level/levelgen/synth/NoiseStack$Layer")]
 pub trait McNoiseStackLayer {
-    #[field("noise", descriptor = "Lnet/minecraft/world/level/levelgen/synth/Noise;")]
+    #[field(
+        "noise",
+        descriptor = "Lnet/minecraft/world/level/levelgen/synth/Noise;"
+    )]
     fn noise(&self) -> Object;
     #[field("frequency")]
     fn frequency(&self) -> f64;
@@ -377,7 +389,10 @@ pub trait McNoiseStackLayer {
 
 #[mocha_bind("net/minecraft/world/level/levelgen/synth/NoiseStack")]
 pub trait McNoiseStack {
-    #[field("layers", descriptor = "[Lnet/minecraft/world/level/levelgen/synth/NoiseStack$Layer;")]
+    #[field(
+        "layers",
+        descriptor = "[Lnet/minecraft/world/level/levelgen/synth/NoiseStack$Layer;"
+    )]
     fn layers(&self) -> Array<Object>;
 }
 
@@ -445,7 +460,10 @@ pub trait McLightChunk {}
 
 #[mocha_bind("net/minecraft/world/level/lighting/LightEngine")]
 pub trait McLightEngine {
-    #[field("storage", descriptor = "Lnet/minecraft/world/level/lighting/LayerLightSectionStorage;")]
+    #[field(
+        "storage",
+        descriptor = "Lnet/minecraft/world/level/lighting/LayerLightSectionStorage;"
+    )]
     fn storage(&self) -> McLayerLightSectionStorage;
 
     #[rename("getChunk")]
@@ -489,13 +507,19 @@ pub trait McBlockPos {
 
 #[mocha_bind("net/minecraft/world/level/block/RedstoneWireBlock")]
 pub trait McRedstoneWireBlock {
-    #[field("POWER", descriptor = "Lnet/minecraft/world/level/block/state/properties/IntegerProperty;")]
+    #[field(
+        "POWER",
+        descriptor = "Lnet/minecraft/world/level/block/state/properties/IntegerProperty;"
+    )]
     fn power_prop() -> Object;
 }
 
 #[mocha_bind("net/minecraft/world/level/redstone/RedstoneWireEvaluator")]
 pub trait McRedstoneWireEvaluator {
-    #[field("wireBlock", descriptor = "Lnet/minecraft/world/level/block/RedstoneWireBlock;")]
+    #[field(
+        "wireBlock",
+        descriptor = "Lnet/minecraft/world/level/block/RedstoneWireBlock;"
+    )]
     fn wire_block(&self) -> Object;
 
     #[rename("getBlockSignal")]
@@ -529,7 +553,10 @@ pub trait McSectionCopy {
 
 #[mocha_bind("net/minecraft/client/renderer/chunk/RenderSectionRegion")]
 pub trait McRenderSectionRegion {
-    #[field("sections", descriptor = "[Lnet/minecraft/client/renderer/chunk/SectionCopy;")]
+    #[field(
+        "sections",
+        descriptor = "[Lnet/minecraft/client/renderer/chunk/SectionCopy;"
+    )]
     fn sections(&self) -> Array<Object>;
 
     #[field("minSectionX")]
@@ -606,13 +633,19 @@ pub trait McClimateParameter {
 
 #[mocha_bind("net/minecraft/world/level/biome/Climate$RTree$Node")]
 pub trait McClimateRTreeNode {
-    #[field("parameterSpace", descriptor = "[Lnet/minecraft/world/level/biome/Climate$Parameter;")]
+    #[field(
+        "parameterSpace",
+        descriptor = "[Lnet/minecraft/world/level/biome/Climate$Parameter;"
+    )]
     fn parameter_space(&self) -> Array<Object>;
 }
 
 #[mocha_bind("net/minecraft/world/level/biome/Climate$RTree$SubTree")]
 pub trait McClimateRTreeSubTree {
-    #[field("children", descriptor = "[Lnet/minecraft/world/level/biome/Climate$RTree$Node;")]
+    #[field(
+        "children",
+        descriptor = "[Lnet/minecraft/world/level/biome/Climate$RTree$Node;"
+    )]
     fn children(&self) -> Array<Object>;
 }
 
@@ -624,7 +657,10 @@ pub trait McClimateRTreeLeaf {
 
 #[mocha_bind("net/minecraft/world/level/biome/Climate$RTree")]
 pub trait McClimateRTree {
-    #[field("root", descriptor = "Lnet/minecraft/world/level/biome/Climate$RTree$Node;")]
+    #[field(
+        "root",
+        descriptor = "Lnet/minecraft/world/level/biome/Climate$RTree$Node;"
+    )]
     fn root(&self) -> McClimateRTreeNode;
 }
 
@@ -841,14 +877,20 @@ pub trait McModelVertex {
 
 #[mocha_bind("net/minecraft/client/model/geom/ModelPart$Polygon")]
 pub trait McModelPolygon {
-    #[field("vertices", descriptor = "[Lnet/minecraft/client/model/geom/ModelPart$Vertex;")]
+    #[field(
+        "vertices",
+        descriptor = "[Lnet/minecraft/client/model/geom/ModelPart$Vertex;"
+    )]
     fn vertices(&self) -> Array<Object>;
     fn normal(&self) -> JomlVector3fc;
 }
 
 #[mocha_bind("net/minecraft/client/model/geom/ModelPart$Cube")]
 pub trait McModelCube {
-    #[field("polygons", descriptor = "[Lnet/minecraft/client/model/geom/ModelPart$Polygon;")]
+    #[field(
+        "polygons",
+        descriptor = "[Lnet/minecraft/client/model/geom/ModelPart$Polygon;"
+    )]
     fn polygons(&self) -> Array<Object>;
 }
 

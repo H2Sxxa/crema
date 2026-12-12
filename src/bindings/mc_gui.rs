@@ -48,14 +48,7 @@ pub trait Mc26GuiGraphicsExtractor {
     fn fill(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: i32);
 
     #[rename("text")]
-    fn draw_text(
-        &self,
-        font: MojmapFont,
-        text: MojmapComponent,
-        x: i32,
-        y: i32,
-        color: i32,
-    );
+    fn draw_text(&self, font: MojmapFont, text: MojmapComponent, x: i32, y: i32, color: i32);
 }
 
 /// Explicit GUI mapping variant (0 = Fabric 1.21.x, 1 = Mojmap 1.21.x, 2 = MC 26.x).
@@ -423,7 +416,12 @@ impl GuiMapping {
         text: &JObject<'_>,
     ) -> Result<(), NativeError> {
         let desc = format!("({})V", self.text_desc);
-        env.call_method(button, self.button_set_message, &desc, &[JValue::Object(text)])?;
+        env.call_method(
+            button,
+            self.button_set_message,
+            &desc,
+            &[JValue::Object(text)],
+        )?;
         Ok(())
     }
 
@@ -463,7 +461,12 @@ impl GuiMapping {
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
         }
-        let _ = env.set_field(widget, self.widget_visible_field, "Z", JValue::Bool(visible as u8));
+        let _ = env.set_field(
+            widget,
+            self.widget_visible_field,
+            "Z",
+            JValue::Bool(visible as u8),
+        );
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
         }
@@ -485,7 +488,9 @@ impl GuiMapping {
         env: &mut JNIEnv<'local>,
         screen: &JObject<'_>,
     ) -> Result<JObject<'local>, NativeError> {
-        Ok(env.get_field(screen, self.font_field, self.font_desc)?.l()?)
+        Ok(env
+            .get_field(screen, self.font_field, self.font_desc)?
+            .l()?)
     }
 
     pub fn client_font<'local>(
@@ -559,7 +564,9 @@ impl GuiMapping {
         let super_cls = env.find_class(self.screen_class)?;
         let mid = env.get_method_id(&super_cls, self.render_method, self.render_desc)?;
         let args = [
-            mocha_jvm::jni::sys::jvalue { l: graphics.as_raw() },
+            mocha_jvm::jni::sys::jvalue {
+                l: graphics.as_raw(),
+            },
             mocha_jvm::jni::sys::jvalue { i: mouse_x },
             mocha_jvm::jni::sys::jvalue { i: mouse_y },
             mocha_jvm::jni::sys::jvalue { f: delta },

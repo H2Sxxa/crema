@@ -7,11 +7,11 @@ use crate::package::{pkg, root};
 #[mocha_class(pkg!("mixin/mc26/BitStorageMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
 pub mod mc26_bitstorage_mixin {
-    use mocha_jvm::Array;
     use crate::bindings::mc::McSimpleBitStorage;
     use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
     use crate::config::CremaConfig;
     use crate::modules::bitstorage;
+    use mocha_jvm::Array;
 
     pub fn new() {}
 
@@ -247,10 +247,10 @@ pub mod mc26_compression_decoder_mixin {
 #[mocha_class(pkg!("mixin/mc26/RegionDecompressMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mc26_region_decompress_mixin {
-    use mocha_jvm::Object;
     use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, JavaInputStream, Mixin};
     use crate::config::CremaConfig;
     use crate::modules::compression;
+    use mocha_jvm::Object;
 
     pub fn new() {}
 
@@ -275,10 +275,10 @@ pub mod mc26_region_decompress_mixin {
 #[mocha_class(pkg!("mixin/mc26/RegionCompressMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
 pub mod mc26_region_compress_mixin {
-    use mocha_jvm::Object;
     use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, JavaOutputStream, Mixin};
     use crate::config::CremaConfig;
     use crate::modules::compression;
+    use mocha_jvm::Object;
 
     pub fn new() {}
 

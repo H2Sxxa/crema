@@ -10,8 +10,8 @@
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use mocha_jvm::jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JValue};
 use mocha_jvm::jni::JNIEnv;
+use mocha_jvm::jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JValue};
 use mocha_jvm::{
     JvmObject, NativeContext, NativeError, mocha_class, mocha_native, with_array_critical,
 };
@@ -32,8 +32,8 @@ const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
 /// for O(1) zero-JNI, zero-allocation chunk biome lookup.
 #[mocha_class(ENGINE_BIOME_RESOLVER, implements = [McBiomeResolver])]
 pub mod chunk_biome_resolver {
-    use mocha_jvm::Array;
     use crate::bindings::mc::{McBiomeResolver, McHolder};
+    use mocha_jvm::Array;
 
     pub struct Fields {
         #[rename("minX")]
@@ -70,8 +70,8 @@ pub mod chunk_biome_resolver {
 
     #[rename("getNoiseBiome")]
     pub fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
-        let idx: i32 = ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y
-            + (y - self.min_y);
+        let idx: i32 =
+            ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y + (y - self.min_y);
         self.palette[self.indices[idx]]
     }
 }
@@ -164,7 +164,9 @@ unsafe fn node_child_dists_avx2(node: &FlatBvhNode, target: &[i32; 7]) -> [i64; 
         _mm256_storeu_si256(even.as_mut_ptr() as *mut __m256i, acc_even);
         _mm256_storeu_si256(odd.as_mut_ptr() as *mut __m256i, acc_odd);
     }
-    [even[0], odd[0], even[1], odd[1], even[2], odd[2], even[3], odd[3]]
+    [
+        even[0], odd[0], even[1], odd[1], even[2], odd[2], even[3], odd[3],
+    ]
 }
 
 #[inline(always)]
@@ -519,7 +521,9 @@ fn get_or_compile_biome_bvh(
     {
         let cache = biome_bvh_cache().read().unwrap_or_else(|e| e.into_inner());
         for entry in cache.iter() {
-            if entry.id_hash == id_hash && env.is_same_object(entry.param_list_ref.as_obj(), param_list)? {
+            if entry.id_hash == id_hash
+                && env.is_same_object(entry.param_list_ref.as_obj(), param_list)?
+            {
                 return Ok(Some((
                     Arc::clone(&entry.bvh),
                     entry.palette_arr_ref.clone(),
@@ -547,7 +551,8 @@ fn get_or_compile_biome_bvh(
     };
 
     let holder_cls = env.find_class("net/minecraft/core/Holder")?;
-    let palette_arr = env.new_object_array(state.palette.len() as i32, holder_cls, JObject::null())?;
+    let palette_arr =
+        env.new_object_array(state.palette.len() as i32, holder_cls, JObject::null())?;
     for (i, (_, pref)) in state.palette.iter().enumerate() {
         env.set_object_array_element(&palette_arr, i as i32, pref.as_obj())?;
     }
@@ -623,7 +628,8 @@ pub fn create_chunk_biome_resolver_object(
             if param_list.is_null() {
                 return Ok(JObject::null());
             }
-            let Some((bvh, palette_arr_ref)) = get_or_compile_biome_bvh(&mut env, &param_list)? else {
+            let Some((bvh, palette_arr_ref)) = get_or_compile_biome_bvh(&mut env, &param_list)?
+            else {
                 return Ok(JObject::null());
             };
 
@@ -671,38 +677,47 @@ pub fn create_chunk_biome_resolver_object(
 
             // Reuse thread-local scratch buffers (zero Rust heap allocations per chunk)
             // and solve all 1,536 6D biome lookups in one AVX2 flat-BVH batch.
-            let j_indices: JIntArray<'_> = BIOME_SCRATCH.with(|cell| -> Result<JIntArray<'_>, NativeError> {
-                let mut sc = cell.borrow_mut();
-                sc.resize(total);
-                let BiomeBatchScratch { t, h, c, e, d, w, indices } = &mut *sc;
-                for (arr, dst) in [
-                    (&arr_t, t.as_mut_slice()),
-                    (&arr_h, h.as_mut_slice()),
-                    (&arr_c, c.as_mut_slice()),
-                    (&arr_e, e.as_mut_slice()),
-                    (&arr_d, d.as_mut_slice()),
-                    (&arr_w, w.as_mut_slice()),
-                ] {
-                    with_array_critical::<f32, _>(&mut env, arr, |src| {
-                        let n = total.min(src.len());
-                        dst[..n].copy_from_slice(&src[..n]);
-                    })?;
-                }
-                bvh.resolve_batch(
-                    &ClimateBatch::new(
-                        &t[..total],
-                        &h[..total],
-                        &c[..total],
-                        &e[..total],
-                        &d[..total],
-                        &w[..total],
-                    ),
-                    &mut indices[..total],
-                );
-                let arr: JIntArray<'_> = env.new_int_array(total as i32)?;
-                env.set_int_array_region(&arr, 0, &indices[..total])?;
-                Ok(arr)
-            })?;
+            let j_indices: JIntArray<'_> =
+                BIOME_SCRATCH.with(|cell| -> Result<JIntArray<'_>, NativeError> {
+                    let mut sc = cell.borrow_mut();
+                    sc.resize(total);
+                    let BiomeBatchScratch {
+                        t,
+                        h,
+                        c,
+                        e,
+                        d,
+                        w,
+                        indices,
+                    } = &mut *sc;
+                    for (arr, dst) in [
+                        (&arr_t, t.as_mut_slice()),
+                        (&arr_h, h.as_mut_slice()),
+                        (&arr_c, c.as_mut_slice()),
+                        (&arr_e, e.as_mut_slice()),
+                        (&arr_d, d.as_mut_slice()),
+                        (&arr_w, w.as_mut_slice()),
+                    ] {
+                        with_array_critical::<f32, _>(&mut env, arr, |src| {
+                            let n = total.min(src.len());
+                            dst[..n].copy_from_slice(&src[..n]);
+                        })?;
+                    }
+                    bvh.resolve_batch(
+                        &ClimateBatch::new(
+                            &t[..total],
+                            &h[..total],
+                            &c[..total],
+                            &e[..total],
+                            &d[..total],
+                            &w[..total],
+                        ),
+                        &mut indices[..total],
+                    );
+                    let arr: JIntArray<'_> = env.new_int_array(total as i32)?;
+                    env.set_int_array_region(&arr, 0, &indices[..total])?;
+                    Ok(arr)
+                })?;
 
             let resolver_cls = env.find_class(ENGINE_BIOME_RESOLVER)?;
             let resolver = env.new_object(

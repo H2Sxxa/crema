@@ -52,11 +52,7 @@ pub fn propagate_section_nibble_bfs(
 /// Updates `nibble_data` (`byte[2048]`) in place and returns the number of voxel updates,
 /// or `-1` if the lighting module is disabled or buffers are too small.
 #[mocha_native(class = ENGINE_LIGHTING)]
-pub fn propagate_section_light_raw(
-    opacity: &[i8],
-    emission: &[i8],
-    nibble_data: &mut [i8],
-) -> i32 {
+pub fn propagate_section_light_raw(opacity: &[i8], emission: &[i8], nibble_data: &mut [i8]) -> i32 {
     if !CremaModule::Lighting.is_enabled()
         || opacity.len() < 4096
         || emission.len() < 4096
@@ -282,12 +278,14 @@ pub fn propagate_block_light_sources_object(
                                 let lx = (idx & 15) as i32;
                                 let lz = ((idx >> 4) & 15) as i32;
                                 let ly = ((idx >> 8) & 15) as i32;
-                                let pos_long =
-                                    McBlockPos::as_long(&mut env, base_x + lx, base_y + ly, base_z + lz)?;
-                                let entry = McLightQueueEntry::increase_light_from_emission(
+                                let pos_long = McBlockPos::as_long(
                                     &mut env,
-                                    lvl as i32,
-                                    true,
+                                    base_x + lx,
+                                    base_y + ly,
+                                    base_z + lz,
+                                )?;
+                                let entry = McLightQueueEntry::increase_light_from_emission(
+                                    &mut env, lvl as i32, true,
                                 )?;
                                 McLightEngine::enqueue_increase(&mut env, engine, pos_long, entry)?;
                             }

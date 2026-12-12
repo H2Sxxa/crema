@@ -9,9 +9,9 @@ use crate::package::{pkg, root};
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensityBuffer"],
 })]
 pub mod mc26_density_buffer_mixin {
-    use mocha_jvm::Array;
     use crate::bindings::mc::McDensityBuffer;
     use crate::bindings::mixin::Mixin;
+    use mocha_jvm::Array;
 
     pub fn new() {}
 
@@ -26,7 +26,6 @@ pub mod mc26_density_buffer_mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensitySampler$Bound"],
 })]
 pub mod mc26_density_dag_mixin {
-    use mocha_jvm::Array;
     use crate::bindings::jdk::JavaSystem;
     use crate::bindings::mc::{
         McDensityBuffer, McDensitySampler, McDensitySamplerBound, McDensityVolume,
@@ -36,6 +35,7 @@ pub mod mc26_density_dag_mixin {
     };
     use crate::config::CremaConfig;
     use crate::modules::density_vm;
+    use mocha_jvm::Array;
 
     pub fn new() {}
 
@@ -66,19 +66,18 @@ pub mod mc26_density_dag_mixin {
                 let step_y: i32 = McDensityVolume::get_step_y(volume);
                 let step_z: i32 = McDensityVolume::get_step_z(volume);
                 let result: i32 = density_vm::eval_density_dag_raw_by_hash(
-                    id_hash, values, size_x, size_y, size_z, min_x, min_y, min_z, step_x,
-                    step_y, step_z,
+                    id_hash, values, size_x, size_y, size_z, min_x, min_y, min_z, step_x, step_y,
+                    step_z,
                 );
                 if result == 0 {
                     CallbackInfo::cancel(ci);
                 } else if result == -1 {
-                    let slot: i32 = density_vm::register_density_dag_object(
-                        sampler, size_x, size_y, size_z,
-                    );
+                    let slot: i32 =
+                        density_vm::register_density_dag_object(sampler, size_x, size_y, size_z);
                     if slot >= 0 {
                         if density_vm::eval_density_dag_raw(
-                            slot, values, size_x, size_y, size_z, min_x, min_y, min_z,
-                            step_x, step_y, step_z,
+                            slot, values, size_x, size_y, size_z, min_x, min_y, min_z, step_x,
+                            step_y, step_z,
                         ) {
                             CallbackInfo::cancel(ci);
                         }
@@ -167,7 +166,9 @@ pub mod mc26_noise_stack_mixin {
     ) {
         if CremaConfig::master_enabled() {
             if CremaConfig::noise_enabled() {
-                if noise::add_noise_stack_to_volume_object(self, buf, vol, xz_scale, y_scale, amplitude) {
+                if noise::add_noise_stack_to_volume_object(
+                    self, buf, vol, xz_scale, y_scale, amplitude,
+                ) {
                     CallbackInfo::cancel(ci);
                 }
             }
@@ -416,11 +417,11 @@ pub mod mc26_interpolated_sampler_mixin {
 #[mocha_class(pkg!("mixin/mc26/MultiNoiseBiomeSourceMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.biome.MultiNoiseBiomeSource"] })]
 pub mod mc26_biome_source_mixin {
-    use mocha_jvm::Object;
     use crate::bindings::mc::McClimateSampler;
     use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, Mixin};
     use crate::config::CremaConfig;
     use crate::modules::biome;
+    use mocha_jvm::Object;
 
     pub fn new() {}
 

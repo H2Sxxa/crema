@@ -660,7 +660,8 @@ pub fn sky_light_scan_section_raw(
     if !(1..=8).contains(&bits) {
         return SKY_LIGHT_SCRATCH.with(|c| c.borrow().remaining as i32);
     }
-    let words: &[u64] = unsafe { std::slice::from_raw_parts(raw.as_ptr() as *const u64, raw.len()) };
+    let words: &[u64] =
+        unsafe { std::slice::from_raw_parts(raw.as_ptr() as *const u64, raw.len()) };
     let masks = [m0 as u64, m1 as u64, m2 as u64, m3 as u64];
     SKY_LIGHT_SCRATCH.with(|cell| {
         let mut s = cell.borrow_mut();

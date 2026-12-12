@@ -36,7 +36,8 @@ pub(super) fn compile_noise_node<'local>(
                 y_inv,
             ))
         }
-        "net.minecraft.world.level.levelgen.densityfunction.generator.NoiseFunction$ShiftedXzSampler" => {
+        "net.minecraft.world.level.levelgen.densityfunction.generator.NoiseFunction$ShiftedXzSampler" =>
+        {
             let sx_obj = get_obj_field(env, node, "shiftX", DS_DESC)?;
             let sz_obj = get_obj_field(env, node, "shiftZ", DS_DESC)?;
             let noise_obj = get_obj_field(env, node, "noise", NOISE_DESC)?;
@@ -64,7 +65,8 @@ pub(super) fn compile_noise_node<'local>(
                 y_inv,
             ))
         }
-        "net.minecraft.world.level.levelgen.densityfunction.generator.NoiseFunction$ShiftedXyzSampler" => {
+        "net.minecraft.world.level.levelgen.densityfunction.generator.NoiseFunction$ShiftedXyzSampler" =>
+        {
             let sx_obj = get_obj_field(env, node, "shiftX", DS_DESC)?;
             let sy_obj = get_obj_field(env, node, "shiftY", DS_DESC)?;
             let sz_obj = get_obj_field(env, node, "shiftZ", DS_DESC)?;

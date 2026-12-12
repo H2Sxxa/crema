@@ -9,12 +9,10 @@ use std::io::{Read, Write};
 use std::sync::{Mutex, OnceLock};
 
 use flate2::{
-    Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status,
-    read::ZlibDecoder, write::ZlibEncoder,
+    Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status, read::ZlibDecoder,
+    write::ZlibEncoder,
 };
-use mocha_jvm::jni::objects::{
-    GlobalRef, JByteArray, JObject, JValue,
-};
+use mocha_jvm::jni::objects::{GlobalRef, JByteArray, JObject, JValue};
 use mocha_jvm::{
     JvmObject, NativeContext, NativeError, mocha_class, mocha_native, with_array_critical,
 };
@@ -41,9 +39,16 @@ thread_local! {
 
 /// Compresses `input` using Zlib at `level` (0..=9) into `output`.
 pub fn zlib_compress_into(input: &[u8], level: u32, output: &mut [u8]) -> Result<usize, String> {
-    let mut encoder = ZlibEncoder::new(Vec::with_capacity(input.len() / 2 + 64), Compression::new(level.min(9)));
-    encoder.write_all(input).map_err(|e| format!("zlib write failed: {e}"))?;
-    let compressed = encoder.finish().map_err(|e| format!("zlib finish failed: {e}"))?;
+    let mut encoder = ZlibEncoder::new(
+        Vec::with_capacity(input.len() / 2 + 64),
+        Compression::new(level.min(9)),
+    );
+    encoder
+        .write_all(input)
+        .map_err(|e| format!("zlib write failed: {e}"))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|e| format!("zlib finish failed: {e}"))?;
     if compressed.len() > output.len() {
         return Err(format!(
             "output buffer too small: need {} bytes, got {}",
@@ -137,8 +142,8 @@ pub fn decompress_zlib_direct(
             ));
         }
         with_direct_bytes_mut(&env, &out_buf, |out_bytes| {
-            let written = zlib_decompress_into(&in_bytes[..len], out_bytes)
-                .map_err(NativeError::runtime)?;
+            let written =
+                zlib_decompress_into(&in_bytes[..len], out_bytes).map_err(NativeError::runtime)?;
             stats::record_compression();
             Ok(written as i32)
         })
@@ -298,7 +303,8 @@ pub fn peek_varint_direct_raw(in_addr: i64, in_len: i32) -> i64 {
     if !CremaModule::Compression.is_enabled() || in_addr == 0 || in_len <= 0 {
         return -1;
     }
-    let bytes = unsafe { std::slice::from_raw_parts(in_addr as *const u8, (in_len as usize).min(5)) };
+    let bytes =
+        unsafe { std::slice::from_raw_parts(in_addr as *const u8, (in_len as usize).min(5)) };
     match read_varint(bytes) {
         Some((val, len)) => ((len as i64) << 32) | ((val as u32) as i64),
         None => -1,
@@ -388,12 +394,14 @@ pub fn encode_netty_packet(
                         write_varint(&mut framed, readable);
 
                         if msg_direct {
-                            let base_addr = env.call_method(msg, "memoryAddress", "()J", &[])?.j()?;
+                            let base_addr =
+                                env.call_method(msg, "memoryAddress", "()J", &[])?.j()?;
                             let r_idx = env.call_method(msg, "readerIndex", "()I", &[])?.i()?;
                             if base_addr == 0 || r_idx < 0 {
                                 return Ok(false);
                             }
-                            let ptr = (base_addr as usize).wrapping_add(r_idx as usize) as *const u8;
+                            let ptr =
+                                (base_addr as usize).wrapping_add(r_idx as usize) as *const u8;
                             // SAFETY: Netty `ByteBuf` guarantees `[memoryAddress + readerIndex .. + readable]`
                             // is valid off-heap memory for the duration of this call.
                             let src_slice = unsafe { std::slice::from_raw_parts(ptr, len) };
@@ -419,7 +427,10 @@ pub fn encode_netty_packet(
                             let mut in_bytes = in_cell.borrow_mut();
                             in_bytes.resize(len, 0);
                             let i8_slice = unsafe {
-                                std::slice::from_raw_parts_mut(in_bytes.as_mut_ptr() as *mut i8, len)
+                                std::slice::from_raw_parts_mut(
+                                    in_bytes.as_mut_ptr() as *mut i8,
+                                    len,
+                                )
                             };
                             env.get_byte_array_region(&tmp_arr, 0, i8_slice)?;
                             let mut z = ZlibEncoder::new(&mut *framed, Compression::fast());
@@ -437,7 +448,8 @@ pub fn encode_netty_packet(
                                 "(I)Lio/netty/buffer/ByteBuf;",
                                 &[JValue::Int(out_len)],
                             )?;
-                            let out_base = env.call_method(out, "memoryAddress", "()J", &[])?.j()?;
+                            let out_base =
+                                env.call_method(out, "memoryAddress", "()J", &[])?.j()?;
                             let w_idx = env.call_method(out, "writerIndex", "()I", &[])?.i()?;
                             if out_base != 0 && w_idx >= 0 {
                                 let dst_ptr =
@@ -607,11 +619,7 @@ pub fn compress_region_output_stream(
             if out_stream.is_null() {
                 return Ok(JObject::null());
             }
-            let stream = env.new_object(
-                ENGINE_DEFLATE_STREAM,
-                "(I)V",
-                &[JValue::Int(8192)],
-            )?;
+            let stream = env.new_object(ENGINE_DEFLATE_STREAM, "(I)V", &[JValue::Int(8192)])?;
             let id_hash = JavaSystem::identity_hash_code(&mut env, &stream)?;
             let stream_ref = env.new_global_ref(&stream)?;
             let target_out = env.new_global_ref(out_stream)?;

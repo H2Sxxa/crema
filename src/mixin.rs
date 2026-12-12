@@ -141,9 +141,7 @@ fn namespace_for_mixin_class(mixin_class: &str) -> Option<MixinNamespace> {
 
 #[mocha_class(pkg!("core/CremaMixinPlugin"), implements = [IMixinConfigPlugin])]
 pub mod crema_mixin_plugin {
-    use crate::bindings::mixin::{
-        AsmClassNode, IMixinConfigPlugin, IMixinInfo, JavaList, JavaSet,
-    };
+    use crate::bindings::mixin::{AsmClassNode, IMixinConfigPlugin, IMixinInfo, JavaList, JavaSet};
 
     pub fn new() {}
 

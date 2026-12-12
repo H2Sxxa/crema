@@ -7,10 +7,10 @@ use crate::package::{pkg, root};
 #[mocha_class(pkg!("mixin/mc26/VisGraphMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
 pub mod mc26_vis_graph_mixin {
-    use mocha_jvm::Object;
     use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, Mixin};
     use crate::config::CremaConfig;
     use crate::modules::meshing;
+    use mocha_jvm::Object;
 
     pub fn new() {}
 
@@ -35,13 +35,13 @@ pub mod mc26_vis_graph_mixin {
 #[mocha_class(pkg!("mixin/mc26/SectionCompilerMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.renderer.chunk.SectionCompiler"] })]
 pub mod mc26_section_compiler_mixin {
-    use mocha_jvm::Object;
     use crate::bindings::mc::{McRenderSectionRegion, McSectionPos};
     use crate::bindings::mixin::{
         At, CallbackInfoReturnable, Inject, McSectionBufferBuilderPack, McVertexSorting, Mixin,
     };
     use crate::config::CremaConfig;
     use crate::modules::meshing;
+    use mocha_jvm::Object;
 
     pub fn new() {}
 
@@ -86,10 +86,12 @@ pub mod mc26_frustum_mixin {
 
 #[mocha_class(pkg!("engine/CremaOcclusionHelper"))]
 pub mod mc26_occlusion_helper {
-    use mocha_jvm::{Array, Object};
-    use crate::bindings::mc::{JomlMatrix4f, McDirection, McFrustum, McRenderSection, McSectionMesh};
+    use crate::bindings::mc::{
+        JomlMatrix4f, McDirection, McFrustum, McRenderSection, McSectionMesh,
+    };
     use crate::bindings::mixin::JavaList;
     use crate::modules::occlusion;
+    use mocha_jvm::{Array, Object};
 
     #[rename("cremaMat16")]
     pub static mut CREMA_MAT16: Array<f32> = null;
@@ -182,8 +184,12 @@ pub mod mc26_occlusion_helper {
                                 let mut solid: i32 = 0;
                                 if McSectionMesh::has_renderable_layers(mesh) {
                                     if !McSectionMesh::faces_can_see_eachother(mesh, up, down) {
-                                        if !McSectionMesh::faces_can_see_eachother(mesh, north, south) {
-                                            if !McSectionMesh::faces_can_see_eachother(mesh, east, west) {
+                                        if !McSectionMesh::faces_can_see_eachother(
+                                            mesh, north, south,
+                                        ) {
+                                            if !McSectionMesh::faces_can_see_eachother(
+                                                mesh, east, west,
+                                            ) {
                                                 solid = 1;
                                             }
                                         }

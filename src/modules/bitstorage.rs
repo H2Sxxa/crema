@@ -108,7 +108,9 @@ pub fn unpack_direct(
     if !(1..=16).contains(&bits) || word_count < 0 || entry_count < 0 {
         return Err(NativeError::java(
             "java/lang/IllegalArgumentException",
-            format!("invalid bitstorage params: bits={bits}, word_count={word_count}, entry_count={entry_count}"),
+            format!(
+                "invalid bitstorage params: bits={bits}, word_count={word_count}, entry_count={entry_count}"
+            ),
         ));
     }
 
