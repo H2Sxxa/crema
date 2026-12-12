@@ -56,6 +56,10 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
     if total == 0 || dst.len() < total {
         return;
     }
+    if total <= 64 && dag.insts.len() <= 16 && super::point::supports_point_eval(dag) {
+        super::point::eval_dag_points_small(dag, dst, grid);
+        return;
+    }
     // 0. Hierarchical Interval Arithmetic pruning (`libfive`-style Y-slab subdivision):
     //    First check the whole volume; if non-constant and `size_y >= 64`, subdivide into
     //    32-voxel Y slabs so constant sky/deep bands collapse in O(1) and per-slab dead

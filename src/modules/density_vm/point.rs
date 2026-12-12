@@ -5,7 +5,9 @@
 
 use std::cell::RefCell;
 
-use crate::modules::noise::{eval_noise_layers_point, eval_noise_layers_point_shifted};
+use crate::modules::noise::{
+    VolumeGrid, eval_noise_layers_point, eval_noise_layers_point_shifted,
+};
 
 use super::ir::{CompiledDag, DagOp};
 use super::scalar::{
@@ -14,6 +16,42 @@ use super::scalar::{
 
 thread_local! {
     static POINT_SCRATCH: RefCell<Vec<Vec<f32>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Returns `true` when every instruction can be evaluated pointwise.
+pub(super) fn supports_point_eval(dag: &CompiledDag) -> bool {
+    fn visit(dag: &CompiledDag, depth: usize) -> bool {
+        if depth > 32 {
+            return false;
+        }
+        dag.insts.iter().all(|inst| match &inst.op {
+            DagOp::Interpolated { .. } => false,
+            DagOp::Slice { sub_dag, .. } => visit(sub_dag, depth + 1),
+            DagOp::FindTopSurface { density, .. } => visit(density, depth + 1),
+            _ => true,
+        })
+    }
+    visit(dag, 0)
+}
+
+/// Pointwise evaluation for tiny volumes, avoiding slab/prepared setup.
+pub(super) fn eval_dag_points_small(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
+    let (size_x, size_y, size_z) = (grid.size.x, grid.size.y, grid.size.z);
+    let (min_x, min_y, min_z) = (grid.min.x, grid.min.y, grid.min.z);
+    let (step_x, step_y, step_z) = (grid.step.x, grid.step.y, grid.step.z);
+    let mut pool = Vec::new();
+    let mut idx = 0usize;
+    for iz in 0..size_z {
+        let z = min_z + (iz as i32) * step_z;
+        for ix in 0..size_x {
+            let x = min_x + (ix as i32) * step_x;
+            for iy in 0..size_y {
+                let y = min_y + (iy as i32) * step_y;
+                dst[idx] = eval_dag_point(dag, x, y, z, 0, &mut pool);
+                idx += 1;
+            }
+        }
+    }
 }
 
 /// Scans downward for the first `density > 0` sample, mirroring
