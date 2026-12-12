@@ -197,26 +197,29 @@ Configuration: `seed=20261212`, `4x4 = 16` chunks, `8x8 = 64` columns per chunk
 
 | Pattern | Java ms/chunk | Native ms/chunk | Speedup | Parity |
 |---|---:|---:|---:|---:|
-| columns only, 8x8 | 9.491 | **4.772** | **1.989x** | 0 mismatches |
-| full volume + columns, 8x8 | 13.461 | **6.709** | **2.006x** | 0 mismatches |
-| columns only, 2x2 | 0.317 | **0.261** | **1.215x** | 0 mismatches |
-| full volume + columns, 2x2 | 4.462 | **2.367** | **1.885x** | 0 mismatches |
+| columns only, 8x8 | 9.754 | **1.638** | **5.957x** | 0 mismatches |
+| full volume + columns, 8x8 | 13.735 | **2.769** | **4.959x** | 0 mismatches |
+| columns only, 2x2 | 0.320 | **0.280** | **1.143x** | 0 mismatches |
+| full volume + columns, 2x2 | 4.582 | **2.285** | **2.005x** | 0 mismatches |
 
 Before the column-path fixes, the 8x8 column-only pattern was roughly `0.49x`
 (native slower than Java). Skipping interval slabs, caching per-layer Y tables,
 sharing normalized coarse interpolation lattices, inlining single-column X/Z
 axis tables, reusing interpolation Y tables across columns, and precomputing an
 all-live packet schedule for `1 x height x 1` volumes moved it to `1.99x`.
-The `2x2` column-only case no longer loses to Java either (`1.22x`): fixed
-per-column setup still dominates, but the representative
-full-volume-plus-columns case reaches `1.89x`.
+Caching coarse **point columns** — one `(cx, cz)` Y column evaluated once per
+chunk and assembled into the exact 1/2-corner lattice each sample needs — then
+moved the dense case to `5.96x` while keeping sparse aligned samples cheap
+(`1.14x`). Native execution only happens when the root guard resolved every
+context check to its compiled fallback and saw an empty Blender, so these
+sub-DAG lattices are context-free and safe to share across columns.
 
 Same-day full-volume rerun on the current build:
 
 | Caller threads | Java ms/chunk | Native ms/chunk | Speedup | Native chunks/s |
 |---:|---:|---:|---:|---:|
-| 1 | 3.406 | **2.286** | **1.490x** | 437 |
-| 16 | 0.619 | **0.210** | **2.942x** | 4,753 |
+| 1 | 3.398 | **2.270** | **1.497x** | 441 |
+| 16 | 0.533 | **0.207** | **2.575x** | 4,833 |
 
 All numbers in this subsection measure the **density-sampling stage only**. They
 do not include surface rules, carvers, features, lighting, I/O, or scheduling,
