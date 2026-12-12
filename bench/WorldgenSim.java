@@ -118,17 +118,21 @@ public final class WorldgenSim {
             System.out.println("native DAG unavailable for the real overworld sampler; Java only");
         }
 
-        for (Chunk chunk : chunks) {
-            chunk.sampleJava();
-            if (nativeAvailable) {
-                chunk.sampleNative();
-                mismatches += chunk.verify();
+        if (options.noParity) {
+            System.out.println("parity: skipped");
+        } else {
+            for (Chunk chunk : chunks) {
+                chunk.sampleJava();
+                if (nativeAvailable) {
+                    chunk.sampleNative();
+                    mismatches += chunk.verify();
+                }
             }
+            if (nativeAvailable && mismatches != 0) {
+                throw new IllegalStateException("real DAG parity mismatches: " + mismatches);
+            }
+            System.out.println("parity: " + chunks.size() + " chunks, " + mismatches + " mismatches");
         }
-        if (nativeAvailable && mismatches != 0) {
-            throw new IllegalStateException("real DAG parity mismatches: " + mismatches);
-        }
-        System.out.println("parity: " + chunks.size() + " chunks, " + mismatches + " mismatches");
 
         for (int i = 0; i < options.warmup; i++) {
             List<Chunk> fresh = createChunks(
@@ -431,6 +435,7 @@ public final class WorldgenSim {
         Mode mode = Mode.BOTH;
         BeardifierMode beardifier = BeardifierMode.EMPTY;
         boolean diagnose;
+        boolean noParity;
         String dumpName;
 
         static Options parse(String[] args) {
@@ -455,6 +460,8 @@ public final class WorldgenSim {
                                     .toUpperCase(java.util.Locale.ROOT));
                 } else if (arg.equals("--diagnose")) {
                     options.diagnose = true;
+                } else if (arg.equals("--no-parity")) {
+                    options.noParity = true;
                 } else if (arg.startsWith("--dump-name=")) {
                     options.dumpName = arg.substring("--dump-name=".length());
                 } else {
