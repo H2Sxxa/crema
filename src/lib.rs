@@ -259,6 +259,220 @@ mod native_kernel_tests {
     }
 
     #[test]
+    fn x64_avx2_jit_extended_unary_and_pow_match_scalar() {
+        let mut dag = CompiledDag {
+            insts: vec![
+                DagInst { op: DagOp::Const(0.0), y_invariant: false }, // r0: slot input
+                DagInst {
+                    op: DagOp::Unary { op: UnaryOp::Reciprocal, src: 0, param: 0.0 },
+                    y_invariant: false,
+                }, // r1 = 1 / r0
+                DagInst {
+                    op: DagOp::Unary { op: UnaryOp::Sign, src: 1, param: 0.0 },
+                    y_invariant: false,
+                }, // r2 = sign(r1)
+                DagInst { op: DagOp::PowConstExp { base: 0, exp: 2.0 }, y_invariant: false }, // r3
+                DagInst { op: DagOp::PowConstExp { base: 0, exp: 3.0 }, y_invariant: false }, // r4
+                DagInst { op: DagOp::PowConstExp { base: 0, exp: 0.5 }, y_invariant: false }, // r5
+                DagInst { op: DagOp::PowConstExp { base: 0, exp: -1.0 }, y_invariant: false }, // r6
+                DagInst { op: DagOp::PowConstExp { base: 0, exp: -2.0 }, y_invariant: false }, // r7
+            ],
+            root: 1,
+            has_blend_density: false,
+            context_checks: std::sync::Arc::new(Vec::new()),
+            requires_single_y: false,
+            hoisted_2d_count: 0,
+            interp_count: 0,
+            jit_kernels: Vec::new(),
+        };
+
+        let mut slots = [[0.0f32; 8]; 8];
+        let scalars = [0.0f32; 8];
+        for lane in 0..8 {
+            slots[0][lane] = 0.25 + lane as f32 * 0.2;
+        }
+
+        dag.root = 1;
+        let Some(recip) = JitKernel::compile_range(&dag, 1, 2) else {
+            return;
+        };
+        recip.execute_packet8(&mut slots, &scalars);
+        for lane in 0..8 {
+            let x = slots[0][lane];
+            assert!(
+                (slots[1][lane] - 1.0 / x).abs() < 1e-6,
+                "lane {lane} x={x} reciprocal got={}",
+                slots[1][lane],
+            );
+        }
+
+        for lane in 0..8 {
+            slots[1][lane] = lane as f32 - 3.5;
+        }
+        slots[1][4] = 0.0;
+        dag.root = 2;
+        let Some(sign) = JitKernel::compile_range(&dag, 2, 3) else {
+            return;
+        };
+        sign.execute_packet8(&mut slots, &scalars);
+        for lane in 0..8 {
+            let x = slots[1][lane];
+            let expected = if x > 0.0 {
+                1.0
+            } else if x < 0.0 {
+                -1.0
+            } else {
+                0.0
+            };
+            assert_eq!(slots[2][lane], expected, "lane {lane} x={x}");
+        }
+
+        for lane in 0..8 {
+            slots[0][lane] = 0.25 + lane as f32 * 0.2;
+        }
+        let cases = [
+            (3usize, 2.0f64),
+            (4usize, 3.0f64),
+            (5usize, 0.5f64),
+            (6usize, -1.0f64),
+            (7usize, -2.0f64),
+        ];
+        for (dst, exp) in cases {
+            dag.root = dst as u16;
+            let Some(kernel) = JitKernel::compile_range(&dag, dst, dst + 1) else {
+                return;
+            };
+            kernel.execute_packet8(&mut slots, &scalars);
+            for lane in 0..8 {
+                let x = slots[0][lane];
+                let expected = (x as f64).powf(exp) as f32;
+                assert!(
+                    (slots[dst][lane] - expected).abs() < 1e-6,
+                    "lane {lane} x={x} exp={exp} got={} expected={expected}",
+                    slots[dst][lane],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn x64_avx2_jit_interval_select_matches_scalar() {
+        let dag = CompiledDag {
+            insts: vec![
+                DagInst { op: DagOp::Const(0.0), y_invariant: false }, // r0 input
+                DagInst { op: DagOp::Const(10.0), y_invariant: false }, // r1
+                DagInst { op: DagOp::Const(20.0), y_invariant: false }, // r2
+                DagInst { op: DagOp::Const(30.0), y_invariant: false }, // r3
+                DagInst {
+                    op: DagOp::IntervalSelect {
+                        input: 0,
+                        thresholds: vec![0.0, 1.0],
+                        samplers: vec![1, 2, 3],
+                    },
+                    y_invariant: false,
+                }, // r4
+            ],
+            root: 4,
+            has_blend_density: false,
+            context_checks: std::sync::Arc::new(Vec::new()),
+            requires_single_y: false,
+            hoisted_2d_count: 0,
+            interp_count: 0,
+            jit_kernels: Vec::new(),
+        };
+        let Some(kernel) = JitKernel::compile_range(&dag, 4, 5) else {
+            return;
+        };
+        let mut slots = [[0.0f32; 8]; 5];
+        let scalars = [0.0f32; 5];
+        let inputs = [-1.0f32, 0.0, 0.5, 1.0, 2.0, -0.25, 0.999, 1.5];
+        slots[1].fill(10.0);
+        slots[2].fill(20.0);
+        slots[3].fill(30.0);
+        for lane in 0..8 {
+            slots[0][lane] = inputs[lane];
+        }
+        kernel.execute_packet8(&mut slots, &scalars);
+        for (lane, input) in inputs.iter().enumerate() {
+            let expected = if *input < 0.0 {
+                10.0
+            } else if *input < 1.0 {
+                20.0
+            } else {
+                30.0
+            };
+            assert_eq!(
+                slots[4][lane], expected,
+                "lane {lane} input={input} got={}",
+                slots[4][lane]
+            );
+        }
+    }
+
+    #[test]
+    fn x64_avx2_jit_interval_select_handles_register_pressure() {
+        let dag = CompiledDag {
+            insts: vec![
+                DagInst { op: DagOp::Const(0.0), y_invariant: false }, // r0 input
+                DagInst { op: DagOp::Const(10.0), y_invariant: false }, // r1
+                DagInst { op: DagOp::Const(20.0), y_invariant: false }, // r2
+                DagInst { op: DagOp::Const(30.0), y_invariant: false }, // r3
+                DagInst { op: DagOp::Const(40.0), y_invariant: false }, // r4
+                DagInst { op: DagOp::Const(50.0), y_invariant: false }, // r5
+                DagInst { op: DagOp::Const(60.0), y_invariant: false }, // r6
+                DagInst {
+                    op: DagOp::IntervalSelect {
+                        input: 0,
+                        thresholds: vec![-2.0, -1.0, 0.0, 1.0, 2.0],
+                        samplers: vec![1, 2, 3, 4, 5, 6],
+                    },
+                    y_invariant: false,
+                }, // r7
+            ],
+            root: 7,
+            has_blend_density: false,
+            context_checks: std::sync::Arc::new(Vec::new()),
+            requires_single_y: false,
+            hoisted_2d_count: 0,
+            interp_count: 0,
+            jit_kernels: Vec::new(),
+        };
+        let Some(kernel) = JitKernel::compile_range(&dag, 7, 8) else {
+            return;
+        };
+        let mut slots = [[0.0f32; 8]; 8];
+        let scalars = [0.0f32; 8];
+        for (idx, slot) in slots.iter_mut().enumerate().skip(1) {
+            slot.fill(idx as f32 * 10.0);
+        }
+        let inputs = [-3.0f32, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 0.5];
+        for (lane, input) in inputs.iter().enumerate() {
+            slots[0][lane] = *input;
+        }
+        kernel.execute_packet8(&mut slots, &scalars);
+        for (lane, input) in inputs.iter().enumerate() {
+            let expected = if *input < -2.0 {
+                10.0
+            } else if *input < -1.0 {
+                20.0
+            } else if *input < 0.0 {
+                30.0
+            } else if *input < 1.0 {
+                40.0
+            } else if *input < 2.0 {
+                50.0
+            } else {
+                60.0
+            };
+            assert_eq!(
+                slots[7][lane], expected,
+                "lane {lane} input={input} got={}",
+                slots[7][lane]
+            );
+        }
+    }
+
+    #[test]
     fn packet8_evaluator_handles_non_multiple_of_8_y_with_jit() {
         let insts = vec![
             DagInst {

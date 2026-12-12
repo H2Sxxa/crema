@@ -479,6 +479,8 @@ pub fn is_jit_supported_op(op: &DagOp) -> bool {
                 | UnaryOp::Cube
                 | UnaryOp::Negate
                 | UnaryOp::Sqrt
+                | UnaryOp::Reciprocal
+                | UnaryOp::Sign
                 | UnaryOp::Squeeze
                 | UnaryOp::LeakyRelu
         ),
@@ -488,8 +490,70 @@ pub fn is_jit_supported_op(op: &DagOp) -> bool {
         | DagOp::LerpConstSecond { .. }
         | DagOp::SingleThreshold { .. }
         | DagOp::RangeChoice { .. }
-        | DagOp::RangeChoiceConst { .. } => true,
+        | DagOp::RangeChoiceConst { .. }
+        | DagOp::IntervalSelect { .. } => true,
+        DagOp::PowConstExp { exp, .. } => pow_const_exp_supported(*exp),
         _ => false,
+    }
+}
+
+#[inline]
+fn pow_const_exp_supported(exp: f64) -> bool {
+    matches!(exp, 0.0 | 0.5 | 2.0 | 3.0 | -1.0 | -2.0)
+}
+
+/// Emits the value of `x.powf(exp)` for exponents that reduce to exact AVX2
+/// multiply/divide/sqrt sequences. `x` is already resident in a YMM register.
+#[cfg(target_arch = "x86_64")]
+fn emit_pow_const_exp(
+    em: &mut X64Avx2Emitter,
+    ra: &mut RegAlloc6<'_>,
+    insts: &[DagInst],
+    src: u16,
+    exp: f64,
+    cur: usize,
+) -> Option<u8> {
+    let y_s = ra.load(em, insts, src, cur);
+    match exp {
+        0.0 => {
+            let off = em.push_const(1.0);
+            let dst = ra.alloc_temp(em, cur);
+            em.vbroadcastss_r8(dst, off);
+            Some(dst)
+        }
+        0.5 => {
+            let dst = ra.alloc_temp(em, cur);
+            em.vsqrtps(dst, y_s);
+            Some(dst)
+        }
+        2.0 => {
+            let dst = ra.alloc_temp(em, cur);
+            em.vps_rr(0x59, dst, y_s, y_s);
+            Some(dst)
+        }
+        3.0 => {
+            let dst = ra.alloc_temp(em, cur);
+            em.vps_rr(0x59, dst, y_s, y_s);
+            em.vps_rr(0x59, dst, dst, y_s);
+            Some(dst)
+        }
+        -1.0 => {
+            let one = em.push_const(1.0);
+            let dst = ra.alloc_temp(em, cur);
+            em.vbroadcastss_r8(dst, one);
+            em.vps_rr(0x5E, dst, dst, y_s);
+            Some(dst)
+        }
+        -2.0 => {
+            let one = em.push_const(1.0);
+            let y_one = ra.alloc_temp(em, cur);
+            em.vbroadcastss_r8(y_one, one);
+            let dst = ra.alloc_temp(em, cur);
+            em.vps_rr(0x59, dst, y_s, y_s);
+            em.vps_rr(0x5E, dst, y_one, dst);
+            Some(dst)
+        }
+        _ => None,
     }
 }
 
@@ -668,6 +732,29 @@ impl JitKernel {
                             em.vsqrtps(dst, y_s);
                             ra.bind_dst(dst, dst_reg);
                         }
+                        UnaryOp::Reciprocal => {
+                            let one = em.push_const(1.0);
+                            let dst = ra.alloc_temp(&mut em, cur);
+                            em.vbroadcastss_r8(dst, one);
+                            em.vps_rr(0x5E, dst, dst, y_s);
+                            ra.bind_dst(dst, dst_reg);
+                        }
+                        UnaryOp::Sign => {
+                            let zero = em.push_const(0.0);
+                            let y_zero = ra.alloc_temp(&mut em, cur);
+                            em.vbroadcastss_r8(y_zero, zero);
+                            let y_pos = ra.alloc_temp(&mut em, cur);
+                            em.vcmpps(y_pos, y_s, y_zero, 14); // GT_OS: x > 0
+                            let y_neg = ra.alloc_temp(&mut em, cur);
+                            em.vcmpps(y_neg, y_s, y_zero, 1); // LT_OS: x < 0
+                            let one = em.push_const(1.0);
+                            let y_one = ra.alloc_temp(&mut em, cur);
+                            em.vbroadcastss_r8(y_one, one);
+                            em.vps_rr(0x54, y_pos, y_pos, y_one); // mask & 1.0
+                            em.vps_rr(0x54, y_neg, y_neg, y_one); // mask & 1.0
+                            em.vps_rr(0x5C, y_zero, y_pos, y_neg); // pos - neg
+                            ra.bind_dst(y_zero, dst_reg);
+                        }
                         UnaryOp::Squeeze => {
                             let neg1 = em.push_const(-1.0);
                             let pos1 = em.push_const(1.0);
@@ -826,6 +913,37 @@ impl JitKernel {
                     em.vbroadcastss_r8(y_m2, in_c);
                     em.vblendvps(y_out, y_out, y_m2, y_m1);
                     ra.bind_dst(y_out, dst_reg);
+                }
+                DagOp::IntervalSelect {
+                    input,
+                    thresholds,
+                    samplers,
+                } => {
+                    if samplers.is_empty() {
+                        return None;
+                    }
+                    let y_in = ra.load(&mut em, insts, *input, cur);
+                    let mut y_out = ra.load(&mut em, insts, samplers[0], cur);
+                    for (idx, &threshold) in thresholds.iter().enumerate() {
+                        let next = *samplers.get(idx + 1)?;
+                        let th = em.push_const(threshold);
+                        let y_mask = ra.alloc_temp(&mut em, cur);
+                        em.vbroadcastss_r8(y_mask, th);
+                        em.vcmpps(y_mask, y_in, y_mask, 1); // LT_OS: input < threshold
+                        let y_next = ra.load(&mut em, insts, next, cur);
+                        let y_cur = y_out;
+                        y_out = ra.alloc_temp(&mut em, cur);
+                        em.vblendvps(y_out, y_next, y_cur, y_mask);
+                        ra.pinned[y_mask as usize] = false;
+                        ra.pinned[y_next as usize] = false;
+                        ra.pinned[y_cur as usize] = false;
+                    }
+                    ra.pinned[y_in as usize] = false;
+                    ra.bind_dst(y_out, dst_reg);
+                }
+                DagOp::PowConstExp { base, exp } => {
+                    let dst = emit_pow_const_exp(&mut em, &mut ra, insts, *base, *exp, cur)?;
+                    ra.bind_dst(dst, dst_reg);
                 }
                 _ => return None,
             }
