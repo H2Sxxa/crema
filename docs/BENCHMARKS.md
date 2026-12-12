@@ -521,9 +521,10 @@ The context-free path behind these numbers:
   actual cache hits still verify object identity.
 
 For fresh columns, the null-context shortcut moved native sampling from about
-`3.6` to `3.2 ms/chunk`; the bound ring then measured `2.77` vs `3.09 ms/chunk`
-in an A/B pass. Process noise is roughly `±10%`, so treat the ring as removing
-global-ref/GC churn rather than a guaranteed percentage.
+`3.9` to `3.6 ms/chunk`; cached JNI handles and the `Arc<GlobalRef>` cache then
+moved it to about `2.8 ms/chunk`, and the bound ring measured `2.77` vs
+`3.09 ms/chunk` in an A/B pass. Process noise is roughly `±10%`, so treat the
+ring as removing global-ref/GC churn rather than a guaranteed percentage.
 
 Reproduce (the `--verify-timed` pass runs separately from the timing pass):
 
