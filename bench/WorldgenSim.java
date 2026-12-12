@@ -94,19 +94,12 @@ public final class WorldgenSim {
             return;
         }
 
-        List<Chunk> chunks = new ArrayList<>();
-        int half = options.chunks / 2;
-        for (int cz = -half; cz < options.chunks - half; cz++) {
-            for (int cx = -half; cx < options.chunks - half; cx++) {
-                chunks.add(Chunk.create(randomState, settings, fluidPicker, cx, cz));
-            }
-        }
-
         int mismatches = 0;
         boolean nativeAvailable = options.mode != Mode.JAVA;
+        List<Chunk> chunks = createChunks(
+                randomState, settings, fluidPicker, options.chunks, nativeAvailable);
         for (Chunk chunk : chunks) {
             if (nativeAvailable) {
-                chunk.registerNative();
                 nativeAvailable &= chunk.nativeSlot >= 0 || chunk.nativeSlot == -3;
             }
         }
@@ -127,7 +120,9 @@ public final class WorldgenSim {
         System.out.println("parity: " + chunks.size() + " chunks, " + mismatches + " mismatches");
 
         for (int i = 0; i < options.warmup; i++) {
-            for (Chunk chunk : chunks) {
+            List<Chunk> fresh = createChunks(
+                    randomState, settings, fluidPicker, options.chunks, nativeAvailable);
+            for (Chunk chunk : fresh) {
                 chunk.sampleJava();
                 if (nativeAvailable) {
                     chunk.sampleNative();
@@ -138,8 +133,10 @@ public final class WorldgenSim {
         double[] javaPerChunk = new double[chunks.size()];
         double[] nativePerChunk = new double[chunks.size()];
         for (int round = 0; round < options.rounds; round++) {
-            for (int i = 0; i < chunks.size(); i++) {
-                Chunk chunk = chunks.get(i);
+            List<Chunk> fresh = createChunks(
+                    randomState, settings, fluidPicker, options.chunks, nativeAvailable);
+            for (int i = 0; i < fresh.size(); i++) {
+                Chunk chunk = fresh.get(i);
                 javaPerChunk[i] += chunk.timeJava();
                 if (nativeAvailable) {
                     nativePerChunk[i] += chunk.timeNative();
@@ -159,6 +156,26 @@ public final class WorldgenSim {
             System.out.printf("speedup: %.3fx%n", javaStats.medianMs / nativeStats.medianMs);
         }
         System.out.println("hash=" + chunks.get(0).hash());
+    }
+
+    private static List<Chunk> createChunks(
+            RandomState randomState,
+            NoiseGeneratorSettings settings,
+            Aquifer.FluidPicker fluidPicker,
+            int count,
+            boolean withNative) throws Exception {
+        List<Chunk> chunks = new ArrayList<>();
+        int half = count / 2;
+        for (int cz = -half; cz < count - half; cz++) {
+            for (int cx = -half; cx < count - half; cx++) {
+                Chunk chunk = Chunk.create(randomState, settings, fluidPicker, cx, cz);
+                if (withNative) {
+                    chunk.registerNative();
+                }
+                chunks.add(chunk);
+            }
+        }
+        return chunks;
     }
 
     private static void diagnose(
