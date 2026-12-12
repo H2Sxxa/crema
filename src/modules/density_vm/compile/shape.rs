@@ -265,7 +265,10 @@ pub(super) fn compile_find_top_surface<'local>(
             Some("FindTopSurfaceFunction$Sampler(interpolated density)".to_owned());
         return Ok(None);
     }
-    state.requires_single_y = true;
+    let y_invariant = state.y_inv(upper);
+    if !y_invariant {
+        state.requires_single_y = true;
+    }
     Ok(Some(state.push(
         DagOp::FindTopSurface {
             density,
@@ -273,7 +276,7 @@ pub(super) fn compile_find_top_surface<'local>(
             lower_bound,
             cell_height,
         },
-        false,
+        y_invariant,
     )))
 }
 

@@ -275,7 +275,7 @@ pub enum DagOp {
         input: u16,
         multiple: u16,
     },
-    /// `FindTopSurfaceFunction$Sampler`; requires a single Y layer.
+    /// `FindTopSurfaceFunction$Sampler`; Y-invariant when `upper` is Y-invariant.
     FindTopSurface {
         density: Arc<CompiledDag>,
         upper: u16,
@@ -300,8 +300,9 @@ pub struct CompiledDag {
     pub root: u16,
     pub has_blend_density: bool,
     pub context_checks: Arc<Vec<ContextBoundCheck>>,
-    /// `FindTopSurfaceFunction$Sampler` requires a `sizeY == 1` volume at the JNI
-    /// entrypoints; callers must fall back to Java when this is set and `sizeY != 1`.
+    /// A Y-dependent `FindTopSurfaceFunction$Sampler` requires a `sizeY == 1`
+    /// volume at the JNI entrypoints; callers must fall back to Java when this
+    /// is set and `sizeY != 1`.
     pub requires_single_y: bool,
     pub hoisted_2d_count: usize,
     pub interp_count: usize,
