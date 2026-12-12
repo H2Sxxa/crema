@@ -60,10 +60,9 @@ fn describe_pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
 }
 
 use compile::{
-    DS_DESC, get_dag_by_slot, get_obj_field, get_or_compile_dag, jclass_name, lookup_dag_by_hash,
-    lookup_dag_slot_by_hash,
+    get_dag_by_slot, get_or_compile_dag, jclass_name, lookup_dag_by_hash, lookup_dag_slot_by_hash,
 };
-use context::{ContextGuard, native_guard};
+use context::{BoundGuard, resolve_bound_guard};
 use telemetry::{VolumeTrace, should_log_exception};
 
 /// Zero-JNI Panama FFM (standard non-critical downcall) DAG cache lookup.
@@ -265,19 +264,9 @@ fn eval_bound_density_dag_inner(
                     trace.fallback("invalid volume dimensions");
                     return Ok(false);
                 }
-                let sampler = get_obj_field(&mut env, bound, "sampler", DS_DESC)?;
-                if sampler.is_null() {
-                    trace.fallback("null sampler");
-                    return Ok(false);
-                }
-                let Some(dag) = get_or_compile_dag(&mut env, &sampler)? else {
-                    trace.fallback("DAG compile unavailable");
-                    return Ok(false);
-                };
-
-                let beardifier = match native_guard(&mut env, &dag, bound)? {
-                    ContextGuard::Native(beardifier) => beardifier,
-                    ContextGuard::Fallback(reason) => {
+                let (dag, beardifier) = match resolve_bound_guard(&mut env, bound)? {
+                    BoundGuard::Native { dag, beardifier } => (dag, beardifier),
+                    BoundGuard::Fallback(reason) => {
                         trace.fallback(&reason);
                         return Ok(false);
                     }
