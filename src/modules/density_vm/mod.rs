@@ -312,7 +312,7 @@ fn eval_bound_density_dag_inner(
                     if dst.len() < grid.total() {
                         return false;
                     }
-                    eval_compiled_dag(&dag, dst, grid, beardifier.as_ref());
+                    eval_compiled_dag(&dag, dst, grid, beardifier.as_deref());
                     true
                 })?;
                 if !evaluated {

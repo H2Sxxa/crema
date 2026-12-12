@@ -1,6 +1,7 @@
 //! Runtime guards for context-bound density nodes and chunk blending.
 
-use std::sync::OnceLock;
+use std::cell::RefCell;
+use std::sync::{Arc, OnceLock, Weak};
 
 use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
@@ -89,9 +90,24 @@ pub(super) fn is_beardifier_key(
 }
 
 pub(super) enum ContextGuard {
-    Native(Option<BeardifierData>),
+    Native(Option<Arc<BeardifierData>>),
     Fallback(String),
 }
+
+struct GuardCacheEntry {
+    dag: Weak<CompiledDag>,
+    context: GlobalRef,
+    beardifier: Option<Arc<BeardifierData>>,
+}
+
+thread_local! {
+    /// One `NoiseChunk` samples dozens of volumes through the same context, so a
+    /// per-thread cache avoids repeating every context lookup and re-reading the
+    /// beardifier piece list for each volume.
+    static GUARD_CACHE: RefCell<Vec<GuardCacheEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+const GUARD_CACHE_CAPACITY: usize = 4;
 
 /// An empty beardifier (null `affectedBox`) contributes zero everywhere, so a
 /// generic context check with a constant-zero fallback may stay native. The
@@ -131,7 +147,7 @@ fn is_empty_beardifier(
 /// `BlendDensityFunction` sees an active `Blender`.
 pub(super) fn native_guard(
     env: &mut JNIEnv<'_>,
-    dag: &CompiledDag,
+    dag: &Arc<CompiledDag>,
     bound: &JObject<'_>,
 ) -> Result<ContextGuard, NativeError> {
     if !dag.requires_context_guard() {
@@ -141,6 +157,65 @@ pub(super) fn native_guard(
     if context.is_null() {
         return Ok(ContextGuard::Fallback("null SamplerContext".to_owned()));
     }
+    if let Some(cached) = lookup_cached_guard(env, dag, &context)? {
+        return Ok(cached);
+    }
+    let guard = compute_guard(env, dag, &context)?;
+    store_cached_guard(env, dag, &context, &guard)?;
+    Ok(guard)
+}
+
+fn lookup_cached_guard(
+    env: &mut JNIEnv<'_>,
+    dag: &Arc<CompiledDag>,
+    context: &JObject<'_>,
+) -> Result<Option<ContextGuard>, NativeError> {
+    GUARD_CACHE.with(|cell| {
+        let cache = cell.borrow();
+        for entry in cache.iter() {
+            let Some(cached_dag) = entry.dag.upgrade() else {
+                continue;
+            };
+            if Arc::ptr_eq(&cached_dag, dag)
+                && env.is_same_object(context, entry.context.as_obj())?
+            {
+                return Ok(Some(ContextGuard::Native(entry.beardifier.clone())));
+            }
+        }
+        Ok(None)
+    })
+}
+
+fn store_cached_guard(
+    env: &mut JNIEnv<'_>,
+    dag: &Arc<CompiledDag>,
+    context: &JObject<'_>,
+    guard: &ContextGuard,
+) -> Result<(), NativeError> {
+    let ContextGuard::Native(beardifier) = guard else {
+        return Ok(());
+    };
+    let context = env.new_global_ref(context)?;
+    GUARD_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.retain(|entry| entry.dag.strong_count() > 0);
+        if cache.len() >= GUARD_CACHE_CAPACITY {
+            cache.remove(0);
+        }
+        cache.push(GuardCacheEntry {
+            dag: Arc::downgrade(dag),
+            context,
+            beardifier: beardifier.clone(),
+        });
+    });
+    Ok(())
+}
+
+fn compute_guard(
+    env: &mut JNIEnv<'_>,
+    dag: &CompiledDag,
+    context: &JObject<'_>,
+) -> Result<ContextGuard, NativeError> {
     let mut beardifier = None;
     for check in dag.context_checks.iter() {
         let resolved = env
@@ -196,7 +271,7 @@ pub(super) fn native_guard(
         } else {
             let data = BeardifierData::read(env, &resolved)?;
             if !data.is_zero() {
-                beardifier = Some(data);
+                beardifier = Some(Arc::new(data));
             }
         }
     }
