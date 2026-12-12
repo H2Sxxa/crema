@@ -297,6 +297,30 @@ Native 16-thread throughput is **6,082-6,318 chunks/s** (median 6,250), up from
 5,930 chunks/s before the clipping. The 16-thread Java median moves between runs
 on this machine, so the ratio range is wider than the other rows.
 
+### 2.7 Supported-Y AVX2 for Beardifier (2026-12-13)
+
+The clipped BURY, BEARD_THIN, and junction Y ranges are now evaluated eight
+samples at a time with AVX2 when `step_y == 1` (the full-chunk volume case).
+The vector path keeps the scalar multiplication/addition order, uses
+`_mm256_div_ps` rather than an FMA contraction for the `/ 2.0` and `/ 6.0`
+steps, and runs the double-precision `fastInvSqrt` approximation in two 4-lane
+halves. Partial ranges and stepped volumes still use the scalar tails.
+
+`BeardifierProbe` remains at **2.241 ms Java / 0.328 ms native (6.83x)**; the
+standalone entrypoint is dominated by the per-call JNI snapshot read, so the
+win shows up in the DAG path where `BeardifierData` is already cached:
+
+| Workload | Java | Native | Speedup | Parity |
+|---|---:|---:|---:|---:|
+| full volume, 1 thread | 3.400 ms/chunk | **1.690 ms/chunk** | **2.011x** | 0 mismatches |
+| full volume, 16 threads | 0.605-0.644 ms/chunk | **0.155-0.162 ms/chunk** | **3.7-4.2x** | 0 mismatches |
+| columns only, 8x8 | 9.498 ms/chunk | **1.424 ms/chunk** | **6.670x** | 0 mismatches |
+| full volume + columns, 8x8 | 13.603 ms/chunk | **2.013 ms/chunk** | **6.758x** | 0 mismatches |
+
+Native 16-thread throughput is **6,175-6,471 chunks/s**. The gain over 2.6 is
+small in the end-to-end numbers (about 1%), but the path is bit-exact and
+removes the scalar square-root/approximation work from the full-column probe.
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
