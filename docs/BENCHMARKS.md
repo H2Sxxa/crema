@@ -238,6 +238,31 @@ $env:RAYON_NUM_THREADS = "1"
     --rounds=7 --warmup=3 --beardifier=probe
 ```
 
+### 2.5 Instruction reordering (2026-12-13)
+
+The real Overworld `finalDensity` DAG contains five `InterpolatedFunction`
+nodes. Arithmetic was emitted in source order, so `Squeeze`, `Abs`, `Max`,
+`RangeChoice`, and the final adds were interleaved with interpolations and only
+a 6-op contiguous run reached the micro-JIT; the rest ran through the scalar
+packet interpreter. A dependency-preserving topological reorder now schedules
+non-JIT producers first and JIT-eligible arithmetic afterwards, collapsing that
+arithmetic into a single contiguous kernel. The reorder only permutes
+independent SSA instructions, so results stay bit-identical (still `0`
+mismatches over 256 chunks).
+
+Same configuration as 2.3/2.4 (`seed=20261212`, `--beardifier=probe`):
+
+| Workload | Java | Native | Speedup | Parity |
+|---|---:|---:|---:|---:|
+| full volume, 1 thread | 3.404 ms/chunk | **1.896 ms/chunk** | **1.795x** | 0 mismatches |
+| full volume, 16 threads | 0.522 ms/chunk | **0.169 ms/chunk** | **3.094x** | 0 mismatches |
+| columns only, 8x8 | 9.494 ms/chunk | **1.461 ms/chunk** | **6.497x** | 0 mismatches |
+| full volume + columns, 8x8 | 13.687 ms/chunk | **2.246 ms/chunk** | **6.094x** | 0 mismatches |
+
+Native throughput at 16 caller threads is **5,930 chunks/s** for the density
+stage, up from 4,833 chunks/s before the reorder. These are still
+density-sampling numbers only, not end-to-end CPS.
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
