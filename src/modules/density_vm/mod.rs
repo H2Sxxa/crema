@@ -62,7 +62,7 @@ fn describe_pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
 
 use compile::{
     DS_DESC, get_dag_by_slot, get_obj_field, get_or_compile_dag, jclass_name,
-    lookup_dag_slot_by_hash,
+    lookup_dag_by_hash, lookup_dag_slot_by_hash,
 };
 use context::native_guard_reason;
 use telemetry::{VolumeTrace, should_log_exception};
@@ -136,6 +136,43 @@ pub fn register_density_dag_object(
 ///
 /// Evaluates the precompiled SSA `CompiledDag` directly into `dst` (`DensityBuffer.values`)
 /// with 2D-hoisting, AVX2+FMA, and Rayon column parallelism — 0 JNI, 0 GC.
+fn eval_dag_volume(
+    dag: &CompiledDag,
+    dst: &mut [f32],
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    step_x: i32,
+    step_y: i32,
+    step_z: i32,
+    trace: &VolumeTrace,
+) -> bool {
+    if size_x <= 0 || size_y <= 0 || size_z <= 0 {
+        trace.fallback("invalid volume dimensions");
+        return false;
+    }
+    if dag.requires_single_y && size_y != 1 {
+        trace.fallback("FindTopSurface requires sizeY=1");
+        return false;
+    }
+    let grid = VolumeGrid::new(
+        Vec3::new(size_x as usize, size_y as usize, size_z as usize),
+        Vec3::new(min_x, min_y, min_z),
+        Vec3::new(step_x, step_y, step_z),
+    );
+    if dst.len() < grid.total() {
+        trace.fallback("density buffer too short");
+        return false;
+    }
+    eval_compiled_dag(dag, dst, grid);
+    stats::record_noise();
+    trace.native(grid.total() as u64);
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 #[mocha_native(class = ENGINE_NOISE)]
 pub fn eval_density_dag_raw(
@@ -155,39 +192,61 @@ pub fn eval_density_dag_raw(
         return false;
     }
     let trace = VolumeTrace::new(size_x, size_y, size_z);
-    if size_x <= 0 || size_y <= 0 || size_z <= 0 {
-        trace.fallback("invalid volume dimensions");
-        return false;
-    }
     let Some(dag) = get_dag_by_slot(slot) else {
         trace.fallback("DAG slot unavailable");
         return false;
     };
-    if dag.requires_single_y && size_y != 1 {
-        trace.fallback("FindTopSurface requires sizeY=1");
-        return false;
-    }
-    let grid = VolumeGrid::new(
-        Vec3::new(size_x as usize, size_y as usize, size_z as usize),
-        Vec3::new(min_x, min_y, min_z),
-        Vec3::new(step_x, step_y, step_z),
-    );
-    if dst.len() < grid.total() {
-        trace.fallback("density buffer too short");
-        return false;
-    }
-    eval_compiled_dag(&dag, dst, grid);
-    stats::record_noise();
-    trace.native(grid.total() as u64);
-    true
+    eval_dag_volume(
+        &dag, dst, size_x, size_y, size_z, min_x, min_y, min_z, step_x, step_y, step_z,
+        &trace,
+    )
 }
 
-/// Real MC 26.3 Mixin entrypoint for `DensitySampler$Bound#sampleVolume(DensityBuffer, DensityVolume)`.
+/// Single-FFM-entrypoint evaluator: resolves the DAG by identity hash and
+/// executes it without a separate slot lookup downcall.
 ///
-/// Compiles the entire Java `DensitySampler` DAG once into a fused SSA register program
-/// with 2D-invariant hoisting and executes it in L1-hot Rayon columns in a single call.
+/// Returns `0` on success, `-1` on cache miss, `-2` on unsupported/fallback,
+/// or `-3` when the DAG requires a Java context guard.
+#[allow(clippy::too_many_arguments)]
 #[mocha_native(class = ENGINE_NOISE)]
-pub fn eval_bound_density_dag_object(
+pub fn eval_density_dag_raw_by_hash(
+    id_hash: i32,
+    dst: &mut [f32],
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    step_x: i32,
+    step_y: i32,
+    step_z: i32,
+) -> i32 {
+    if !CremaModule::Noise.is_enabled() {
+        return -2;
+    }
+    let trace = VolumeTrace::new(size_x, size_y, size_z);
+    let (status, dag) = lookup_dag_by_hash(id_hash);
+    if status < 0 {
+        if status == -2 {
+            trace.fallback("cached unsupported DAG");
+        }
+        return status;
+    }
+    let Some(dag) = dag else {
+        return -1;
+    };
+    if eval_dag_volume(
+        &dag, dst, size_x, size_y, size_z, min_x, min_y, min_z, step_x, step_y, step_z,
+        &trace,
+    ) {
+        0
+    } else {
+        -2
+    }
+}
+
+fn eval_bound_density_dag_inner(
     ctx: &mut NativeContext,
     bound_obj: JvmObject,
     buffer_obj: JvmObject,
@@ -286,4 +345,18 @@ pub fn eval_bound_density_dag_object(
             Ok(false)
         }
     }
+}
+
+/// Real MC 26.3 Mixin entrypoint for `DensitySampler$Bound#sampleVolume(DensityBuffer, DensityVolume)`.
+///
+/// Compiles the entire Java `DensitySampler` DAG once into a fused SSA register program
+/// with 2D-invariant hoisting and executes it in L1-hot Rayon columns in a single call.
+#[mocha_native(class = ENGINE_NOISE)]
+pub fn eval_bound_density_dag_object(
+    ctx: &mut NativeContext,
+    bound_obj: JvmObject,
+    buffer_obj: JvmObject,
+    volume_obj: JvmObject,
+) -> Result<bool, NativeError> {
+    eval_bound_density_dag_inner(ctx, bound_obj, buffer_obj, volume_obj)
 }

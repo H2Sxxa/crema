@@ -2,7 +2,7 @@
 //! DAGs into [`CompiledDag`] with a `GlobalRef` process-lifetime cache.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
@@ -242,6 +242,12 @@ struct CachedDag {
 }
 
 static DAG_CACHE: OnceLock<RwLock<Vec<CachedDag>>> = OnceLock::new();
+/// Serializes first-time DAG compilation. Cache hits never take this lock.
+///
+/// Without it, every worker that misses the same new DAG compiles an identical
+/// graph concurrently (and inserts a duplicate cache entry), which shows up as a
+/// large `register_density_dag_object` self-time spike during worldgen startup.
+static COMPILE_GATE: Mutex<()> = Mutex::new(());
 static COMPILED_LOG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn dag_cache() -> &'static RwLock<Vec<CachedDag>> {
@@ -269,6 +275,26 @@ pub(super) fn lookup_dag_slot_by_hash(id_hash: i32) -> i32 {
     -1
 }
 
+/// Looks up a compiled DAG by identity hash in one cache pass.
+///
+/// Returns the same status codes as [`lookup_dag_slot_by_hash`] plus the
+/// `Arc` for a ready slot, so the raw entrypoint can evaluate without a
+/// second cache scan.
+pub(super) fn lookup_dag_by_hash(id_hash: i32) -> (i32, Option<Arc<CompiledDag>>) {
+    let cache = dag_cache().read().unwrap_or_else(|e| e.into_inner());
+    for (idx, entry) in cache.iter().enumerate() {
+        if entry.id_hash != id_hash {
+            continue;
+        }
+        return match &entry.dag {
+            Some(dag) if dag.requires_context_guard() => (-3, None),
+            Some(dag) => (idx as i32, Some(dag.clone())),
+            None => (-2, None),
+        };
+    }
+    (-1, None)
+}
+
 /// Fetches a compiled DAG by its slot index returned by [`lookup_dag_slot_by_hash`].
 pub(super) fn get_dag_by_slot(slot: i32) -> Option<Arc<CompiledDag>> {
     if slot < 0 {
@@ -283,6 +309,34 @@ pub(super) fn get_or_compile_dag<'a>(
     sampler: &JObject<'a>,
 ) -> Result<Option<Arc<CompiledDag>>, NativeError> {
     let id_hash = JavaSystem::identity_hash_code(env, sampler)?;
+    if let CacheLookup::Hit(dag) = find_cached_dag(env, sampler, id_hash)? {
+        return Ok(dag);
+    }
+
+    // Single-flight: only one worker compiles a previously unseen DAG. Others
+    // block here, then take the re-check below and reuse the cached result.
+    let _gate = COMPILE_GATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let CacheLookup::Hit(dag) = find_cached_dag(env, sampler, id_hash)? {
+        return Ok(dag);
+    }
+
+    compile_and_cache(env, sampler, id_hash)
+}
+
+enum CacheLookup {
+    Miss,
+    /// A matching sampler was found; `None` is a cached unsupported DAG and
+    /// must not be recompiled on every registration.
+    Hit(Option<Arc<CompiledDag>>),
+}
+
+fn find_cached_dag<'a>(
+    env: &mut JNIEnv<'a>,
+    sampler: &JObject<'a>,
+    id_hash: i32,
+) -> Result<CacheLookup, NativeError> {
     // Clone matching `GlobalRef` handles (`Arc` refcount bump, zero JNI) and release
     // `DAG_CACHE` before calling `env.is_same_object`, so no JNI call ever blocks on a
     // JVM safepoint while holding `DAG_CACHE`.
@@ -299,10 +353,17 @@ pub(super) fn get_or_compile_dag<'a>(
             .is_same_object(sampler_ref.as_obj(), sampler)
             .unwrap_or(false)
         {
-            return Ok(dag);
+            return Ok(CacheLookup::Hit(dag));
         }
     }
+    Ok(CacheLookup::Miss)
+}
 
+fn compile_and_cache<'a>(
+    env: &mut JNIEnv<'a>,
+    sampler: &JObject<'a>,
+    id_hash: i32,
+) -> Result<Option<Arc<CompiledDag>>, NativeError> {
     telemetry::record_compile_attempt();
     let mut state = DagCompileState::new();
     let compiled = match compile_node(env, sampler, &mut state, 0)? {

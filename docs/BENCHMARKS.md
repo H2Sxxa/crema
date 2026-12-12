@@ -68,6 +68,53 @@ Important caveats:
 - The packet VM builds each noise layer's per-column X/Z dot tables and hash-pair constants once per `(x, z)` column, then reuses them for all 48 Y packets; adjacent Y-cells share their boundary face, and each voxel's `[y_frac, smoothstep]` pair is packed for a single 8-byte load.
 - Because `DensityBenchmark` randomizes octave counts (`1..=3`) per run, always pass a fixed `--seed=...` when comparing across commits.
 
+### 2.1 2026-12-12 revalidation and boundary cost
+
+Re-ran the density and noise suites on the alpha.3 jar with the same seed
+(`--seed=20261208`, 4 cases, 5 rounds, `RAYON_NUM_THREADS=1`). The results are
+within run-to-run noise of the table above:
+
+| Workload | Speedup |
+|---|---:|
+| Density 3D `16×384×16` (JIT) | **3.42x** |
+| Density 3D `16×49×16` (scalar) | **2.98x** |
+| Density 2D-hoist `16×384×16` | **171.77x** (synthetic upper bound) |
+| Density high-freq `16×384×16` | **3.59x** |
+| Perlin low-freq | **31.71x** |
+| Perlin high-freq | **6.27x** |
+
+`bench/BoundaryProbe.java` isolates the FFM boundary: a bogus identity hash
+misses the DAG cache and returns `-1` without running a kernel. Median over
+7 rounds, 1,000,000 calls per round:
+
+| Path | ns/call |
+|---|---:|
+| `eval_density_dag_raw_by_hash` (miss) | **25.5** |
+| `get_density_dag_slot_raw` (miss) | 22.9 |
+| `eval_density_dag_raw` (bad slot) | 14.1 |
+| old two-call path | **37.0** |
+
+Across two independent runs the medians ranged `21–26 ns/call` for `by_hash`
+and `31–37 ns/call` for the old two-call path; the `25.5 / 37.0` values above
+are the conservative run used for the per-chunk projection.
+
+A separate hit-path probe on the same 13-op DAG found only **12.0 ns/call**
+difference between `by_hash` and `by_slot` at `1×1×1`, so the identity-hash
+scan and `Arc` clone are not the dominant cost; the kernel and per-volume
+setup are.
+
+Current trace smoke (radius 128, 289 chunks): `22,508` native + `20` fallback
+volumes = **77.9 volumes/chunk**. All 20 fallbacks are full `16×384×16`
+Beardifier volumes (`1.8%` of voxels, `0.089%` of calls). At `25.5 ns` per
+by-hash call, the fast-path boundary is about **1.99 µs/chunk**; a single
+`16×49×16` kernel is `436 µs` and a `16×384×16` kernel is `2.86 ms`, so the
+boundary is **0.0009–0.0058%** of kernel time. It is not the limiter.
+
+The JFR `eval_bound_density_dag_object` self time (`6.12%`) is the JNI
+object-entry path for context-guard full volumes. `NativeMethodSample`
+attributes the whole Rust execution to that frame, so it is kernel time for
+those volumes, not pure FFM/JNI switching. Do not quote it as bridge overhead.
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
@@ -126,6 +173,13 @@ MC_LIBS="$(find "$MC_HOME/libraries" -name '*.jar' -print | paste -sd"$CP_SEP" -
 CP="${BENCH_CP}${CP_SEP}${MC_JAR}${CP_SEP}${MC_LIBS}"
 
 "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED -cp "$CP" CremaBenchmark --seed=20261208
+```
+
+Boundary probe (no Minecraft classpath needed):
+
+```bash
+"$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED \
+    -cp "$BENCH_CP" BoundaryProbe
 ```
 
 Java 22+ is required for `java.lang.foreign`; always point `JAVA_HOME` at a compatible JDK rather than relying on whichever `java` happens to be on `PATH`.

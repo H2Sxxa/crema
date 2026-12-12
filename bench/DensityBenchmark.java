@@ -166,7 +166,7 @@ public final class DensityBenchmark {
             this.rustValues = new float[total];
 
             long start = System.nanoTime();
-            this.slot = NoiseNative.register_density_dag_object(sampler);
+            this.slot = NoiseNative.register_density_dag_object(sampler, sizeX, sizeY, sizeZ);
             long elapsedNs = System.nanoTime() - start;
             BenchHarness.check(slot >= 0, label + ": unsupported DensitySampler DAG, slot=" + slot);
 

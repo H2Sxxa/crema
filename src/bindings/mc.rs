@@ -283,6 +283,9 @@ pub trait McDensityBuffer {
     #[field("values")]
     fn values(&self) -> Array<f32>;
 
+    #[field("size")]
+    fn size(&self) -> i32;
+
     #[rename("crema$values")]
     fn crema_values(&self) -> Array<f32>;
 

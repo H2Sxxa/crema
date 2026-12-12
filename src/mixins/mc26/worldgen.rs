@@ -26,6 +26,7 @@ pub mod mc26_density_buffer_mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensitySampler$Bound"],
 })]
 pub mod mc26_density_dag_mixin {
+    use mocha_jvm::Array;
     use crate::bindings::jdk::JavaSystem;
     use crate::bindings::mc::{
         McDensityBuffer, McDensitySampler, McDensitySamplerBound, McDensityVolume,
@@ -57,30 +58,36 @@ pub mod mc26_density_dag_mixin {
                 let size_x: i32 = McDensityVolume::get_size_x(volume);
                 let size_y: i32 = McDensityVolume::get_size_y(volume);
                 let size_z: i32 = McDensityVolume::get_size_z(volume);
-                let mut slot: i32 =
-                    density_vm::get_density_dag_slot_raw(id_hash, size_x, size_y, size_z);
-                if slot == -1 {
-                    slot = density_vm::register_density_dag_object(
+                let values: Array<f32> = McDensityBuffer::crema_values(buffer);
+                let min_x: i32 = McDensityVolume::get_min_x(volume);
+                let min_y: i32 = McDensityVolume::get_min_y(volume);
+                let min_z: i32 = McDensityVolume::get_min_z(volume);
+                let step_x: i32 = McDensityVolume::get_step_x(volume);
+                let step_y: i32 = McDensityVolume::get_step_y(volume);
+                let step_z: i32 = McDensityVolume::get_step_z(volume);
+                let result: i32 = density_vm::eval_density_dag_raw_by_hash(
+                    id_hash, values, size_x, size_y, size_z, min_x, min_y, min_z, step_x,
+                    step_y, step_z,
+                );
+                if result == 0 {
+                    CallbackInfo::cancel(ci);
+                } else if result == -1 {
+                    let slot: i32 = density_vm::register_density_dag_object(
                         sampler, size_x, size_y, size_z,
                     );
-                }
-                if slot >= 0 {
-                    if density_vm::eval_density_dag_raw(
-                        slot,
-                        McDensityBuffer::crema_values(buffer),
-                        size_x,
-                        size_y,
-                        size_z,
-                        McDensityVolume::get_min_x(volume),
-                        McDensityVolume::get_min_y(volume),
-                        McDensityVolume::get_min_z(volume),
-                        McDensityVolume::get_step_x(volume),
-                        McDensityVolume::get_step_y(volume),
-                        McDensityVolume::get_step_z(volume),
-                    ) {
-                        CallbackInfo::cancel(ci);
+                    if slot >= 0 {
+                        if density_vm::eval_density_dag_raw(
+                            slot, values, size_x, size_y, size_z, min_x, min_y, min_z,
+                            step_x, step_y, step_z,
+                        ) {
+                            CallbackInfo::cancel(ci);
+                        }
+                    } else if slot == -3 {
+                        if density_vm::eval_bound_density_dag_object(self, buffer, volume) {
+                            CallbackInfo::cancel(ci);
+                        }
                     }
-                } else if slot == -3 {
+                } else if result == -3 {
                     if density_vm::eval_bound_density_dag_object(self, buffer, volume) {
                         CallbackInfo::cancel(ci);
                     }
@@ -91,7 +98,13 @@ pub mod mc26_density_dag_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/NoiseStackMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.levelgen.synth.NoiseStack"] })]
+#[annotate(Mixin {
+    targets: &[
+        "net.minecraft.world.level.levelgen.synth.NoiseStack",
+        "net.minecraft.world.level.levelgen.synth.NoiseStack$Perlin",
+        "net.minecraft.world.level.levelgen.synth.NoiseStack$SmearedPerlin",
+    ],
+})]
 pub mod mc26_noise_stack_mixin {
     use crate::bindings::mixin::{
         At, CallbackInfo, Inject, Mc26DensityBuffer, Mc26DensityVolume, Mixin,
