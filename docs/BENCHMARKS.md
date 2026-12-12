@@ -336,12 +336,17 @@ Two bit-exact follow-ups to 2.7:
 
 | Workload | Java | Native | Speedup | Parity |
 |---|---:|---:|---:|---:|
-| full volume, 1 thread | 3.39-3.43 ms/chunk | **1.638-1.658 ms/chunk** | **2.04-2.10x** | 0 mismatches (256 chunks) |
+| full volume, 1 thread | 3.39-3.44 ms/chunk | **1.638-1.672 ms/chunk** | **2.04-2.10x** | 0 mismatches (256 chunks) |
 | full volume, 16 threads | 0.545-0.596 ms/chunk | **0.150-0.159 ms/chunk** | **3.63-3.74x** | 0 mismatches (256 chunks) |
 
 Native 16-thread throughput is **6,277-6,651 chunks/s**. The single-thread
 staged result is 1.684 ms/chunk before this round, 1.642-1.646 ms/chunk after
-sub-DAG reordering, and 1.638-1.658 ms/chunk after the table trim.
+sub-DAG reordering, and 1.638-1.672 ms/chunk after the table trim.
+
+An A/B of assembling coarse `Interpolated` grids from a cross-chunk column LRU
+was rejected: `eval_coarse_column` repeats `PreparedNoiseStack::prepare` per
+column, and the measured result was 20-25% slower (2.03-2.06 ms/chunk) than
+evaluating the whole 5x7x5 coarse grid once.
 
 ---
 
