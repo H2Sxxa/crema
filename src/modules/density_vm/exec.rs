@@ -44,17 +44,19 @@ impl NoiseScratch {
 }
 
 /// Compact coarse grid for on-the-fly 8-lane trilinear interpolation (eliminates 384 KB expansion).
+#[derive(Clone, Copy)]
+struct InterpColumn {
+    base00: u32,
+    base10: u32,
+    base01: u32,
+    base11: u32,
+    fx: f32,
+    fz: f32,
+}
+
 struct PreparedInterpolated {
     coarse: Vec<f32>,
-    c_sx: usize,
-    c_sy: usize,
-    c_sz: usize,
-    c_min_x: i32,
-    c_min_z: i32,
-    d_min_x: i32,
-    d_min_z: i32,
-    cell_xz: usize,
-    inv_xz: f32,
+    columns: Vec<InterpColumn>,
     cy0: Vec<usize>,
     cy1: Vec<usize>,
     fy: Vec<f32>,
@@ -69,10 +71,34 @@ impl PreparedInterpolated {
         cell_y: usize,
     ) -> Self {
         let (c_sx, c_sy, c_sz) = (coarse_grid.size.x, coarse_grid.size.y, coarse_grid.size.z);
+        let d_sx = dst_grid.size.x;
+        let d_sz = dst_grid.size.z;
         let d_sy = dst_grid.size.y;
         let inv_xz = 1.0f32 / (cell_xz as f32);
         let inv_y = 1.0f32 / (cell_y as f32);
+        let max_cx = c_sx.saturating_sub(1);
+        let max_cz = c_sz.saturating_sub(1);
         let max_cy = c_sy.saturating_sub(1);
+
+        let mut columns = Vec::with_capacity(d_sx * d_sz);
+        for col in 0..d_sx * d_sz {
+            let ix = col % d_sx;
+            let iz = col / d_sx;
+            let rel_x = (dst_grid.min.x + ix as i32 - coarse_grid.min.x).max(0) as usize;
+            let rel_z = (dst_grid.min.z + iz as i32 - coarse_grid.min.z).max(0) as usize;
+            let cx0 = (rel_x / cell_xz).min(max_cx);
+            let cx1 = (cx0 + 1).min(max_cx);
+            let cz0 = (rel_z / cell_xz).min(max_cz);
+            let cz1 = (cz0 + 1).min(max_cz);
+            columns.push(InterpColumn {
+                base00: ((cz0 * c_sx + cx0) * c_sy) as u32,
+                base10: ((cz0 * c_sx + cx1) * c_sy) as u32,
+                base01: ((cz1 * c_sx + cx0) * c_sy) as u32,
+                base11: ((cz1 * c_sx + cx1) * c_sy) as u32,
+                fx: (rel_x % cell_xz) as f32 * inv_xz,
+                fz: (rel_z % cell_xz) as f32 * inv_xz,
+            });
+        }
 
         let mut cy0 = Vec::with_capacity(d_sy);
         let mut cy1 = Vec::with_capacity(d_sy);
@@ -88,15 +114,7 @@ impl PreparedInterpolated {
 
         Self {
             coarse,
-            c_sx,
-            c_sy,
-            c_sz,
-            c_min_x: coarse_grid.min.x,
-            c_min_z: coarse_grid.min.z,
-            d_min_x: dst_grid.min.x,
-            d_min_z: dst_grid.min.z,
-            cell_xz,
-            inv_xz,
+            columns,
             cy0,
             cy1,
             fy,
@@ -104,25 +122,37 @@ impl PreparedInterpolated {
     }
 
     #[inline(always)]
-    fn eval_packet8(&self, iz: usize, ix: usize, iy0: usize, size_y: usize) -> [f32; 8] {
-        let max_cx = self.c_sx - 1;
-        let max_cz = self.c_sz - 1;
-        let rel_x = (self.d_min_x + ix as i32 - self.c_min_x).max(0) as usize;
-        let rel_z = (self.d_min_z + iz as i32 - self.c_min_z).max(0) as usize;
-        let cx0 = (rel_x / self.cell_xz).min(max_cx);
-        let cx1 = (cx0 + 1).min(max_cx);
-        let cz0 = (rel_z / self.cell_xz).min(max_cz);
-        let cz1 = (cz0 + 1).min(max_cz);
-        let fx = (rel_x % self.cell_xz) as f32 * self.inv_xz;
-        let fz = (rel_z % self.cell_xz) as f32 * self.inv_xz;
-
-        let base00 = (cz0 * self.c_sx + cx0) * self.c_sy;
-        let base10 = (cz0 * self.c_sx + cx1) * self.c_sy;
-        let base01 = (cz1 * self.c_sx + cx0) * self.c_sy;
-        let base11 = (cz1 * self.c_sx + cx1) * self.c_sy;
+    fn eval_packet8(&self, col: usize, iy0: usize, size_y: usize) -> [f32; 8] {
+        let c = &self.columns[col];
+        let (base00, base10, base01, base11) = (
+            c.base00 as usize,
+            c.base10 as usize,
+            c.base01 as usize,
+            c.base11 as usize,
+        );
 
         let max_y = size_y - 1;
         let mut out = [0.0f32; 8];
+        let first_iy = iy0.min(max_y);
+        let last_iy = (iy0 + 7).min(max_y);
+        let y0 = self.cy0[first_iy];
+
+        if y0 == self.cy0[last_iy] {
+            let y1 = self.cy1[first_iy];
+            let b0 = lerp_f32(c.fx, self.coarse[base00 + y0], self.coarse[base10 + y0]);
+            let b1 = lerp_f32(c.fx, self.coarse[base01 + y0], self.coarse[base11 + y0]);
+            let v_bot = lerp_f32(c.fz, b0, b1);
+            let t0 = lerp_f32(c.fx, self.coarse[base00 + y1], self.coarse[base10 + y1]);
+            let t1 = lerp_f32(c.fx, self.coarse[base01 + y1], self.coarse[base11 + y1]);
+            let v_top = lerp_f32(c.fz, t0, t1);
+            let delta = v_top - v_bot;
+            for lane in 0..8 {
+                let iy = (iy0 + lane).min(max_y);
+                out[lane] = self.fy[iy].mul_add(delta, v_bot);
+            }
+            return out;
+        }
+
         let mut cur_cy0 = usize::MAX;
         let mut v_bot = 0.0f32;
         let mut delta = 0.0f32;
@@ -133,13 +163,13 @@ impl PreparedInterpolated {
             if y0 != cur_cy0 {
                 cur_cy0 = y0;
                 let y1 = self.cy1[iy];
-                let b0 = lerp_f32(fx, self.coarse[base00 + y0], self.coarse[base10 + y0]);
-                let b1 = lerp_f32(fx, self.coarse[base01 + y0], self.coarse[base11 + y0]);
-                v_bot = lerp_f32(fz, b0, b1);
+                let b0 = lerp_f32(c.fx, self.coarse[base00 + y0], self.coarse[base10 + y0]);
+                let b1 = lerp_f32(c.fx, self.coarse[base01 + y0], self.coarse[base11 + y0]);
+                v_bot = lerp_f32(c.fz, b0, b1);
 
-                let t0 = lerp_f32(fx, self.coarse[base00 + y1], self.coarse[base10 + y1]);
-                let t1 = lerp_f32(fx, self.coarse[base01 + y1], self.coarse[base11 + y1]);
-                let v_top = lerp_f32(fz, t0, t1);
+                let t0 = lerp_f32(c.fx, self.coarse[base00 + y1], self.coarse[base10 + y1]);
+                let t1 = lerp_f32(c.fx, self.coarse[base01 + y1], self.coarse[base11 + y1]);
+                let v_top = lerp_f32(c.fz, t0, t1);
                 delta = v_top - v_bot;
             }
             out[lane] = self.fy[iy].mul_add(delta, v_bot);
@@ -595,7 +625,7 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                         DagOp::Interpolated { .. } => match &prepared[r] {
                             PreparedNode::FullVolume(buf) => buf[col_base],
                             PreparedNode::InterpolatedCoarse(pi) => {
-                                pi.eval_packet8(iz, ix, 0, size_y)[0]
+                                pi.eval_packet8(col_idx, 0, size_y)[0]
                             }
                             _ => 0.0,
                         },
@@ -650,7 +680,7 @@ pub fn eval_compiled_dag(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
                         let out_pkt: [f32; 8] = match &dag.insts[r].op {
                             DagOp::Interpolated { .. } => match &prepared[r] {
                                 PreparedNode::InterpolatedCoarse(pi) => {
-                                    pi.eval_packet8(iz, ix, iy0, size_y)
+                                    pi.eval_packet8(col_idx, iy0, size_y)
                                 }
                                 PreparedNode::FullVolume(buf) => {
                                     let mut p = [0.0f32; 8];
