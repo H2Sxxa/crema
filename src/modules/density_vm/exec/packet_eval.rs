@@ -103,6 +103,13 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
                         &columns[base..base + layers.len()],
                     )
                 }
+                PreparedNode::FullVolume(buf) => {
+                    let mut p = [0.0f32; 8];
+                    for lane in 0..8 {
+                        p[lane] = buf[col_base + (iy0 + lane).min(max_y)];
+                    }
+                    p
+                }
                 _ => {
                     let mut p = [0.0f32; 8];
                     for lane in 0..8 {

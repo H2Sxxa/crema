@@ -322,11 +322,18 @@ pub(super) fn prepare_nodes<'a>(
                 xz_scale,
                 y_scale,
             } if !inst.y_invariant && !layers.is_empty() => {
-                prepared.push(PreparedNode::NoiseStack(PreparedNoiseStack::prepare(
+                let stack = PreparedNoiseStack::prepare(
                     layers,
                     grid,
                     NoiseScale::new(*xz_scale, *y_scale, 1.0),
-                )));
+                );
+                if total <= 2048 {
+                    let mut buf = vec![0.0f32; total];
+                    stack.eval_volume(&mut buf, grid);
+                    prepared.push(PreparedNode::FullVolume(buf));
+                } else {
+                    prepared.push(PreparedNode::NoiseStack(stack));
+                }
             }
             DagOp::Beardifier => match beardifier {
                 Some(data) => {

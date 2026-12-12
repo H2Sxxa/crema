@@ -96,6 +96,19 @@ impl<'a> PreparedNoiseStack<'a> {
         }
     }
 
+    /// Evaluates the stack over a full volume using the fused column kernel.
+    pub(crate) fn eval_volume(&self, dst: &mut [f32], grid: VolumeGrid) {
+        let size_x = grid.size.x;
+        let size_y = grid.size.y;
+        let total = grid.total();
+        if total == 0 || dst.len() < total || size_y == 0 {
+            return;
+        }
+        for (col_idx, col) in dst[..total].chunks_exact_mut(size_y).enumerate() {
+            super::column::eval_prepared_column(&self.layers, self.use_avx2, size_x, col_idx, col);
+        }
+    }
+
     #[inline(always)]
     fn eval_packet8_inner(
         &self,
