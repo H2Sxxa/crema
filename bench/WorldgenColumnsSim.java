@@ -99,8 +99,34 @@ public final class WorldgenColumnsSim {
                 options.chunks * options.chunks,
                 options.columns * options.columns, mismatches);
 
+        if (options.verifyTimed) {
+            int timedMismatches = 0;
+            int timedChunks = 0;
+            for (int round = -options.warmup; round < options.rounds; round++) {
+                for (int set = 0; set < 2; set++) {
+                    for (Case test : createCases(
+                            randomState, settings, fluidPicker, options.chunks,
+                            options.columns, options.beardifier, round, set)) {
+                        timedMismatches += test.verifyFull();
+                        for (int index = 0; index < test.columnVolumes.size(); index++) {
+                            timedMismatches += test.verifyColumn(index);
+                        }
+                    }
+                    timedChunks += options.chunks * options.chunks;
+                }
+            }
+            System.out.printf(
+                    "timed-coordinate parity: %d chunks, %d mismatches%n",
+                    timedChunks, timedMismatches);
+            if (timedMismatches != 0) {
+                throw new IllegalStateException(
+                        "timed-coordinate parity mismatches: " + timedMismatches);
+            }
+            return;
+        }
+
         for (int i = 0; i < options.warmup; i++) {
-            runRound(randomState, settings, fluidPicker, options);
+            runRound(randomState, settings, fluidPicker, options, -(i + 1));
         }
 
         double[] javaColumns = new double[options.rounds];
@@ -108,7 +134,8 @@ public final class WorldgenColumnsSim {
         double[] javaWithFull = new double[options.rounds];
         double[] nativeWithFull = new double[options.rounds];
         for (int round = 0; round < options.rounds; round++) {
-            double[] result = runRound(randomState, settings, fluidPicker, options);
+            double[] result = runRound(
+                    randomState, settings, fluidPicker, options, options.warmup + round);
             javaColumns[round] = result[0];
             nativeColumns[round] = result[1];
             javaWithFull[round] = result[2];
@@ -145,7 +172,7 @@ public final class WorldgenColumnsSim {
             BeardifierMode beardifierMode) throws Exception {
         int mismatches = 0;
         for (Case test : createCases(
-                randomState, settings, fluidPicker, chunks, columns, beardifierMode)) {
+                randomState, settings, fluidPicker, chunks, columns, beardifierMode, 0, 0)) {
             mismatches += test.verifyFull();
             for (int index = 0; index < test.columnVolumes.size(); index++) {
                 mismatches += test.verifyColumn(index);
@@ -158,24 +185,34 @@ public final class WorldgenColumnsSim {
             RandomState randomState,
             NoiseGeneratorSettings settings,
             Aquifer.FluidPicker fluidPicker,
-            Options options) throws Exception {
-        List<Case> cases = createCases(
+            Options options,
+            int round) throws Exception {
+        List<Case> columnCases = createCases(
                 randomState, settings, fluidPicker, options.chunks, options.columns,
-                options.beardifier);
+                options.beardifier, round, 0);
+        List<Case> fullCases = createCases(
+                randomState, settings, fluidPicker, options.chunks, options.columns,
+                options.beardifier, round, 1);
         double javaColumns = 0.0;
         double nativeColumns = 0.0;
         double javaWithFull = 0.0;
         double nativeWithFull = 0.0;
-        for (int i = 0; i < cases.size(); i++) {
-            Case test = cases.get(i);
+        for (int i = 0; i < columnCases.size(); i++) {
+            Case test = columnCases.get(i);
             if ((i & 1) == 0) {
                 javaColumns += test.timeColumns(false);
                 nativeColumns += test.timeColumns(true);
-                javaWithFull += test.timeFullAndColumns(false);
-                nativeWithFull += test.timeFullAndColumns(true);
             } else {
                 nativeColumns += test.timeColumns(true);
                 javaColumns += test.timeColumns(false);
+            }
+        }
+        for (int i = 0; i < fullCases.size(); i++) {
+            Case test = fullCases.get(i);
+            if ((i & 1) == 0) {
+                javaWithFull += test.timeFullAndColumns(false);
+                nativeWithFull += test.timeFullAndColumns(true);
+            } else {
                 nativeWithFull += test.timeFullAndColumns(true);
                 javaWithFull += test.timeFullAndColumns(false);
             }
@@ -189,11 +226,14 @@ public final class WorldgenColumnsSim {
             Aquifer.FluidPicker fluidPicker,
             int chunks,
             int columns,
-            BeardifierMode beardifierMode) throws Exception {
+            BeardifierMode beardifierMode,
+            int round,
+            int set) throws Exception {
         List<Case> cases = new ArrayList<>();
         int half = chunks / 2;
-        for (int cz = -half; cz < chunks - half; cz++) {
-            for (int cx = -half; cx < chunks - half; cx++) {
+        int origin = (round * 2 + set) * (chunks + 1);
+        for (int cz = -half + origin; cz < chunks - half + origin; cz++) {
+            for (int cx = -half + origin; cx < chunks - half + origin; cx++) {
                 cases.add(Case.create(
                         randomState, settings, fluidPicker, cx, cz, columns, beardifierMode));
             }
@@ -459,6 +499,7 @@ public final class WorldgenColumnsSim {
         int rounds = 5;
         int warmup = 2;
         BeardifierMode beardifier = BeardifierMode.PROBE;
+        boolean verifyTimed;
 
         static Options parse(String[] args) {
             Options options = new Options();
@@ -477,6 +518,8 @@ public final class WorldgenColumnsSim {
                     options.beardifier = BeardifierMode.valueOf(
                             arg.substring("--beardifier=".length())
                                     .toUpperCase(java.util.Locale.ROOT));
+                } else if (arg.equals("--verify-rounds")) {
+                    options.verifyTimed = true;
                 } else {
                     throw new IllegalArgumentException("unknown argument: " + arg);
                 }

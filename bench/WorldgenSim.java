@@ -108,7 +108,7 @@ public final class WorldgenSim {
         boolean nativeAvailable = options.mode != Mode.JAVA;
         List<Chunk> chunks = createChunks(
                 randomState, settings, fluidPicker, options.chunks, nativeAvailable,
-                options.beardifier);
+                options.beardifier, 0);
         for (Chunk chunk : chunks) {
             if (nativeAvailable) {
                 nativeAvailable &= chunk.nativeSlot >= 0 || chunk.nativeSlot == -3;
@@ -134,10 +134,38 @@ public final class WorldgenSim {
             System.out.println("parity: " + chunks.size() + " chunks, " + mismatches + " mismatches");
         }
 
+        if (options.verifyTimed) {
+            if (!nativeAvailable) {
+                System.out.println("timed-coordinate parity: native unavailable");
+                return;
+            }
+            int timedMismatches = 0;
+            int timedChunks = 0;
+            for (int round = -options.warmup; round < options.rounds; round++) {
+                List<Chunk> check = createChunks(
+                        randomState, settings, fluidPicker, options.chunks, true,
+                        options.beardifier, round);
+                for (Chunk chunk : check) {
+                    chunk.sampleJava();
+                    chunk.sampleNative();
+                    timedMismatches += chunk.verify();
+                }
+                timedChunks += check.size();
+            }
+            System.out.printf(
+                    "timed-coordinate parity: %d chunks, %d mismatches%n",
+                    timedChunks, timedMismatches);
+            if (timedMismatches != 0) {
+                throw new IllegalStateException(
+                        "timed-coordinate parity mismatches: " + timedMismatches);
+            }
+            return;
+        }
+
         for (int i = 0; i < options.warmup; i++) {
             List<Chunk> fresh = createChunks(
                     randomState, settings, fluidPicker, options.chunks, nativeAvailable,
-                    options.beardifier);
+                    options.beardifier, -(i + 1));
             for (Chunk chunk : fresh) {
                 chunk.sampleJava();
                 if (nativeAvailable) {
@@ -165,7 +193,7 @@ public final class WorldgenSim {
         for (int round = 0; round < options.rounds; round++) {
             List<Chunk> fresh = createChunks(
                     randomState, settings, fluidPicker, options.chunks, nativeAvailable,
-                    options.beardifier);
+                    options.beardifier, options.warmup + round);
             for (int i = 0; i < fresh.size(); i++) {
                 Chunk chunk = fresh.get(i);
                 javaPerChunk[i] += chunk.timeJava();
@@ -193,11 +221,11 @@ public final class WorldgenSim {
             for (int i = 0; i < options.warmup; i++) {
                 runBatch(pool, createChunks(
                         randomState, settings, fluidPicker, options.chunks, nativeAvailable,
-                        options.beardifier), false);
+                        options.beardifier, -(i + 1)), false);
                 if (nativeAvailable) {
                     runBatch(pool, createChunks(
                             randomState, settings, fluidPicker, options.chunks, nativeAvailable,
-                            options.beardifier), true);
+                            options.beardifier, -(i + 1)), true);
                 }
             }
             double[] javaBatchMs = measureBatches(
@@ -230,7 +258,7 @@ public final class WorldgenSim {
         for (int round = 0; round < options.rounds; round++) {
             List<Chunk> fresh = createChunks(
                     randomState, settings, fluidPicker, options.chunks, nativeAvailable,
-                    options.beardifier);
+                    options.beardifier, options.warmup + round);
             long start = System.nanoTime();
             runBatch(pool, fresh, nativeMode);
             batches[round] = (System.nanoTime() - start) / 1_000_000.0;
@@ -307,11 +335,13 @@ public final class WorldgenSim {
             Aquifer.FluidPicker fluidPicker,
             int count,
             boolean withNative,
-            BeardifierMode beardifierMode) throws Exception {
+            BeardifierMode beardifierMode,
+            int round) throws Exception {
         List<Chunk> chunks = new ArrayList<>();
         int half = count / 2;
-        for (int cz = -half; cz < count - half; cz++) {
-            for (int cx = -half; cx < count - half; cx++) {
+        int origin = round * (count + 1);
+        for (int cz = -half + origin; cz < count - half + origin; cz++) {
+            for (int cx = -half + origin; cx < count - half + origin; cx++) {
                 Chunk chunk = Chunk.create(
                         randomState, settings, fluidPicker, cx, cz, beardifierMode);
                 if (withNative) {
@@ -436,6 +466,7 @@ public final class WorldgenSim {
         BeardifierMode beardifier = BeardifierMode.EMPTY;
         boolean diagnose;
         boolean noParity;
+        boolean verifyTimed;
         String dumpName;
 
         static Options parse(String[] args) {
@@ -462,6 +493,8 @@ public final class WorldgenSim {
                     options.diagnose = true;
                 } else if (arg.equals("--no-parity")) {
                     options.noParity = true;
+                } else if (arg.equals("--verify-timed")) {
+                    options.verifyTimed = true;
                 } else if (arg.startsWith("--dump-name=")) {
                     options.dumpName = arg.substring("--dump-name=".length());
                 } else {

@@ -398,6 +398,10 @@ Five bit-exact follow-ups on the staged density path:
 | columns only, 8x8 | 8.807 ms/chunk | **1.408 ms/chunk** | **6.26x** | 0 mismatches (256 x 64) |
 | full volume + columns, 8x8 | 12.687 ms/chunk | **1.453 ms/chunk** | **8.73x** | 0 mismatches (256 x 64) |
 
+The two column rows above share one `DensitySampler.Bound` per case, so
+column-only timing warmed the subsequent full-volume path. They are superseded
+by the isolated measurements in 2.11.
+
 Native 16-thread throughput is **11,159 chunks/s** (up from 7,090 in 2.9); the
 single-thread median falls from 1.506 to 0.897-0.903 ms/chunk. The intermediate
 steps measured 1.082 ms/chunk after grouped interpolation, 0.940 after coarse
@@ -412,6 +416,50 @@ slice trees through the prepared path instead of scalar point sampling
 (0.960 ms, worse). The 16-thread number is dominated by chunk-level scheduling
 and the Java-side harness, so the single-thread gain only shows up as a small
 throughput movement.
+
+### 2.11 Fresh-coordinate benchmarking and column cache isolation (2026-12-13)
+
+The earlier harness reused the same chunk coordinates every round and shared one
+`DensitySampler.Bound` between a case's column-only and full+column timings.
+Both Java `NoiseChunk` samplers and Crema's prepared coarse lattices cache by
+chunk/sampler identity, so later rounds could hit state warmed by earlier ones.
+The effect is visible in 2.10: `full volume + columns` reported 1.453 ms/chunk
+while `columns only` reported 1.408 ms/chunk, even though a full volume alone
+costs about 0.90 ms. That row is superseded by the measurements below.
+
+Changes in `bench/WorldgenSim.java` and `bench/WorldgenColumnsSim.java`:
+
+- Each round uses a non-overlapping chunk origin (`round * (chunks + 1)`), so
+  warmup and timed rounds never reuse a coordinate.
+- Column-only and full+column cases use separate `Case` objects, `Bound`s, and
+  coordinate regions, so neither measurement warms the other.
+- New `--verify-timed` (full volume) and `--verify-rounds` (columns) modes run
+  parity over exactly the coordinates used by warmup and timed rounds, then exit
+  without timing. They cover negative origins as well as the large positive
+  origins reached by later rounds.
+
+Tables report the median of three independent processes per row. Timed
+coordinates were verified separately: **2816 full chunks** and **320 chunks x
+64 columns**, 0 mismatches above `1e-4`.
+
+| Workload | Java ms/chunk | Native ms/chunk | Speedup | Native chunks/s |
+|---|---:|---:|---:|---:|
+| full volume, 1 thread | 3.421 | **0.918** | **3.73x** | 1,089 |
+| full volume, 16 threads | 0.593 | **0.097** | **6.11x** | 10,309 |
+| columns only, 8x8 | 9.465 | **1.136** | **8.33x** | 880 |
+| full volume + columns, 8x8 | 13.649 | **2.030** | **6.72x** | 493 |
+
+The column rows use `4x4` chunks. `full+columns` native minus `columns-only`
+native is `0.894 ms/chunk`, matching the `0.90 ms/chunk` single-thread
+full-volume number. This additivity confirms that the 2.10 anomaly was cache
+carry-over rather than a real algorithmic win. Process-to-process Java medians
+varied by about `±15%` at 16 threads (`0.525-0.673 ms/chunk`), while native
+stayed within `3%`; the 16-thread speedup range across process pairs was
+`5.4-6.9x`.
+
+An isolated `--verify-timed` run also compiles the current real Overworld
+`finalDensity` DAG as 16 ops (1 2D-hoisted, 5 interpolated, 1 x64-JIT kernel)
+with no fallback nodes. These remain density-stage numbers, not end-to-end CPS.
 
 ---
 
