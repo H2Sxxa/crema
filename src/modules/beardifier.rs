@@ -420,6 +420,160 @@ fn get_beard_contribution(dx: i32, dy: i32, dz: i32, dy_arg: i32, kernel: &[f32]
     factor * kernel[((kernel_z * 24 + kernel_x) * 24 + kernel_y) as usize]
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_bury_lanes_avx2(out: &mut [f32], y0: i32, ground_y: i32, dx: f32, dz: f32) {
+    use std::arch::x86_64::{
+        _CMP_LT_OQ, _mm256_add_ps, _mm256_and_ps, _mm256_cmp_ps, _mm256_div_ps, _mm256_loadu_ps,
+        _mm256_mul_ps, _mm256_set1_ps, _mm256_setr_ps, _mm256_sqrt_ps, _mm256_storeu_ps,
+        _mm256_sub_ps,
+    };
+
+    let x2 = _mm256_set1_ps(dx * dx);
+    let z2 = _mm256_set1_ps(dz * dz);
+    let half = _mm256_set1_ps(0.5);
+    let limit = _mm256_set1_ps(36.0);
+    let one = _mm256_set1_ps(1.0);
+    let six = _mm256_set1_ps(6.0);
+    let lanes = _mm256_setr_ps(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
+    let mut i = 0usize;
+    while i + 8 <= out.len() {
+        let base = _mm256_set1_ps((y0 + i as i32 - ground_y) as f32);
+        let dy = _mm256_add_ps(base, lanes);
+        let dy2 = _mm256_mul_ps(_mm256_mul_ps(dy, half), _mm256_mul_ps(dy, half));
+        let ds = _mm256_add_ps(_mm256_add_ps(x2, dy2), z2);
+        let inside = _mm256_cmp_ps(ds, limit, _CMP_LT_OQ);
+        let value = _mm256_sub_ps(one, _mm256_div_ps(_mm256_sqrt_ps(ds), six));
+        let contrib = _mm256_and_ps(value, inside);
+        let current = unsafe { _mm256_loadu_ps(out.as_ptr().add(i)) };
+        unsafe { _mm256_storeu_ps(out.as_mut_ptr().add(i), _mm256_add_ps(current, contrib)) };
+        i += 8;
+    }
+    for lane in i..out.len() {
+        let dy = y0 + lane as i32 - ground_y;
+        out[lane] += get_bury_contribution(dx, dy as f32 / 2.0, dz);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_beard_lanes_avx2(
+    out: &mut [f32],
+    y0: i32,
+    ground_y: i32,
+    dx: i32,
+    dz: i32,
+    kernel: &[f32],
+    kernel_y0: usize,
+    scale: f32,
+) {
+    use std::arch::x86_64::{
+        _mm256_add_ps, _mm256_castpd_si256, _mm256_castps128_ps256, _mm256_castps256_ps128,
+        _mm256_castsi256_pd, _mm256_cvtpd_ps, _mm256_cvtps_pd, _mm256_div_ps,
+        _mm256_extractf128_ps, _mm256_insertf128_ps, _mm256_loadu_ps, _mm256_mul_pd, _mm256_mul_ps,
+        _mm256_set1_epi64x, _mm256_set1_pd, _mm256_set1_ps, _mm256_setr_ps, _mm256_srli_epi64,
+        _mm256_storeu_ps, _mm256_sub_epi64, _mm256_sub_pd, _mm256_xor_ps,
+    };
+
+    let x2 = dx as f32 * dx as f32;
+    let z2 = dz as f32 * dz as f32;
+    let half_offset = _mm256_set1_ps(0.5);
+    let sign = _mm256_set1_ps(-0.0);
+    let two = _mm256_set1_ps(2.0);
+    let magic = _mm256_set1_epi64x(0x5fe6_eb50_c7b5_37aa_u64 as i64);
+    let three_halves = _mm256_set1_pd(1.5);
+    let half_d = _mm256_set1_pd(0.5);
+    let lanes = _mm256_setr_ps(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
+    let scale_v = _mm256_set1_ps(scale);
+
+    let quake = |value: std::arch::x86_64::__m256d| {
+        let bits = _mm256_castpd_si256(value);
+        let estimate = _mm256_castsi256_pd(_mm256_sub_epi64(magic, _mm256_srli_epi64(bits, 1)));
+        let half = _mm256_mul_pd(half_d, value);
+        let correction = _mm256_mul_pd(_mm256_mul_pd(half, estimate), estimate);
+        _mm256_mul_pd(estimate, _mm256_sub_pd(three_halves, correction))
+    };
+
+    let mut i = 0usize;
+    while i + 8 <= out.len() {
+        let base = _mm256_set1_ps((y0 + i as i32 - ground_y) as f32);
+        let half_y = _mm256_add_ps(_mm256_add_ps(base, lanes), half_offset);
+        let ds = _mm256_add_ps(
+            _mm256_add_ps(_mm256_set1_ps(x2), _mm256_mul_ps(half_y, half_y)),
+            _mm256_set1_ps(z2),
+        );
+        let value = _mm256_div_ps(ds, two);
+        let lo = quake(_mm256_cvtps_pd(_mm256_castps256_ps128(value)));
+        let hi = quake(_mm256_cvtps_pd(_mm256_extractf128_ps(value, 1)));
+        let inv = _mm256_insertf128_ps(
+            _mm256_castps128_ps256(_mm256_cvtpd_ps(lo)),
+            _mm256_cvtpd_ps(hi),
+            1,
+        );
+        let factor = _mm256_div_ps(_mm256_mul_ps(_mm256_xor_ps(half_y, sign), inv), two);
+        let kernel_v = unsafe { _mm256_loadu_ps(kernel.as_ptr().add(kernel_y0 + i)) };
+        let contrib = _mm256_mul_ps(_mm256_mul_ps(factor, kernel_v), scale_v);
+        let current = unsafe { _mm256_loadu_ps(out.as_ptr().add(i)) };
+        unsafe { _mm256_storeu_ps(out.as_mut_ptr().add(i), _mm256_add_ps(current, contrib)) };
+        i += 8;
+    }
+    for lane in i..out.len() {
+        let dy = y0 + lane as i32 - ground_y;
+        out[lane] += get_beard_contribution(dx, dy, dz, dy, kernel) * scale;
+    }
+}
+
+#[inline]
+fn add_bury_range(out: &mut [f32], y0: i32, ground_y: i32, dx: f32, dz: f32, step_y: i32) {
+    #[cfg(target_arch = "x86_64")]
+    if step_y == 1 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: runtime feature check confirmed AVX2 support.
+        unsafe { add_bury_lanes_avx2(out, y0, ground_y, dx, dz) };
+        return;
+    }
+    for (lane, value) in out.iter_mut().enumerate() {
+        let dy = y0 + (lane as i32).wrapping_mul(step_y) - ground_y;
+        *value += get_bury_contribution(dx, dy as f32 / 2.0, dz);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn add_beard_range(
+    out: &mut [f32],
+    y0: i32,
+    ground_y: i32,
+    dx: i32,
+    dz: i32,
+    kernel: &[f32],
+    kernel_base: i32,
+    step_y: i32,
+    scale: f32,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if step_y == 1 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: runtime feature check confirmed AVX2 support.
+        unsafe {
+            add_beard_lanes_avx2(
+                out,
+                y0,
+                ground_y,
+                dx,
+                dz,
+                kernel,
+                (kernel_base + (y0 - ground_y) + 12) as usize,
+                scale,
+            );
+        }
+        return;
+    }
+    for (lane, value) in out.iter_mut().enumerate() {
+        let by = y0 + (lane as i32).wrapping_mul(step_y);
+        let dy = by - ground_y;
+        *value += get_beard_contribution(dx, dy, dz, dy, kernel) * scale;
+    }
+}
+
 #[inline]
 fn floor_div(value: i32, divisor: i32) -> i32 {
     let quotient = value / divisor;
@@ -546,13 +700,16 @@ fn write_volume(
                         ) else {
                             continue;
                         };
-                        let dx = dx as f32;
-                        let dz = dz as f32;
-                        for yi in y_lo..=y_hi {
-                            let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
-                            let dy = block_y.wrapping_sub(ground_y);
-                            dst[column + yi] += get_bury_contribution(dx, dy as f32 / 2.0, dz);
-                        }
+                        let start = column + y_lo;
+                        let end = column + y_hi + 1;
+                        add_bury_range(
+                            &mut dst[start..end],
+                            min_y + (y_lo as i32).wrapping_mul(step_y),
+                            ground_y,
+                            dx as f32,
+                            dz as f32,
+                            step_y,
+                        );
                     }
                     BEARD_THIN => {
                         if !(0..24).contains(&(dx + 12)) || !(0..24).contains(&(dz + 12)) {
@@ -568,12 +725,20 @@ fn write_volume(
                         ) else {
                             continue;
                         };
-                        for yi in y_lo..=y_hi {
-                            let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
-                            let dy = block_y.wrapping_sub(ground_y);
-                            dst[column + yi] +=
-                                get_beard_contribution(dx, dy, dz, dy, kernel) * 0.8;
-                        }
+                        let kernel_base = ((dz + 12) * 24 + (dx + 12)) * 24;
+                        let start = column + y_lo;
+                        let end = column + y_hi + 1;
+                        add_beard_range(
+                            &mut dst[start..end],
+                            min_y + (y_lo as i32).wrapping_mul(step_y),
+                            ground_y,
+                            dx,
+                            dz,
+                            kernel,
+                            kernel_base,
+                            step_y,
+                            0.8,
+                        );
                     }
                     BEARD_BOX => {
                         if !(0..24).contains(&(dx + 12)) || !(0..24).contains(&(dz + 12)) {
@@ -652,11 +817,20 @@ fn write_volume(
                 ) else {
                     continue;
                 };
-                for yi in y_lo..=y_hi {
-                    let block_y = min_y.wrapping_add((yi as i32).wrapping_mul(step_y));
-                    let dy = block_y.wrapping_sub(junction.source_ground_y);
-                    dst[column + yi] += get_beard_contribution(dx, dy, dz, dy, kernel) * 0.4;
-                }
+                let kernel_base = ((dz + 12) * 24 + (dx + 12)) * 24;
+                let start = column + y_lo;
+                let end = column + y_hi + 1;
+                add_beard_range(
+                    &mut dst[start..end],
+                    min_y + (y_lo as i32).wrapping_mul(step_y),
+                    junction.source_ground_y,
+                    dx,
+                    dz,
+                    kernel,
+                    kernel_base,
+                    step_y,
+                    0.4,
+                );
             }
         }
     }
