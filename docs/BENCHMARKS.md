@@ -321,6 +321,28 @@ Native 16-thread throughput is **6,175-6,471 chunks/s**. The gain over 2.6 is
 small in the end-to-end numbers (about 1%), but the path is bit-exact and
 removes the scalar square-root/approximation work from the full-column probe.
 
+### 2.8 Nested sub-DAG scheduling and noise table trim (2026-12-13)
+
+Two bit-exact follow-ups to 2.7:
+
+- `reorder_for_jit` now runs on nested `Interpolated` and `Spline` sub-DAGs,
+  not only the top-level volume DAG. The 118-op main `Interpolated` sub-DAG and
+  every `Slice` sub-DAG previously kept reflective source order, leaving short
+  scalar runs between interpolations that the JIT could not fuse.
+- The per-layer Y-lattice stack no longer materializes a 4 KB `gy_pair` table.
+  Y gradients are derived from `GRAD_YF[h]` using the hash indices already
+  computed for the permutation lookup; `p16` stays one packed u16 pair per
+  layer.
+
+| Workload | Java | Native | Speedup | Parity |
+|---|---:|---:|---:|---:|
+| full volume, 1 thread | 3.39-3.43 ms/chunk | **1.638-1.658 ms/chunk** | **2.04-2.10x** | 0 mismatches (256 chunks) |
+| full volume, 16 threads | 0.545-0.596 ms/chunk | **0.150-0.159 ms/chunk** | **3.63-3.74x** | 0 mismatches (256 chunks) |
+
+Native 16-thread throughput is **6,277-6,651 chunks/s**. The single-thread
+staged result is 1.684 ms/chunk before this round, 1.642-1.646 ms/chunk after
+sub-DAG reordering, and 1.638-1.658 ms/chunk after the table trim.
+
 ---
 
 ## 3. Native Engine Verification (`cargo test --lib native_kernel_tests`)
