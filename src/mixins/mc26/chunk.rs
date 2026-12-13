@@ -76,6 +76,45 @@ pub mod mc26_paletted_count_mixin {
     }
 }
 
+#[mocha_class(pkg!("mixin/mc26/PalettedReencodeMixin"))]
+#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
+pub mod mc26_paletted_reencode_mixin {
+    use crate::bindings::mixin::{
+        At, CallbackInfoReturnable, Inject, Mixin, MojmapBitStorage, MojmapPalette,
+    };
+    use crate::config::CremaConfig;
+    use crate::modules::bitstorage;
+    use mocha_jvm::Object;
+
+    pub fn new() {}
+
+    #[annotate(Inject {
+        method: &["reencodeContents(Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;Lnet/minecraft/world/level/chunk/Palette;)[I"],
+        at: vec![At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    fn crema_reencode_contents(
+        storage: MojmapBitStorage,
+        old_palette: MojmapPalette,
+        new_palette: MojmapPalette,
+        cir: CallbackInfoReturnable,
+    ) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::bitstorage_enabled() {
+                let remapped: Object = bitstorage::reencode_paletted_contents_object(
+                    storage,
+                    old_palette,
+                    new_palette,
+                );
+                if remapped != null {
+                    CallbackInfoReturnable::set_return_value(cir, remapped);
+                }
+            }
+        }
+    }
+}
+
 #[mocha_class(pkg!("mixin/mc26/HeightmapPrimeMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.world.level.levelgen.Heightmap"] })]
 pub mod mc26_heightmap_prime_mixin {
