@@ -462,6 +462,27 @@ pub mod mc26_biome_source_mixin {
     pub fn new() {}
 
     #[annotate(Inject {
+        method: &["createResolver(Lnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/world/level/biome/BiomeResolver;"],
+        at: vec![At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_create_point_resolver(
+        &self,
+        sampler: McClimateSampler,
+        cir: CallbackInfoReturnable,
+    ) {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::biome_enabled() {
+                let resolver: Object = biome::create_point_biome_resolver_object(self, sampler);
+                if resolver != null {
+                    CallbackInfoReturnable::set_return_value(cir, resolver);
+                }
+            }
+        }
+    }
+
+    #[annotate(Inject {
         method: &["createResolverForChunk(Lnet/minecraft/world/level/biome/Climate$Sampler;IIIIII)Lnet/minecraft/world/level/biome/BiomeResolver;"],
         at: vec![At("HEAD")],
         cancellable: true,

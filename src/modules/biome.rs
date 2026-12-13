@@ -24,11 +24,14 @@ use crate::bindings::mc::{
     McDensitySamplerBound, McDensityVolume, McHolder, McMultiNoiseBiomeSource,
 };
 use crate::config::CremaModule;
+use crate::modules::density_vm::{self, CompiledDag};
 use crate::package::{pkg, root};
 use crate::stats;
 
 const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
 static ENGINE_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
+const ENGINE_POINT_BIOME_RESOLVER: &str = pkg!("engine/CremaPointBiomeResolver");
+static ENGINE_POINT_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
 
 /// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
 /// for O(1) zero-JNI, zero-allocation chunk biome lookup.
@@ -75,6 +78,135 @@ pub mod chunk_biome_resolver {
         let idx: i32 =
             ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y + (y - self.min_y);
         self.palette[self.indices[idx]]
+    }
+}
+
+/// Pure-JVM `BiomeResolver` for carvers and other sparse point queries.
+///
+/// Each query enters native code once: the six climate samplers and the flat
+/// BVH are resolved there, with the Java sampler used only as a fallback.
+#[mocha_class(ENGINE_POINT_BIOME_RESOLVER, implements = [McBiomeResolver])]
+pub mod point_biome_resolver {
+    use crate::bindings::mc::{
+        McBiomeResolver, McClimateSampler, McHolder, McMultiNoiseBiomeSource,
+    };
+
+    pub struct Fields {
+        source: McMultiNoiseBiomeSource,
+        sampler: McClimateSampler,
+    }
+
+    pub fn new(source: McMultiNoiseBiomeSource, sampler: McClimateSampler) {
+        this.source = source;
+        this.sampler = sampler;
+    }
+
+    #[rename("getNoiseBiome")]
+    pub fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
+        let holder: McHolder =
+            super::resolve_point_biome_object(this.source, this.sampler, x, y, z);
+        holder
+    }
+}
+
+struct PointClimatePlan {
+    source: GlobalRef,
+    sampler: GlobalRef,
+    bvh: Arc<FlatBiomeBvh>,
+    palette: GlobalRef,
+    dims: [Arc<CompiledDag>; 6],
+}
+
+thread_local! {
+    static POINT_CLIMATE_PLAN: RefCell<Option<Arc<PointClimatePlan>>> = const { RefCell::new(None) };
+}
+
+fn build_point_climate_plan(
+    env: &mut JNIEnv<'_>,
+    source: &JObject<'_>,
+    sampler: &JObject<'_>,
+) -> Result<Option<PointClimatePlan>, NativeError> {
+    let param_list = McMultiNoiseBiomeSource::parameters(env, source)?;
+    if param_list.is_null() {
+        return Ok(None);
+    }
+    let Some((bvh, palette)) = get_or_compile_biome_bvh(env, &param_list)? else {
+        return Ok(None);
+    };
+
+    let bounds = [
+        McClimateSampler::temperature(env, sampler)?,
+        McClimateSampler::humidity(env, sampler)?,
+        McClimateSampler::continentalness(env, sampler)?,
+        McClimateSampler::erosion(env, sampler)?,
+        McClimateSampler::depth(env, sampler)?,
+        McClimateSampler::weirdness(env, sampler)?,
+    ];
+    let mut dims = Vec::with_capacity(6);
+    for bound in &bounds {
+        let bound_sampler = McDensitySamplerBound::sampler(env, bound)?;
+        let context = McDensitySamplerBound::context(env, bound)?;
+        let Some(dag) = density_vm::compile_point_kernel(env, &bound_sampler, &context)? else {
+            return Ok(None);
+        };
+        dims.push(dag);
+    }
+    let dims: [Arc<CompiledDag>; 6] = match dims.try_into() {
+        Ok(dims) => dims,
+        Err(_) => return Ok(None),
+    };
+
+    Ok(Some(PointClimatePlan {
+        source: env.new_global_ref(source)?,
+        sampler: env.new_global_ref(sampler)?,
+        bvh,
+        palette,
+        dims,
+    }))
+}
+
+fn get_point_climate_plan(
+    env: &mut JNIEnv<'_>,
+    source: &JObject<'_>,
+    sampler: &JObject<'_>,
+) -> Result<Option<Arc<PointClimatePlan>>, NativeError> {
+    if let Some(plan) = POINT_CLIMATE_PLAN.with(|cell| cell.borrow().clone()) {
+        if env.is_same_object(plan.source.as_obj(), source)?
+            && env.is_same_object(plan.sampler.as_obj(), sampler)?
+        {
+            return Ok(Some(plan));
+        }
+    }
+
+    let Some(plan) = build_point_climate_plan(env, source, sampler)? else {
+        return Ok(None);
+    };
+    let plan = Arc::new(plan);
+    POINT_CLIMATE_PLAN.with(|cell| *cell.borrow_mut() = Some(plan.clone()));
+    Ok(Some(plan))
+}
+
+fn fallback_point_biome<'local>(
+    env: &mut JNIEnv<'local>,
+    source: &JObject<'_>,
+    sampler: &JObject<'_>,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Result<JObject<'local>, NativeError> {
+    let target = McClimateSampler::sample(env, sampler, x, y, z)?;
+    McMultiNoiseBiomeSource::get_noise_biome(env, source, &target)
+}
+
+#[inline]
+fn biome_avx2_enabled() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
     }
 }
 
@@ -570,6 +702,134 @@ fn get_or_compile_biome_bvh(
     })?;
 
     Ok(Some((entry.bvh, entry.palette_arr_ref)))
+}
+
+#[mocha_native(class = pkg!("engine/BiomeNative"))]
+pub fn create_point_biome_resolver_object(
+    ctx: &mut NativeContext,
+    source_obj: JvmObject,
+    sampler_obj: JvmObject,
+) -> Result<JvmObject, NativeError> {
+    if !CremaModule::Biome.is_enabled() {
+        return Ok(JvmObject::null());
+    }
+    let mut env = ctx.env()?;
+    let result = source_obj.with_jobject(|source| {
+        sampler_obj.with_jobject(|sampler| {
+            if source.is_null() || sampler.is_null() {
+                return Ok::<_, NativeError>(JObject::null());
+            }
+            if get_point_climate_plan(&mut env, source, sampler)?.is_none() {
+                return Ok(JObject::null());
+            }
+            let resolver_cls = ENGINE_POINT_BIOME_RESOLVER_CLASS
+                .get(&mut env, ENGINE_POINT_BIOME_RESOLVER)?;
+            let resolver = env.new_object(
+                resolver_cls,
+                "(Lnet/minecraft/world/level/biome/MultiNoiseBiomeSource;Lnet/minecraft/world/level/biome/Climate$Sampler;)V",
+                &[JValue::Object(source), JValue::Object(sampler)],
+            )?;
+            Ok(resolver)
+        })
+    });
+
+    match result {
+        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
+        Ok(_) => Ok(JvmObject::null()),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(JvmObject::null())
+        }
+    }
+}
+
+fn resolve_point_biome_native<'local>(
+    env: &mut JNIEnv<'local>,
+    source: &JObject<'_>,
+    sampler: &JObject<'_>,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Result<Option<JObject<'local>>, NativeError> {
+    let Some(plan) = get_point_climate_plan(env, source, sampler)? else {
+        return Ok(None);
+    };
+
+    let block_x = x << 2;
+    let block_y = y << 2;
+    let block_z = z << 2;
+    let mut values = [0.0f32; 6];
+    for (index, dag) in plan.dims.iter().enumerate() {
+        let Some(value) = density_vm::eval_compiled_point(dag, block_x, block_y, block_z) else {
+            return Ok(None);
+        };
+        values[index] = value;
+    }
+
+    let target = [
+        quantize_coord(values[0]),
+        quantize_coord(values[1]),
+        quantize_coord(values[2]),
+        quantize_coord(values[3]),
+        quantize_coord(values[4]),
+        quantize_coord(values[5]),
+        0,
+    ];
+    let mut last_leaf = 0usize;
+    let palette_idx = plan
+        .bvh
+        .search_point(&target, &mut last_leaf, biome_avx2_enabled());
+    let palette_arr = JObjectArray::from(env.new_local_ref(plan.palette.as_obj())?);
+    let holder = env.get_object_array_element(&palette_arr, palette_idx)?;
+    if holder.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(holder))
+}
+
+/// One-boundary point query for the pure-JVM carver `BiomeResolver`.
+#[mocha_native(class = pkg!("engine/BiomeNative"))]
+pub fn resolve_point_biome_object(
+    ctx: &mut NativeContext,
+    source_obj: JvmObject,
+    sampler_obj: JvmObject,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Result<JvmObject, NativeError> {
+    if !CremaModule::Biome.is_enabled() {
+        return Ok(JvmObject::null());
+    }
+    let mut env = ctx.env()?;
+    let resolved = source_obj.with_jobject(|source| {
+        sampler_obj.with_jobject(|sampler| {
+            if source.is_null() || sampler.is_null() {
+                return Ok::<_, NativeError>(JObject::null());
+            }
+            match resolve_point_biome_native(&mut env, source, sampler, x, y, z) {
+                Ok(Some(obj)) => Ok(obj),
+                Ok(None) => fallback_point_biome(&mut env, source, sampler, x, y, z),
+                Err(_) => {
+                    if env.exception_check().unwrap_or(false) {
+                        let _ = env.exception_clear();
+                    }
+                    fallback_point_biome(&mut env, source, sampler, x, y, z)
+                }
+            }
+        })
+    });
+
+    match resolved {
+        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
+        _ => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(JvmObject::null())
+        }
+    }
 }
 
 /// Coarse-boundary MC 26.3 Mixin entrypoint for `MultiNoiseBiomeSource#createResolverForChunk`.

@@ -781,7 +781,12 @@ pub trait McClimateSampler {
     fn erosion(&self) -> McDensitySamplerBound;
     fn depth(&self) -> McDensitySamplerBound;
     fn weirdness(&self) -> McDensitySamplerBound;
+
+    fn sample(&self, x: i32, y: i32, z: i32) -> McClimateTargetPoint;
 }
+
+#[mocha_bind("net/minecraft/world/level/biome/Climate$TargetPoint")]
+pub trait McClimateTargetPoint {}
 
 #[mocha_bind(interface = "net/minecraft/world/level/biome/BiomeResolver")]
 pub trait McBiomeResolver {}
@@ -789,6 +794,8 @@ pub trait McBiomeResolver {}
 #[mocha_bind("net/minecraft/world/level/biome/MultiNoiseBiomeSource")]
 pub trait McMultiNoiseBiomeSource {
     fn parameters(&self) -> McClimateParameterList;
+
+    fn get_noise_biome(&self, target: McClimateTargetPoint) -> McHolder;
 }
 
 // ---------------------------------------------------------------------------
