@@ -1,6 +1,7 @@
 //! Zero-`unsafe` one-time reflective compiler from MC 26.3 Java `DensitySampler`
 //! DAGs into [`CompiledDag`] with a `GlobalRef` process-lifetime cache.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -300,9 +301,9 @@ pub(super) fn get_dag_by_slot(slot: i32) -> Option<Arc<CompiledDag>> {
     cache.get(slot as usize).and_then(|e| e.dag.clone())
 }
 
-pub(super) fn get_or_compile_dag<'a>(
-    env: &mut JNIEnv<'a>,
-    sampler: &JObject<'a>,
+pub(super) fn get_or_compile_dag(
+    env: &mut JNIEnv<'_>,
+    sampler: &JObject<'_>,
 ) -> Result<Option<Arc<CompiledDag>>, NativeError> {
     let id_hash = JavaSystem::identity_hash_code(env, sampler)?;
     if let CacheLookup::Hit(dag) = find_cached_dag(env, sampler, id_hash)? {
@@ -318,7 +319,45 @@ pub(super) fn get_or_compile_dag<'a>(
         return Ok(dag);
     }
 
-    compile_and_cache(env, sampler, id_hash)
+    // `compile_node` walks fields through a local reference whose lifetime must
+    // match `env`; create one only on the cold compilation path.
+    let sampler_local = env.new_local_ref(sampler)?;
+    compile_and_cache(env, &sampler_local, id_hash)
+}
+
+thread_local! {
+    /// Last `(sampler, DAG)` seen by the pointwise entrypoint on this thread.
+    ///
+    /// Point sampling repeatedly hits the same sampler for millions of
+    /// positions, so one `IsSameObject` check replaces the full
+    /// `identityHashCode` + cache lock + candidate scan on the hot path.
+    static LAST_POINT_DAG: RefCell<Option<(Arc<GlobalRef>, Option<Arc<CompiledDag>>)>> =
+        const { RefCell::new(None) };
+}
+
+/// Last-hit wrapper around [`get_or_compile_dag`] for per-position evaluation.
+///
+/// The cached sampler stays alive through a `GlobalRef`, exactly like the
+/// process-wide DAG cache, and identity is always revalidated with
+/// `IsSameObject`; hash collisions can never select the wrong DAG.
+pub(super) fn get_or_compile_dag_cached(
+    env: &mut JNIEnv<'_>,
+    sampler: &JObject<'_>,
+) -> Result<Option<Arc<CompiledDag>>, NativeError> {
+    let cached = LAST_POINT_DAG.with(|slot| slot.borrow().clone());
+    if let Some((sampler_ref, dag)) = cached {
+        if env.is_same_object(sampler_ref.as_obj(), sampler)? {
+            return Ok(dag);
+        }
+    }
+
+    let dag = get_or_compile_dag(env, sampler)?;
+    if let Ok(sampler_ref) = env.new_global_ref(sampler) {
+        LAST_POINT_DAG.with(|slot| {
+            *slot.borrow_mut() = Some((Arc::new(sampler_ref), dag.clone()));
+        });
+    }
+    Ok(dag)
 }
 
 enum CacheLookup {
@@ -328,9 +367,9 @@ enum CacheLookup {
     Hit(Option<Arc<CompiledDag>>),
 }
 
-fn find_cached_dag<'a>(
-    env: &mut JNIEnv<'a>,
-    sampler: &JObject<'a>,
+fn find_cached_dag(
+    env: &mut JNIEnv<'_>,
+    sampler: &JObject<'_>,
     id_hash: i32,
 ) -> Result<CacheLookup, NativeError> {
     // Clone matching `GlobalRef` handles (`Arc` refcount bump, zero JNI) and release

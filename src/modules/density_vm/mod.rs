@@ -62,7 +62,8 @@ fn describe_pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
 }
 
 use compile::{
-    get_dag_by_slot, get_or_compile_dag, jclass_name, lookup_dag_by_hash, lookup_dag_slot_by_hash,
+    get_dag_by_slot, get_or_compile_dag, get_or_compile_dag_cached, jclass_name,
+    lookup_dag_by_hash, lookup_dag_slot_by_hash,
 };
 use context::{BoundGuard, ContextGuard, resolve_bound_guard};
 use telemetry::{VolumeTrace, should_log_exception};
@@ -462,8 +463,7 @@ pub fn eval_density_sampler_point(
             if sampler.is_null() {
                 return Ok::<(), NativeError>(());
             }
-            let sampler = env.new_local_ref(sampler)?;
-            let Some(dag) = get_or_compile_dag(&mut env, &sampler)? else {
+            let Some(dag) = get_or_compile_dag_cached(&mut env, sampler)? else {
                 return Ok::<(), NativeError>(());
             };
             context_obj.with_jobject(|context| {
