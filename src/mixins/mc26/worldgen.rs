@@ -103,6 +103,46 @@ pub mod mc26_density_dag_mixin {
     }
 }
 
+#[mocha_class(pkg!("mixin/mc26/DensitySamplerPointMixin"))]
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.levelgen.densityfunction.DensitySampler$Bound"],
+})]
+pub mod mc26_density_sampler_point_mixin {
+    use crate::bindings::mc::{McDensitySampler, McSamplerContext};
+    use crate::bindings::mixin::{AtTarget, Mixin, Redirect};
+    use crate::config::CremaConfig;
+    use crate::modules::density_vm;
+
+    pub fn new() {}
+
+    #[annotate(Redirect {
+        method: &["sampleValue(III)F"],
+        at: vec![AtTarget {
+            value: "INVOKE",
+            target: "Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler;sampleValue(Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;III)F",
+        }],
+        require: 0,
+    })]
+    pub fn crema_sample_value(
+        &self,
+        sampler: McDensitySampler,
+        context: McSamplerContext,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> f32 {
+        if CremaConfig::master_enabled() {
+            if CremaConfig::noise_enabled() {
+                let value: f32 = density_vm::eval_density_sampler_point(sampler, context, x, y, z);
+                if value == value {
+                    return value;
+                }
+            }
+        }
+        McDensitySampler::sample_value(sampler, context, x, y, z)
+    }
+}
+
 #[mocha_class(pkg!("mixin/mc26/BeardifierMixin"))]
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.Beardifier"],
@@ -334,85 +374,74 @@ pub mod mc26_interpolated_sampler_mixin {
                 let d_sx: i32 = McDensityVolume::get_size_x(vol);
                 let d_sy: i32 = McDensityVolume::get_size_y(vol);
                 let d_sz: i32 = McDensityVolume::get_size_z(vol);
-                if cell_xz > 0 {
-                    if cell_y > 0 {
-                        if d_sx > 0 {
-                            if d_sy > 0 {
-                                if d_sz > 0 {
-                                    let d_min_x: i32 = McDensityVolume::get_min_x(vol);
-                                    let d_min_y: i32 = McDensityVolume::get_min_y(vol);
-                                    let d_min_z: i32 = McDensityVolume::get_min_z(vol);
-                                    let max_x: i32 = d_min_x + d_sx - 1;
-                                    let max_y: i32 = d_min_y + d_sy - 1;
-                                    let max_z: i32 = d_min_z + d_sz - 1;
-                                    let min_cx: i32 = JavaMath::floor_div(d_min_x, cell_xz);
-                                    let min_cy: i32 = JavaMath::floor_div(d_min_y, cell_y);
-                                    let min_cz: i32 = JavaMath::floor_div(d_min_z, cell_xz);
-                                    let max_cx: i32 = JavaMath::floor_div(max_x, cell_xz);
-                                    let max_cy: i32 = JavaMath::floor_div(max_y, cell_y);
-                                    let max_cz: i32 = JavaMath::floor_div(max_z, cell_xz);
-                                    let mut c_sx: i32 = max_cx - min_cx + 1;
-                                    if JavaMath::floor_mod(max_x, cell_xz) != 0 {
-                                        c_sx = c_sx + 1;
-                                    }
-                                    let mut c_sy: i32 = max_cy - min_cy + 1;
-                                    if JavaMath::floor_mod(max_y, cell_y) != 0 {
-                                        c_sy = c_sy + 1;
-                                    }
-                                    let mut c_sz: i32 = max_cz - min_cz + 1;
-                                    if JavaMath::floor_mod(max_z, cell_xz) != 0 {
-                                        c_sz = c_sz + 1;
-                                    }
-                                    let c_min_x: i32 = min_cx * cell_xz;
-                                    let c_min_y: i32 = min_cy * cell_y;
-                                    let c_min_z: i32 = min_cz * cell_xz;
+                if cell_xz > 0 && cell_y > 0 && d_sx > 0 && d_sy > 0 && d_sz > 0 {
+                    let d_min_x: i32 = McDensityVolume::get_min_x(vol);
+                    let d_min_y: i32 = McDensityVolume::get_min_y(vol);
+                    let d_min_z: i32 = McDensityVolume::get_min_z(vol);
+                    let max_x: i32 = d_min_x + d_sx - 1;
+                    let max_y: i32 = d_min_y + d_sy - 1;
+                    let max_z: i32 = d_min_z + d_sz - 1;
+                    let min_cx: i32 = JavaMath::floor_div(d_min_x, cell_xz);
+                    let min_cy: i32 = JavaMath::floor_div(d_min_y, cell_y);
+                    let min_cz: i32 = JavaMath::floor_div(d_min_z, cell_xz);
+                    let max_cx: i32 = JavaMath::floor_div(max_x, cell_xz);
+                    let max_cy: i32 = JavaMath::floor_div(max_y, cell_y);
+                    let max_cz: i32 = JavaMath::floor_div(max_z, cell_xz);
+                    let mut c_sx: i32 = max_cx - min_cx + 1;
+                    if JavaMath::floor_mod(max_x, cell_xz) != 0 {
+                        c_sx = c_sx + 1;
+                    }
+                    let mut c_sy: i32 = max_cy - min_cy + 1;
+                    if JavaMath::floor_mod(max_y, cell_y) != 0 {
+                        c_sy = c_sy + 1;
+                    }
+                    let mut c_sz: i32 = max_cz - min_cz + 1;
+                    if JavaMath::floor_mod(max_z, cell_xz) != 0 {
+                        c_sz = c_sz + 1;
+                    }
+                    let c_min_x: i32 = min_cx * cell_xz;
+                    let c_min_y: i32 = min_cy * cell_y;
+                    let c_min_z: i32 = min_cz * cell_xz;
 
-                                    let coarse_vol: McDensityVolume = construct(
-                                        "net/minecraft/world/level/levelgen/densityfunction/DensityVolume",
-                                        "(IIIIIIIII)V",
-                                        c_sx,
-                                        c_sy,
-                                        c_sz,
-                                        c_min_x,
-                                        c_min_y,
-                                        c_min_z,
-                                        cell_xz,
-                                        cell_y,
-                                        cell_xz,
-                                    );
-                                    let coarse_buf: McScopedDensityBuffer =
-                                        McSamplerContext::acquire_buffer(s_ctx, coarse_vol);
-                                    if coarse_buf != null {
-                                        let input: McDensitySampler =
-                                            McInterpolatedSampler::get_input(self);
-                                        McDensitySampler::sample_volume(
-                                            input, s_ctx, coarse_buf, coarse_vol,
-                                        );
-                                        let ok: bool = noise::trilinear_interpolate_raw(
-                                            McDensityBuffer::crema_values(coarse_buf),
-                                            c_sx,
-                                            c_sy,
-                                            c_sz,
-                                            c_min_x,
-                                            c_min_y,
-                                            c_min_z,
-                                            McDensityBuffer::crema_values(buf),
-                                            d_sx,
-                                            d_sy,
-                                            d_sz,
-                                            d_min_x,
-                                            d_min_y,
-                                            d_min_z,
-                                            cell_xz,
-                                            cell_y,
-                                        );
-                                        McScopedDensityBuffer::close(coarse_buf);
-                                        if ok {
-                                            CallbackInfo::cancel(ci);
-                                        }
-                                    }
-                                }
-                            }
+                    let coarse_vol: McDensityVolume = construct(
+                        "net/minecraft/world/level/levelgen/densityfunction/DensityVolume",
+                        "(IIIIIIIII)V",
+                        c_sx,
+                        c_sy,
+                        c_sz,
+                        c_min_x,
+                        c_min_y,
+                        c_min_z,
+                        cell_xz,
+                        cell_y,
+                        cell_xz,
+                    );
+                    let coarse_buf: McScopedDensityBuffer =
+                        McSamplerContext::acquire_buffer(s_ctx, coarse_vol);
+                    if coarse_buf != null {
+                        let input: McDensitySampler = McInterpolatedSampler::get_input(self);
+                        McDensitySampler::sample_volume(input, s_ctx, coarse_buf, coarse_vol);
+                        let ok: bool = noise::trilinear_interpolate_raw(
+                            McDensityBuffer::crema_values(coarse_buf),
+                            c_sx,
+                            c_sy,
+                            c_sz,
+                            c_min_x,
+                            c_min_y,
+                            c_min_z,
+                            McDensityBuffer::crema_values(buf),
+                            d_sx,
+                            d_sy,
+                            d_sz,
+                            d_min_x,
+                            d_min_y,
+                            d_min_z,
+                            cell_xz,
+                            cell_y,
+                        );
+                        McScopedDensityBuffer::close(coarse_buf);
+                        if ok {
+                            CallbackInfo::cancel(ci);
                         }
                     }
                 }

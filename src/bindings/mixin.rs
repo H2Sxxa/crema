@@ -13,12 +13,27 @@ pub struct Mixin {
 #[mocha_annotation("org/spongepowered/asm/mixin/injection/At")]
 pub struct At(pub &'static str);
 
+/// `@org.spongepowered.asm.mixin.injection.At` with an explicit injection target.
+#[mocha_annotation("org/spongepowered/asm/mixin/injection/At")]
+pub struct AtTarget {
+    pub value: &'static str,
+    pub target: &'static str,
+}
+
 /// `@org.spongepowered.asm.mixin.injection.Inject`.
 #[mocha_annotation("org/spongepowered/asm/mixin/injection/Inject")]
 pub struct Inject {
     pub method: &'static [&'static str],
     pub at: Vec<At>,
     pub cancellable: bool,
+    pub require: i32,
+}
+
+/// `@org.spongepowered.asm.mixin.injection.Redirect`.
+#[mocha_annotation("org/spongepowered/asm/mixin/injection/Redirect")]
+pub struct Redirect {
+    pub method: &'static [&'static str],
+    pub at: Vec<AtTarget>,
     pub require: i32,
 }
 

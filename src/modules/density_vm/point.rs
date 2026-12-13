@@ -16,18 +16,44 @@ thread_local! {
 
 /// Returns `true` when every instruction can be evaluated pointwise.
 pub(super) fn supports_point_eval(dag: &CompiledDag) -> bool {
-    fn visit(dag: &CompiledDag, depth: usize) -> bool {
-        if depth > 32 {
+    fn visit(dag: &CompiledDag, depth: usize, inside_interpolated: bool) -> bool {
+        if depth > 32 || dag.has_beardifier {
             return false;
         }
         dag.insts.iter().all(|inst| match &inst.op {
-            DagOp::Interpolated { .. } => false,
-            DagOp::Slice { sub_dag, .. } => visit(sub_dag, depth + 1),
-            DagOp::FindTopSurface { density, .. } => visit(density, depth + 1),
+            // Nested interpolation would need the inner sampler's coarse-volume
+            // semantics rather than its pointwise form, so keep it conservative.
+            DagOp::Interpolated {
+                sub_dag,
+                cell_xz,
+                cell_y,
+            } => {
+                !inside_interpolated
+                    && *cell_xz > 0
+                    && *cell_y > 0
+                    && visit(sub_dag, depth + 1, true)
+            }
+            DagOp::Slice { sub_dag, .. } => visit(sub_dag, depth + 1, inside_interpolated),
+            DagOp::FindTopSurface { density, .. } => visit(density, depth + 1, inside_interpolated),
             _ => true,
         })
     }
-    visit(dag, 0)
+    visit(dag, 0, false)
+}
+
+/// Evaluates one block position through the thread-local scratch pool.
+///
+/// Returns `None` when the DAG contains nodes the point evaluator cannot
+/// reproduce (interpolated volumes, beardifier contributions, or nesting that
+/// is too deep).
+pub(super) fn eval_dag_point_cached(dag: &CompiledDag, x: i32, y: i32, z: i32) -> Option<f32> {
+    if !supports_point_eval(dag) {
+        return None;
+    }
+    POINT_SCRATCH.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        Some(eval_dag_point(dag, x, y, z, 0, &mut pool))
+    })
 }
 
 /// Pointwise evaluation for tiny volumes, avoiding slab/prepared setup.
@@ -314,9 +340,64 @@ fn eval_dag_point_into(
                 depth + 1,
                 pool,
             ),
-            DagOp::Interpolated { .. } | DagOp::Beardifier => 0.0,
+            DagOp::Interpolated {
+                sub_dag,
+                cell_xz,
+                cell_y,
+            } => eval_interpolated_point(sub_dag, *cell_xz, *cell_y, x, y, z, depth, pool),
+            DagOp::Beardifier => 0.0,
         };
         scalars[idx] = value;
     }
     scalars[dag.root as usize]
+}
+
+/// Mirrors `InterpolatedFunction$Sampler#sampleValue`: on-cell points delegate
+/// to the input sampler; off-cell points sample the 2x2x2 coarse cell and
+/// trilinearly interpolate with `Mth.lerp3`.
+fn eval_interpolated_point(
+    sub_dag: &CompiledDag,
+    cell_xz: i32,
+    cell_y: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    depth: usize,
+    pool: &mut Vec<Vec<f32>>,
+) -> f32 {
+    let ix = x.rem_euclid(cell_xz);
+    let iy = y.rem_euclid(cell_y);
+    let iz = z.rem_euclid(cell_xz);
+    if ix == 0 && iy == 0 && iz == 0 {
+        return eval_dag_point(sub_dag, x, y, z, depth + 1, pool);
+    }
+    let bx = x - ix;
+    let by = y - iy;
+    let bz = z - iz;
+    let v000 = eval_dag_point(sub_dag, bx, by, bz, depth + 1, pool);
+    let v100 = eval_dag_point(sub_dag, bx + cell_xz, by, bz, depth + 1, pool);
+    let v010 = eval_dag_point(sub_dag, bx, by + cell_y, bz, depth + 1, pool);
+    let v110 = eval_dag_point(sub_dag, bx + cell_xz, by + cell_y, bz, depth + 1, pool);
+    let v001 = eval_dag_point(sub_dag, bx, by, bz + cell_xz, depth + 1, pool);
+    let v101 = eval_dag_point(sub_dag, bx + cell_xz, by, bz + cell_xz, depth + 1, pool);
+    let v011 = eval_dag_point(sub_dag, bx, by + cell_y, bz + cell_xz, depth + 1, pool);
+    let v111 = eval_dag_point(
+        sub_dag,
+        bx + cell_xz,
+        by + cell_y,
+        bz + cell_xz,
+        depth + 1,
+        pool,
+    );
+    let dx = ix as f32 / cell_xz as f32;
+    let dy = iy as f32 / cell_y as f32;
+    let dz = iz as f32 / cell_xz as f32;
+    let low = lerp(dy, lerp(dx, v000, v100), lerp(dx, v010, v110));
+    let high = lerp(dy, lerp(dx, v001, v101), lerp(dx, v011, v111));
+    lerp(dz, low, high)
+}
+
+#[inline]
+fn lerp(t: f32, a: f32, b: f32) -> f32 {
+    a + t * (b - a)
 }

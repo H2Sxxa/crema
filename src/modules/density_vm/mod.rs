@@ -64,7 +64,7 @@ fn describe_pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
 use compile::{
     get_dag_by_slot, get_or_compile_dag, jclass_name, lookup_dag_by_hash, lookup_dag_slot_by_hash,
 };
-use context::{BoundGuard, resolve_bound_guard};
+use context::{BoundGuard, ContextGuard, resolve_bound_guard};
 use telemetry::{VolumeTrace, should_log_exception};
 
 /// Zero-JNI Panama FFM (standard non-critical downcall) DAG cache lookup.
@@ -436,4 +436,68 @@ pub fn eval_bound_density_dag_object(
         ctx, bound_obj, bound_hash, values_obj, sx, sy, sz, min_x, min_y, min_z, step_x, step_y,
         step_z,
     )
+}
+
+/// Pointwise `DensitySampler#sampleValue` fast path.
+///
+/// Returns `NaN` when the caller must fall back to the Java sampler. A real
+/// density value that happens to be `NaN` also falls back, which re-computes
+/// the same `NaN` in Java, so the sentinel is lossless.
+#[mocha_native(class = ENGINE_NOISE)]
+pub fn eval_density_sampler_point(
+    ctx: &mut NativeContext,
+    sampler_obj: JvmObject,
+    context_obj: JvmObject,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Result<f32, NativeError> {
+    if !CremaModule::Noise.is_enabled() {
+        return Ok(f32::NAN);
+    }
+    let mut env = ctx.env()?;
+    let handled = (|| -> Result<f32, NativeError> {
+        let mut value = f32::NAN;
+        sampler_obj.with_jobject(|sampler| {
+            if sampler.is_null() {
+                return Ok::<(), NativeError>(());
+            }
+            let sampler = env.new_local_ref(sampler)?;
+            let Some(dag) = get_or_compile_dag(&mut env, &sampler)? else {
+                return Ok::<(), NativeError>(());
+            };
+            context_obj.with_jobject(|context| {
+                if context.is_null() {
+                    return Ok::<(), NativeError>(());
+                }
+                let ContextGuard::Native(beardifier) =
+                    context::native_guard_context(&mut env, &dag, context)?
+                else {
+                    return Ok::<(), NativeError>(());
+                };
+                if beardifier.is_some() {
+                    return Ok::<(), NativeError>(());
+                }
+                if let Some(evaluated) = point::eval_dag_point_cached(&dag, x, y, z) {
+                    value = evaluated;
+                }
+                Ok(())
+            })
+        })?;
+        Ok(value)
+    })();
+
+    match handled {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            if should_log_exception() {
+                if let Some(detail) = describe_pending_exception(&mut env) {
+                    eprintln!("[crema] point density entrypoint JNI error: {detail}");
+                }
+            } else if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(f32::NAN)
+        }
+    }
 }

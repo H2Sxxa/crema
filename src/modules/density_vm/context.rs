@@ -203,6 +203,19 @@ pub(super) fn native_guard(
         return Ok(ContextGuard::Native(None));
     }
     let context = bound_context(env, bound)?;
+    native_guard_context(env, dag, &context)
+}
+
+/// Same contract as [`native_guard`], but for callers that already hold the
+/// `SamplerContext` (for example the pointwise `Bound#sampleValue` redirect).
+pub(super) fn native_guard_context(
+    env: &mut JNIEnv<'_>,
+    dag: &Arc<CompiledDag>,
+    context: &JObject<'_>,
+) -> Result<ContextGuard, NativeError> {
+    if !dag.requires_context_guard() {
+        return Ok(ContextGuard::Native(None));
+    }
     if context.is_null() {
         return Ok(ContextGuard::Fallback("null SamplerContext".to_owned()));
     }
@@ -211,15 +224,15 @@ pub(super) fn native_guard(
     // identical to `compute_guard`, but avoids the bounded guard cache's
     // linear identity scan and a global-ref allocation for every fresh
     // `NoiseChunk` (heightmap generation creates one per XZ column).
-    if is_null_context(env, dag, &context)? {
+    if is_null_context(env, dag, context)? {
         return Ok(ContextGuard::Native(None));
     }
-    if let Some(cached) = lookup_cached_guard(env, dag, &context)? {
+    if let Some(cached) = lookup_cached_guard(env, dag, context)? {
         return Ok(cached);
     }
-    let guard = compute_guard(env, dag, &context)?;
+    let guard = compute_guard(env, dag, context)?;
     if !matches!(guard, ContextGuard::Native(None)) {
-        store_cached_guard(env, dag, &context, &guard)?;
+        store_cached_guard(env, dag, context, &guard)?;
     }
     Ok(guard)
 }

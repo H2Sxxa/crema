@@ -420,6 +420,9 @@ pub trait McSamplerContext {
 pub trait McDensitySampler {
     #[rename("sampleVolume")]
     fn sample_volume(&self, ctx: McSamplerContext, buf: McDensityBuffer, vol: McDensityVolume);
+
+    #[rename("sampleValue")]
+    fn sample_value(&self, ctx: McSamplerContext, x: i32, y: i32, z: i32) -> f32;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/op/InterpolatedFunction$Sampler")]
