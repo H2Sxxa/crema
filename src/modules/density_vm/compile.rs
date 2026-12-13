@@ -325,36 +325,67 @@ pub(super) fn get_or_compile_dag(
     compile_and_cache(env, &sampler_local, id_hash)
 }
 
-thread_local! {
-    /// Last `(sampler, DAG)` seen by the pointwise entrypoint on this thread.
-    ///
-    /// Point sampling repeatedly hits the same sampler for millions of
-    /// positions, so one `IsSameObject` check replaces the full
-    /// `identityHashCode` + cache lock + candidate scan on the hot path.
-    static LAST_POINT_DAG: RefCell<Option<(Arc<GlobalRef>, Option<Arc<CompiledDag>>)>> =
-        const { RefCell::new(None) };
+const POINT_DAG_CACHE_SLOTS: usize = 16;
+
+struct PointDagEntry {
+    hash: i32,
+    sampler: GlobalRef,
+    dag: Option<Arc<CompiledDag>>,
 }
 
-/// Last-hit wrapper around [`get_or_compile_dag`] for per-position evaluation.
+struct PointDagCache {
+    entries: Vec<Option<PointDagEntry>>,
+}
+
+thread_local! {
+    /// Small direct-mapped cache for the pointwise entrypoint on this thread.
+    ///
+    /// Point sampling often interleaves several samplers (the six climate
+    /// dimensions are sampled in sequence for every position), so a one-entry
+    /// cache misses on every single call. Sixteen identity-checked slots keep
+    /// the whole climate set resident while remaining bounded per thread.
+    static POINT_DAG_CACHE: RefCell<PointDagCache> = RefCell::new(PointDagCache {
+        entries: (0..POINT_DAG_CACHE_SLOTS).map(|_| None).collect(),
+    });
+}
+
+/// Small-cache wrapper around [`get_or_compile_dag`] for per-position evaluation.
 ///
-/// The cached sampler stays alive through a `GlobalRef`, exactly like the
+/// The cached samplers stay alive through `GlobalRef`s, exactly like the
 /// process-wide DAG cache, and identity is always revalidated with
 /// `IsSameObject`; hash collisions can never select the wrong DAG.
 pub(super) fn get_or_compile_dag_cached(
     env: &mut JNIEnv<'_>,
     sampler: &JObject<'_>,
 ) -> Result<Option<Arc<CompiledDag>>, NativeError> {
-    let cached = LAST_POINT_DAG.with(|slot| slot.borrow().clone());
-    if let Some((sampler_ref, dag)) = cached {
-        if env.is_same_object(sampler_ref.as_obj(), sampler)? {
-            return Ok(dag);
+    let id_hash = JavaSystem::identity_hash_code(env, sampler)?;
+    let slot = (id_hash as u32 as usize) & (POINT_DAG_CACHE_SLOTS - 1);
+
+    let cached = POINT_DAG_CACHE.with(|cell| {
+        let cache = cell.borrow();
+        let Some(entry) = cache.entries[slot].as_ref() else {
+            return None;
+        };
+        if entry.hash != id_hash {
+            return None;
         }
+        env.is_same_object(entry.sampler.as_obj(), sampler)
+            .ok()
+            .filter(|same| *same)
+            .map(|_| entry.dag.clone())
+    });
+    if let Some(dag) = cached {
+        return Ok(dag);
     }
 
     let dag = get_or_compile_dag(env, sampler)?;
     if let Ok(sampler_ref) = env.new_global_ref(sampler) {
-        LAST_POINT_DAG.with(|slot| {
-            *slot.borrow_mut() = Some((Arc::new(sampler_ref), dag.clone()));
+        POINT_DAG_CACHE.with(|cell| {
+            cell.borrow_mut().entries[slot] = Some(PointDagEntry {
+                hash: id_hash,
+                sampler: sampler_ref,
+                dag: dag.clone(),
+            });
         });
     }
     Ok(dag)

@@ -20,6 +20,8 @@ mod telemetry;
 pub(crate) use exec::eval_compiled_dag;
 pub use ir::{BinaryOp, CompiledDag, CompiledSpline, DagInst, DagOp, UnaryOp};
 
+use std::sync::Arc;
+
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{JObject, JString};
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical_mut};
@@ -439,6 +441,46 @@ pub fn eval_bound_density_dag_object(
     )
 }
 
+/// Resolves and guard-checks a pointwise DAG for direct repeated evaluation.
+pub(crate) fn compile_point_kernel(
+    env: &mut JNIEnv<'_>,
+    sampler: &JObject<'_>,
+    context: &JObject<'_>,
+) -> Result<Option<Arc<CompiledDag>>, NativeError> {
+    if sampler.is_null() || context.is_null() {
+        return Ok(None);
+    }
+    let Some(dag) = get_or_compile_dag_cached(env, sampler)? else {
+        return Ok(None);
+    };
+    let ContextGuard::Native(beardifier) = context::native_guard_context(env, &dag, context)?
+    else {
+        return Ok(None);
+    };
+    if beardifier.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(dag))
+}
+
+pub(crate) fn eval_compiled_point(dag: &CompiledDag, x: i32, y: i32, z: i32) -> Option<f32> {
+    point::eval_dag_point_cached(dag, x, y, z)
+}
+
+pub(crate) fn eval_density_point(
+    env: &mut JNIEnv<'_>,
+    sampler: &JObject<'_>,
+    context: &JObject<'_>,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Result<Option<f32>, NativeError> {
+    let Some(dag) = compile_point_kernel(env, sampler, context)? else {
+        return Ok(None);
+    };
+    Ok(eval_compiled_point(&dag, x, y, z))
+}
+
 /// Pointwise `DensitySampler#sampleValue` fast path.
 ///
 /// Returns `NaN` when the caller must fall back to the Java sampler. A real
@@ -463,22 +505,11 @@ pub fn eval_density_sampler_point(
             if sampler.is_null() {
                 return Ok::<(), NativeError>(());
             }
-            let Some(dag) = get_or_compile_dag_cached(&mut env, sampler)? else {
-                return Ok::<(), NativeError>(());
-            };
             context_obj.with_jobject(|context| {
                 if context.is_null() {
                     return Ok::<(), NativeError>(());
                 }
-                let ContextGuard::Native(beardifier) =
-                    context::native_guard_context(&mut env, &dag, context)?
-                else {
-                    return Ok::<(), NativeError>(());
-                };
-                if beardifier.is_some() {
-                    return Ok::<(), NativeError>(());
-                }
-                if let Some(evaluated) = point::eval_dag_point_cached(&dag, x, y, z) {
+                if let Some(evaluated) = eval_density_point(&mut env, sampler, context, x, y, z)? {
                     value = evaluated;
                 }
                 Ok(())
