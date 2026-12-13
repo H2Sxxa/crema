@@ -30,4 +30,4 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
-ristretto_classfile = { git = "https://github.com/H2Sxxa/ristretto", branch = "feat/compute-stack-map" }
+ristretto_classfile = { git = "https://github.com/theseus-rs/ristretto", branch = "main" }
