@@ -8,25 +8,27 @@
 //! (zero `TargetPoint` allocations, zero `RTree` pointer chasing, zero per-query JNI).
 
 use std::cell::RefCell;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::Arc;
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JValue};
 use mocha_jvm::{
-    JvmObject, NativeContext, NativeError, mocha_class, mocha_native, with_array_critical,
+    CachedClass, IdentityCache, JvmObject, NativeContext, NativeError, mocha_class, mocha_native,
+    with_array_critical,
 };
 
 use crate::bindings::jdk::JavaSystem;
 use crate::bindings::mc::{
     McClimateParameter, McClimateParameterList, McClimateRTree, McClimateRTreeLeaf,
     McClimateRTreeNode, McClimateRTreeSubTree, McClimateSampler, McDensityBuffer,
-    McDensitySamplerBound, McDensityVolume, McMultiNoiseBiomeSource,
+    McDensitySamplerBound, McDensityVolume, McHolder, McMultiNoiseBiomeSource,
 };
 use crate::config::CremaModule;
 use crate::package::{pkg, root};
 use crate::stats;
 
 const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
+static ENGINE_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
 
 /// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
 /// for O(1) zero-JNI, zero-allocation chunk biome lookup.
@@ -359,18 +361,13 @@ thread_local! {
     static BIOME_SCRATCH: RefCell<BiomeBatchScratch> = RefCell::new(BiomeBatchScratch::new());
 }
 
-struct CachedBiomeBvh {
-    id_hash: i32,
-    param_list_ref: GlobalRef,
+#[derive(Clone)]
+struct BiomeBvhCacheEntry {
     palette_arr_ref: GlobalRef,
     bvh: Arc<FlatBiomeBvh>,
 }
 
-static BIOME_BVH_CACHE: OnceLock<RwLock<Vec<CachedBiomeBvh>>> = OnceLock::new();
-
-fn biome_bvh_cache() -> &'static RwLock<Vec<CachedBiomeBvh>> {
-    BIOME_BVH_CACHE.get_or_init(|| RwLock::new(Vec::new()))
-}
+static BIOME_BVH_CACHE: IdentityCache<BiomeBvhCacheEntry> = IdentityCache::new(16);
 
 fn read_param_space_7d(
     env: &mut JNIEnv<'_>,
@@ -517,19 +514,11 @@ fn get_or_compile_biome_bvh(
     env: &mut JNIEnv<'_>,
     param_list: &JObject<'_>,
 ) -> Result<Option<(Arc<FlatBiomeBvh>, GlobalRef)>, NativeError> {
-    let id_hash = JavaSystem::identity_hash_code(env, param_list)?;
-    {
-        let cache = biome_bvh_cache().read().unwrap_or_else(|e| e.into_inner());
-        for entry in cache.iter() {
-            if entry.id_hash == id_hash
-                && env.is_same_object(entry.param_list_ref.as_obj(), param_list)?
-            {
-                return Ok(Some((
-                    Arc::clone(&entry.bvh),
-                    entry.palette_arr_ref.clone(),
-                )));
-            }
-        }
+    if let Some(entry) = BIOME_BVH_CACHE.get(env, param_list)? {
+        return Ok(Some((
+            Arc::clone(&entry.bvh),
+            entry.palette_arr_ref.clone(),
+        )));
     }
 
     let rtree = McClimateParameterList::index(env, param_list)?;
@@ -550,14 +539,13 @@ fn get_or_compile_biome_bvh(
         return Ok(None);
     };
 
-    let holder_cls = env.find_class("net/minecraft/core/Holder")?;
+    let holder_cls = McHolder::jclass(env)?;
     let palette_arr =
         env.new_object_array(state.palette.len() as i32, holder_cls, JObject::null())?;
     for (i, (_, pref)) in state.palette.iter().enumerate() {
         env.set_object_array_element(&palette_arr, i as i32, pref.as_obj())?;
     }
     let palette_arr_ref = env.new_global_ref(&palette_arr)?;
-    let param_list_ref = env.new_global_ref(param_list)?;
 
     if crate::trace::enabled() {
         eprintln!(
@@ -574,20 +562,14 @@ fn get_or_compile_biome_bvh(
         root,
     });
 
-    {
-        let mut cache = biome_bvh_cache().write().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= 16 {
-            cache.remove(0);
-        }
-        cache.push(CachedBiomeBvh {
-            id_hash,
-            param_list_ref,
+    let entry = BIOME_BVH_CACHE.get_or_try_init(env, param_list, |_env, _param_list| {
+        Ok(BiomeBvhCacheEntry {
             palette_arr_ref: palette_arr_ref.clone(),
             bvh: Arc::clone(&bvh),
-        });
-    }
+        })
+    })?;
 
-    Ok(Some((bvh, palette_arr_ref)))
+    Ok(Some((entry.bvh, entry.palette_arr_ref)))
 }
 
 /// Coarse-boundary MC 26.3 Mixin entrypoint for `MultiNoiseBiomeSource#createResolverForChunk`.
@@ -719,7 +701,7 @@ pub fn create_chunk_biome_resolver_object(
                     Ok(arr)
                 })?;
 
-            let resolver_cls = env.find_class(ENGINE_BIOME_RESOLVER)?;
+            let resolver_cls = ENGINE_BIOME_RESOLVER_CLASS.get(&mut env, ENGINE_BIOME_RESOLVER)?;
             let resolver = env.new_object(
                 resolver_cls,
                 "(IIIII[Lnet/minecraft/core/Holder;[I)V",

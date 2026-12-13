@@ -6,7 +6,6 @@
 
 use std::cell::RefCell;
 use std::io::{Read, Write};
-use std::sync::{Mutex, OnceLock};
 
 use flate2::{
     Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status, read::ZlibDecoder,
@@ -14,12 +13,11 @@ use flate2::{
 };
 use mocha_jvm::jni::objects::{GlobalRef, JByteArray, JObject, JValue};
 use mocha_jvm::{
-    JvmObject, NativeContext, NativeError, mocha_class, mocha_native, with_array_critical,
+    IdentityCache, JvmObject, NativeContext, NativeError, mocha_class, mocha_native,
+    with_array_critical,
 };
 
-use crate::bindings::jdk::{
-    JavaByteArrayOutputStream, JavaInputStream, JavaOutputStream, JavaSystem,
-};
+use crate::bindings::jdk::{JavaByteArrayOutputStream, JavaInputStream, JavaOutputStream};
 use crate::bindings::mc::McRegionFileVersion;
 use crate::bindings::mixin::McCompressionEncoder;
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
@@ -580,17 +578,7 @@ pub mod crema_deflate_output_stream {
     }
 }
 
-struct ActiveDeflateTarget {
-    id_hash: i32,
-    stream_ref: GlobalRef,
-    target_out: GlobalRef,
-}
-
-static ACTIVE_DEFLATE_STREAMS: OnceLock<Mutex<Vec<ActiveDeflateTarget>>> = OnceLock::new();
-
-fn active_deflate_streams() -> &'static Mutex<Vec<ActiveDeflateTarget>> {
-    ACTIVE_DEFLATE_STREAMS.get_or_init(|| Mutex::new(Vec::with_capacity(16)))
-}
+static ACTIVE_DEFLATE_STREAMS: IdentityCache<GlobalRef> = IdentityCache::new(16);
 
 /// Real Minecraft Mixin entrypoint for `RegionFileVersion#wrap(OutputStream)`.
 ///
@@ -620,19 +608,9 @@ pub fn compress_region_output_stream(
                 return Ok(JObject::null());
             }
             let stream = env.new_object(ENGINE_DEFLATE_STREAM, "(I)V", &[JValue::Int(8192)])?;
-            let id_hash = JavaSystem::identity_hash_code(&mut env, &stream)?;
-            let stream_ref = env.new_global_ref(&stream)?;
-            let target_out = env.new_global_ref(out_stream)?;
-            {
-                let mut active = active_deflate_streams()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                active.push(ActiveDeflateTarget {
-                    id_hash,
-                    stream_ref,
-                    target_out,
-                });
-            }
+            ACTIVE_DEFLATE_STREAMS.get_or_try_init(&mut env, &stream, |env, _stream| {
+                Ok(env.new_global_ref(out_stream)?)
+            })?;
             Ok(stream)
         })
     });
@@ -663,27 +641,7 @@ pub fn finish_deflate_stream(
         if stream.is_null() {
             return Ok::<_, NativeError>(());
         }
-        let id_hash = JavaSystem::identity_hash_code(&mut env, stream)?;
-
-        let target_out = {
-            let mut active = active_deflate_streams()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut found = None;
-            let mut i = 0;
-            while i < active.len() {
-                if active[i].id_hash == id_hash
-                    && env
-                        .is_same_object(active[i].stream_ref.as_obj(), stream)
-                        .unwrap_or(false)
-                {
-                    found = Some(active.swap_remove(i).target_out);
-                    break;
-                }
-                i += 1;
-            }
-            found
-        };
+        let target_out = ACTIVE_DEFLATE_STREAMS.remove(&mut env, stream)?;
 
         // Already closed (idempotent `OutputStream.close()`).
         let Some(target_out) = target_out else {

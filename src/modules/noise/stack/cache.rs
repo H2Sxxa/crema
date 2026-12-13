@@ -1,12 +1,11 @@
-//! `GlobalRef` cache for MC `Noise` / `NoiseStack` layer extraction.
+//! Identity cache for MC `Noise` / `NoiseStack` layer extraction.
 
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::Arc;
 
-use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
-use mocha_jvm::jni::objects::{GlobalRef, JByteArray, JObject, JObjectArray};
+use mocha_jvm::jni::objects::{JByteArray, JObject, JObjectArray};
+use mocha_jvm::{IdentityCache, NativeError};
 
-use crate::bindings::jdk::JavaSystem;
 use crate::bindings::mc::{McNoiseStack, McNoiseStackLayer, McPerlinNoise, McSmearedPerlinNoise};
 
 use super::NoiseLayerSpec;
@@ -47,111 +46,73 @@ pub(crate) fn extract_any_noise_layers(
     Ok(None)
 }
 
-struct CachedNoiseStack {
-    id_hash: i32,
-    stack_ref: GlobalRef,
-    /// `None` means this stack contains an unsupported custom `Noise` layer.
-    layers: Option<Arc<Vec<NoiseLayerSpec>>>,
-}
-
-static NOISE_STACK_CACHE: OnceLock<RwLock<Vec<CachedNoiseStack>>> = OnceLock::new();
-
-fn stack_cache() -> &'static RwLock<Vec<CachedNoiseStack>> {
-    NOISE_STACK_CACHE.get_or_init(|| RwLock::new(Vec::with_capacity(64)))
-}
+/// `None` means this stack contains an unsupported custom `Noise` layer.
+static NOISE_STACK_CACHE: IdentityCache<Option<Arc<Vec<NoiseLayerSpec>>>> = IdentityCache::new(128);
 
 pub(super) fn extract_or_lookup_stack_layers(
     env: &mut JNIEnv<'_>,
     stack: &JObject<'_>,
 ) -> Result<Option<Arc<Vec<NoiseLayerSpec>>>, NativeError> {
-    let id_hash = JavaSystem::identity_hash_code(env, stack)?;
+    NOISE_STACK_CACHE.get_or_try_init(env, stack, |env, stack| {
+        // Slow path (once per NoiseStack instance per world): extract all layers.
+        let layers_obj = McNoiseStack::layers(env, stack)?;
+        if layers_obj.is_null() {
+            return Ok(None);
+        }
+        let layers_arr = JObjectArray::from(layers_obj);
+        let len = env.get_array_length(&layers_arr)? as usize;
+        let mut specs = Vec::with_capacity(len);
+        let mut all_supported = len > 0;
 
-    // Fast path: read-lock cache hit (0 field reads for all 8-16 layers!).
-    {
-        let cache = stack_cache().read().unwrap_or_else(|e| e.into_inner());
-        for entry in cache.iter() {
-            if entry.id_hash == id_hash
-                && env
-                    .is_same_object(entry.stack_ref.as_obj(), stack)
-                    .unwrap_or(false)
-            {
-                return Ok(entry.layers.clone());
+        for i in 0..len {
+            let layer_obj = env.get_object_array_element(&layers_arr, i as i32)?;
+            if layer_obj.is_null() {
+                all_supported = false;
+                break;
             }
-        }
-    }
+            let noise_obj = McNoiseStackLayer::noise(env, &layer_obj)?;
+            if noise_obj.is_null() || !McPerlinNoise::is_instance(env, &noise_obj)? {
+                all_supported = false;
+                break;
+            }
+            let fudge_y_scale = if McSmearedPerlinNoise::is_instance(env, &noise_obj)? {
+                Some(McSmearedPerlinNoise::fudge_y_scale(env, &noise_obj)?)
+            } else {
+                None
+            };
 
-    // Slow path (once per NoiseStack instance per world): extract all layers.
-    let layers_obj = McNoiseStack::layers(env, stack)?;
-    if layers_obj.is_null() {
-        return Ok(None);
-    }
-    let layers_arr = JObjectArray::from(layers_obj);
-    let len = env.get_array_length(&layers_arr)? as usize;
-    let mut specs = Vec::with_capacity(len);
-    let mut all_supported = len > 0;
+            let frequency = McNoiseStackLayer::frequency(env, &layer_obj)?;
+            let amplitude = McNoiseStackLayer::amplitude(env, &layer_obj)?;
 
-    for i in 0..len {
-        let layer_obj = env.get_object_array_element(&layers_arr, i as i32)?;
-        if layer_obj.is_null() {
-            all_supported = false;
-            break;
+            let perms_obj = McPerlinNoise::perms(env, &noise_obj)?;
+            if perms_obj.is_null() {
+                all_supported = false;
+                break;
+            }
+            let perms_arr = JByteArray::from(perms_obj);
+            let mut perms_i8 = [0i8; 256];
+            env.get_byte_array_region(&perms_arr, 0, &mut perms_i8)?;
+            let perms_u8: [u8; 256] = perms_i8.map(|b| b as u8);
+
+            let offset_x = McPerlinNoise::offset_x(env, &noise_obj)?;
+            let offset_y = McPerlinNoise::offset_y(env, &noise_obj)?;
+            let offset_z = McPerlinNoise::offset_z(env, &noise_obj)?;
+
+            specs.push(NoiseLayerSpec::from_perms_256(
+                &perms_u8,
+                offset_x,
+                offset_y,
+                offset_z,
+                frequency,
+                amplitude,
+                fudge_y_scale,
+            ));
         }
-        let noise_obj = McNoiseStackLayer::noise(env, &layer_obj)?;
-        if noise_obj.is_null() || !McPerlinNoise::is_instance(env, &noise_obj)? {
-            all_supported = false;
-            break;
-        }
-        let fudge_y_scale = if McSmearedPerlinNoise::is_instance(env, &noise_obj)? {
-            Some(McSmearedPerlinNoise::fudge_y_scale(env, &noise_obj)?)
+
+        Ok(if all_supported {
+            Some(Arc::new(specs))
         } else {
             None
-        };
-
-        let frequency = McNoiseStackLayer::frequency(env, &layer_obj)?;
-        let amplitude = McNoiseStackLayer::amplitude(env, &layer_obj)?;
-
-        let perms_obj = McPerlinNoise::perms(env, &noise_obj)?;
-        if perms_obj.is_null() {
-            all_supported = false;
-            break;
-        }
-        let perms_arr = JByteArray::from(perms_obj);
-        let mut perms_i8 = [0i8; 256];
-        env.get_byte_array_region(&perms_arr, 0, &mut perms_i8)?;
-        let perms_u8: [u8; 256] = perms_i8.map(|b| b as u8);
-
-        let offset_x = McPerlinNoise::offset_x(env, &noise_obj)?;
-        let offset_y = McPerlinNoise::offset_y(env, &noise_obj)?;
-        let offset_z = McPerlinNoise::offset_z(env, &noise_obj)?;
-
-        specs.push(NoiseLayerSpec::from_perms_256(
-            &perms_u8,
-            offset_x,
-            offset_y,
-            offset_z,
-            frequency,
-            amplitude,
-            fudge_y_scale,
-        ));
-    }
-
-    let cached_layers = if all_supported {
-        Some(Arc::new(specs))
-    } else {
-        None
-    };
-
-    if let Ok(stack_ref) = env.new_global_ref(stack) {
-        let mut cache = stack_cache().write().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= 128 {
-            cache.remove(0);
-        }
-        cache.push(CachedNoiseStack {
-            id_hash,
-            stack_ref,
-            layers: cached_layers.clone(),
-        });
-    }
-
-    Ok(cached_layers)
+        })
+    })
 }

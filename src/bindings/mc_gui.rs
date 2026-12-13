@@ -2,10 +2,10 @@
 //! (Fabric Intermediary 1.21.1 vs NeoForge / MC 26.x Mojmap).
 
 use mocha_jvm::jni::JNIEnv;
-use mocha_jvm::jni::objects::{GlobalRef, JObject, JValue};
-use mocha_jvm::{NativeError, mocha_bind};
+use mocha_jvm::jni::objects::{GlobalRef, JClass, JObject, JValue};
+use mocha_jvm::{CachedClass, CachedMethodId, NativeError, mocha_bind};
 
-use super::jdk;
+use super::jdk::{self, JavaObject};
 
 use crate::package::{pkg, root};
 
@@ -240,6 +240,26 @@ pub const MC26_GUI: GuiMapping = GuiMapping {
     ..MOJMAP_GUI
 };
 
+struct SuperCallIds {
+    class: CachedClass,
+    init: CachedMethodId,
+    render: CachedMethodId,
+}
+
+impl SuperCallIds {
+    const fn new() -> Self {
+        Self {
+            class: CachedClass::new(),
+            init: CachedMethodId::new(),
+            render: CachedMethodId::new(),
+        }
+    }
+}
+
+static FABRIC_SUPER_IDS: SuperCallIds = SuperCallIds::new();
+static MOJMAP_SUPER_IDS: SuperCallIds = SuperCallIds::new();
+static MC26_SUPER_IDS: SuperCallIds = SuperCallIds::new();
+
 impl GuiMapping {
     pub fn by_kind(kind: i32) -> &'static Self {
         match kind {
@@ -273,7 +293,7 @@ impl GuiMapping {
         args: &[&JObject<'local>],
     ) -> Result<JObject<'local>, NativeError> {
         let jkey = env.new_string(key)?;
-        let obj_cls = env.find_class("java/lang/Object")?;
+        let obj_cls = JavaObject::jclass(env)?;
         let arr = env.new_object_array(args.len() as i32, obj_cls, JObject::null())?;
         for (i, arg) in args.iter().enumerate() {
             env.set_object_array_element(&arr, i as i32, *arg)?;
@@ -533,8 +553,12 @@ impl GuiMapping {
         env: &mut JNIEnv<'_>,
         screen: &JObject<'_>,
     ) -> Result<(), NativeError> {
-        let super_cls = env.find_class(self.screen_class)?;
-        let mid = env.get_method_id(&super_cls, self.init_method, "()V")?;
+        let ids = self.super_call_ids();
+        let class = ids.class.get(env, self.screen_class)?;
+        let super_cls: &JClass<'_> = class.as_obj().into();
+        let mid = ids
+            .init
+            .get_instance(env, super_cls, self.init_method, "()V")?;
         let raw_env = env.get_raw();
         // SAFETY: `raw_env`, `screen`, `super_cls`, and `mid` are valid JNI handles for `void init()`.
         unsafe {
@@ -561,8 +585,12 @@ impl GuiMapping {
         mouse_y: i32,
         delta: f32,
     ) -> Result<(), NativeError> {
-        let super_cls = env.find_class(self.screen_class)?;
-        let mid = env.get_method_id(&super_cls, self.render_method, self.render_desc)?;
+        let ids = self.super_call_ids();
+        let class = ids.class.get(env, self.screen_class)?;
+        let super_cls: &JClass<'_> = class.as_obj().into();
+        let mid = ids
+            .render
+            .get_instance(env, super_cls, self.render_method, self.render_desc)?;
         let args = [
             mocha_jvm::jni::sys::jvalue {
                 l: graphics.as_raw(),
@@ -586,6 +614,14 @@ impl GuiMapping {
             );
         }
         Ok(())
+    }
+
+    fn super_call_ids(&self) -> &'static SuperCallIds {
+        match self.kind {
+            GUI_FABRIC_121 => &FABRIC_SUPER_IDS,
+            GUI_MC26 => &MC26_SUPER_IDS,
+            _ => &MOJMAP_SUPER_IDS,
+        }
     }
 
     pub fn get_minecraft_client<'local>(
@@ -649,7 +685,7 @@ impl GuiMapping {
                     .get_string(&mocha_jvm::jni::objects::JString::from(p0_name_obj))?
                     .into();
                 if p0_name == screen_bin {
-                    let obj_cls = env.find_class("java/lang/Object")?;
+                    let obj_cls = JavaObject::jclass(env)?;
                     let call_args = env.new_object_array(1, obj_cls, target_screen)?;
                     env.call_method(
                         &m,

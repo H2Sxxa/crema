@@ -630,7 +630,7 @@ pub fn on_screen_render(
                 return Ok::<_, NativeError>(());
             }
 
-            let mut batch = GuiBatch::new();
+            let mut batch = GuiBatch::new(gui_kind, font);
             let cx = width / 2;
             let x1 = cx - LIST_WIDTH / 2;
             let x2 = cx + LIST_WIDTH / 2;
@@ -642,13 +642,13 @@ pub fn on_screen_render(
             batch.fill(0, HEADER_HEIGHT - 1, width, HEADER_HEIGHT, 0x8833_4155);
 
             let title = gui.translatable(&mut env, "crema.config.title")?;
-            batch.text_centered(title, cx, 9, 0xFFFF_FFFF);
+            batch.text_centered(&title, cx, 9, 0xFFFF_FFFF);
 
             let env_line = env_text(&mut env, gui)?;
-            batch.text_centered(env_line, cx, 23, 0xFF94_A3B8);
+            batch.text_centered(&env_line, cx, 23, 0xFF94_A3B8);
 
             let stats_line = stats_text(&mut env, gui)?;
-            batch.text_centered(stats_line, cx, 37, 0xFF4A_DE80);
+            batch.text_centered(&stats_line, cx, 37, 0xFF4A_DE80);
 
             // --- Scrollable Section Headers ---
             let draw_section = |env: &mut JNIEnv<'_>,
@@ -659,7 +659,7 @@ pub fn on_screen_render(
                 let y = list_top + content_y - scroll;
                 if y >= list_top && y + 10 <= list_bottom {
                     let hdr = gui.translatable(env, key)?;
-                    batch.text_left(hdr, x1 + 4, y + 3, 0xFFF5_9E0B);
+                    batch.text_left(&hdr, x1 + 4, y + 3, 0xFFF5_9E0B);
                     batch.fill(x1 + 4, y + 13, x2 - 4, y + 14, 0x4447_5569);
                 }
                 Ok(())
@@ -708,7 +708,7 @@ pub fn on_screen_render(
 
                 let label = gui.translatable(env, lang_key)?;
                 let label_color = if enabled { 0xFFF1_F5F9 } else { 0xFF94_A3B8 };
-                batch.text_left(label, x1 + 10, row_y + 8, label_color);
+                batch.text_left(&label, x1 + 10, row_y + 8, label_color);
                 Ok(())
             };
 
@@ -745,7 +745,7 @@ pub fn on_screen_render(
             let footer_top = height - FOOTER_HEIGHT;
             batch.fill(0, footer_top, width, footer_top + 1, 0x8833_4155);
 
-            batch.flush(&mut env, gui, graphics, &font, gui_kind)?;
+            batch.flush(&mut env, graphics)?;
             Ok(())
         })
     })

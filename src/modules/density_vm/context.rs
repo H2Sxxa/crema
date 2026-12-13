@@ -5,119 +5,26 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
-use mocha_jvm::jni::objects::{GlobalRef, JClass, JFieldID, JMethodID, JObject, JString, JValue};
-use mocha_jvm::jni::signature::ReturnType;
+use mocha_jvm::jni::objects::{GlobalRef, JObject, JString};
 
+use crate::bindings::mc::{McBeardifier, McBlender, McDensitySamplerBound, McSamplerContext};
 use crate::modules::beardifier::BeardifierData;
 
-use super::compile::{DS_DESC, get_or_compile_dag, jclass_name};
+use super::compile::{get_or_compile_dag, jclass_name};
 use super::ir::CompiledDag;
-
-const CONTEXT_DESC: &str = "Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;";
-const CONTEXT_KEY_DESC: &str = "Lnet/minecraft/util/context/ContextKey;";
-const CONTEXT_LOOKUP_DESC: &str =
-    "(Lnet/minecraft/util/context/ContextKey;Ljava/lang/Object;)Ljava/lang/Object;";
-const CONTEXT_GET_DESC: &str = "(Lnet/minecraft/util/context/ContextKey;)Ljava/lang/Object;";
-const BEARDIFIER_CLASS: &str = "net/minecraft/world/level/levelgen/Beardifier";
-const BOUND_CLASS: &str = "net/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound";
-const CONTEXT_CLASS: &str = "net/minecraft/world/level/levelgen/densityfunction/SamplerContext";
-
-struct CachedClass(OnceLock<GlobalRef>);
-
-impl CachedClass {
-    const fn new() -> Self {
-        Self(OnceLock::new())
-    }
-
-    fn get<'a>(&'a self, env: &mut JNIEnv<'_>, name: &str) -> Result<&'a GlobalRef, NativeError> {
-        if let Some(class) = self.0.get() {
-            return Ok(class);
-        }
-        let local = env.find_class(name)?;
-        let global = env.new_global_ref(&local)?;
-        let _ = self.0.set(global);
-        self.0
-            .get()
-            .ok_or_else(|| NativeError::runtime("failed to cache JNI class"))
-    }
-}
-
-struct CachedField(OnceLock<JFieldID>);
-
-impl CachedField {
-    const fn new() -> Self {
-        Self(OnceLock::new())
-    }
-
-    fn get(
-        &self,
-        env: &mut JNIEnv<'_>,
-        class: &JClass<'_>,
-        name: &str,
-        desc: &str,
-    ) -> Result<JFieldID, NativeError> {
-        if let Some(&id) = self.0.get() {
-            return Ok(id);
-        }
-        let id = env.get_field_id(class, name, desc)?;
-        let _ = self.0.set(id);
-        Ok(id)
-    }
-}
-
-struct CachedMethod(OnceLock<JMethodID>);
-
-impl CachedMethod {
-    const fn new() -> Self {
-        Self(OnceLock::new())
-    }
-
-    fn get(
-        &self,
-        env: &mut JNIEnv<'_>,
-        class: &JClass<'_>,
-        name: &str,
-        desc: &str,
-    ) -> Result<JMethodID, NativeError> {
-        if let Some(&id) = self.0.get() {
-            return Ok(id);
-        }
-        let id = env.get_method_id(class, name, desc)?;
-        let _ = self.0.set(id);
-        Ok(id)
-    }
-}
-
-static BOUND_CLASS_CACHE: CachedClass = CachedClass::new();
-static BOUND_SAMPLER_FIELD: CachedField = CachedField::new();
-static BOUND_CONTEXT_FIELD: CachedField = CachedField::new();
-static CONTEXT_CLASS_CACHE: CachedClass = CachedClass::new();
-static CONTEXT_GET_METHOD: CachedMethod = CachedMethod::new();
 
 fn bound_sampler<'a>(
     env: &mut JNIEnv<'a>,
     bound: &JObject<'_>,
 ) -> Result<JObject<'a>, NativeError> {
-    let class = BOUND_CLASS_CACHE.get(env, BOUND_CLASS)?;
-    let class: &JClass<'_> = class.as_obj().into();
-    let id = BOUND_SAMPLER_FIELD.get(env, class, "sampler", DS_DESC)?;
-    // SAFETY: `id` was resolved from `DensitySampler$Bound.sampler` with `DS_DESC`.
-    Ok(env
-        .get_field_unchecked(bound, id, ReturnType::Object)?
-        .l()?)
+    McDensitySamplerBound::sampler(env, bound)
 }
 
 fn bound_context<'a>(
     env: &mut JNIEnv<'a>,
     bound: &JObject<'_>,
 ) -> Result<JObject<'a>, NativeError> {
-    let class = BOUND_CLASS_CACHE.get(env, BOUND_CLASS)?;
-    let class: &JClass<'_> = class.as_obj().into();
-    let id = BOUND_CONTEXT_FIELD.get(env, class, "context", CONTEXT_DESC)?;
-    // SAFETY: `id` was resolved from `DensitySampler$Bound.context` with `CONTEXT_DESC`.
-    Ok(env
-        .get_field_unchecked(bound, id, ReturnType::Object)?
-        .l()?)
+    McDensitySamplerBound::context(env, bound)
 }
 
 fn context_get_field<'a>(
@@ -125,15 +32,7 @@ fn context_get_field<'a>(
     context: &JObject<'_>,
     key: &JObject<'_>,
 ) -> Result<JObject<'a>, NativeError> {
-    let class = CONTEXT_CLASS_CACHE.get(env, CONTEXT_CLASS)?;
-    let class: &JClass<'_> = class.as_obj().into();
-    let id = CONTEXT_GET_METHOD.get(env, class, "getField", CONTEXT_GET_DESC)?;
-    let args = [JValue::Object(key).as_jni()];
-    // SAFETY: `id` was resolved from `SamplerContext.getField(ContextKey)`.
-    Ok(unsafe {
-        env.call_method_unchecked(context, id, ReturnType::Object, &args)?
-            .l()?
-    })
+    McSamplerContext::get_field(env, context, key)
 }
 
 fn describe_object(env: &mut JNIEnv<'_>, obj: &JObject<'_>) -> String {
@@ -156,10 +55,7 @@ fn blender_context_key(env: &mut JNIEnv<'_>) -> Result<Option<GlobalRef>, Native
     if let Some(key) = KEY.get() {
         return Ok(Some(key.clone()));
     }
-    let cls = env.find_class("net/minecraft/world/level/levelgen/blending/Blender")?;
-    let key = env
-        .get_static_field(&cls, "CONTEXT_KEY", CONTEXT_KEY_DESC)?
-        .l()?;
+    let key = McBlender::context_key(env)?;
     if key.is_null() {
         return Ok(None);
     }
@@ -173,10 +69,7 @@ fn beardifier_context_key(env: &mut JNIEnv<'_>) -> Result<Option<GlobalRef>, Nat
     if let Some(key) = KEY.get() {
         return Ok(Some(key.clone()));
     }
-    let cls = env.find_class("net/minecraft/world/level/levelgen/Beardifier")?;
-    let key = env
-        .get_static_field(&cls, "CONTEXT_KEY", CONTEXT_KEY_DESC)?
-        .l()?;
+    let key = McBeardifier::context_key(env)?;
     if key.is_null() {
         return Ok(None);
     }
@@ -192,8 +85,7 @@ fn is_beardifier_instance(
     if resolved.is_null() {
         return Ok(false);
     }
-    let cls = env.find_class(BEARDIFIER_CLASS)?;
-    Ok(env.is_instance_of(resolved, &cls)?)
+    McBeardifier::is_instance(env, resolved)
 }
 
 pub(super) fn is_beardifier_key(
@@ -292,17 +184,10 @@ fn is_empty_beardifier(
     if !env.is_same_object(key, beardifier_key.as_obj())? || resolved.is_null() {
         return Ok(false);
     }
-    let cls = env.find_class("net/minecraft/world/level/levelgen/Beardifier")?;
-    if !env.is_instance_of(resolved, &cls)? {
+    if !McBeardifier::is_instance(env, resolved)? {
         return Ok(false);
     }
-    let box_obj = env
-        .get_field(
-            resolved,
-            "affectedBox",
-            "Lnet/minecraft/world/level/levelgen/structure/BoundingBox;",
-        )?
-        .l()?;
+    let box_obj = McBeardifier::affected_box(env, resolved)?;
     Ok(box_obj.is_null())
 }
 
@@ -502,17 +387,12 @@ fn compute_guard(
 ) -> Result<ContextGuard, NativeError> {
     let mut beardifier = None;
     for check in dag.context_checks.iter() {
-        let resolved = env
-            .call_method(
-                &context,
-                "getFieldOrDefault",
-                CONTEXT_LOOKUP_DESC,
-                &[
-                    JValue::Object(check.key.as_obj()),
-                    JValue::Object(check.fallback.as_obj()),
-                ],
-            )?
-            .l()?;
+        let resolved = McSamplerContext::get_field_or_default(
+            env,
+            context,
+            check.key.as_obj(),
+            check.fallback.as_obj(),
+        )?;
         if !env.is_same_object(&resolved, check.fallback.as_obj())? {
             if is_empty_beardifier(
                 env,
@@ -560,7 +440,7 @@ fn compute_guard(
         };
         let resolved = context_get_field(env, &context, key.as_obj())?;
         if !resolved.is_null() {
-            let empty = env.call_method(&resolved, "isEmpty", "()Z", &[])?.z()?;
+            let empty = McBlender::is_empty(env, &resolved)?;
             if !empty {
                 return Ok(ContextGuard::Fallback("active Blender".to_owned()));
             }

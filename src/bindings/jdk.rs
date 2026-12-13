@@ -1,8 +1,14 @@
 //! Standard JDK reflection & proxy bindings shared across loaders and UI.
 
 use mocha_jvm::jni::JNIEnv;
-use mocha_jvm::jni::objects::{JClass, JObject, JObjectArray, JValue};
+use mocha_jvm::jni::objects::{JObject, JObjectArray, JValue};
 use mocha_jvm::{JvmObject, NativeError, mocha_bind};
+
+#[mocha_bind("java/lang/Class")]
+pub trait JavaClass {}
+
+#[mocha_bind("java/lang/Object")]
+pub trait JavaObject {}
 
 #[mocha_bind(interface = "java/lang/reflect/InvocationHandler")]
 pub trait JInvocationHandler {}
@@ -137,7 +143,7 @@ pub fn new_proxy_instance<'local>(
             &[],
         )?
         .l()?;
-    let class_cls: JClass<'_> = env.find_class("java/lang/Class")?;
+    let class_cls = JavaClass::jclass(env)?;
     let iface_array = env.new_object_array(1, class_cls, &iface_cls)?;
     let handler = env.new_object(handler_internal_name, "()V", &[])?;
 

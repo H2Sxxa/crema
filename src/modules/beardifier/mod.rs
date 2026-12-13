@@ -13,7 +13,10 @@ use mocha_jvm::jni::objects::{JFloatArray, JObject};
 use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical_mut};
 
 use crate::bindings::jdk::JavaUtilList;
-use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
+use crate::bindings::mc::{
+    McBeardifier, McBeardifierRigid, McBoundingBox, McDensityBuffer, McDensityVolume,
+    McJigsawJunction, McTerrainAdjustment,
+};
 use crate::config::CremaConfig;
 use crate::modules::noise::VolumeGrid;
 use crate::package::{pkg, root};
@@ -24,9 +27,6 @@ use box_kernel::add_beard_box_range;
 
 const ENGINE_WORLDGEN: &str = pkg!("engine/WorldgenNative");
 const BEARDIFIER_CLASS: &str = "net/minecraft/world/level/levelgen/Beardifier";
-const BOUNDING_BOX_DESC: &str = "Lnet/minecraft/world/level/levelgen/structure/BoundingBox;";
-const TERRAIN_ADJUSTMENT_DESC: &str =
-    "Lnet/minecraft/world/level/levelgen/structure/TerrainAdjustment;";
 const BEARD_KERNEL_LEN: usize = 13_824;
 
 const NONE: i32 = 0;
@@ -182,9 +182,7 @@ impl BeardifierData {
         env: &mut JNIEnv<'_>,
         beardifier: &JObject<'_>,
     ) -> Result<Self, NativeError> {
-        let affected_object = env
-            .get_field(beardifier, "affectedBox", BOUNDING_BOX_DESC)?
-            .l()?;
+        let affected_object = McBeardifier::affected_box(env, beardifier)?;
         let affected = if affected_object.is_null() {
             None
         } else {
@@ -263,19 +261,17 @@ fn read_bounds(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Result<Bounds, Nat
         ));
     }
     Ok(Bounds {
-        min_x: env.get_field(object, "minX", "I")?.i()?,
-        min_y: env.get_field(object, "minY", "I")?.i()?,
-        min_z: env.get_field(object, "minZ", "I")?.i()?,
-        max_x: env.get_field(object, "maxX", "I")?.i()?,
-        max_y: env.get_field(object, "maxY", "I")?.i()?,
-        max_z: env.get_field(object, "maxZ", "I")?.i()?,
+        min_x: McBoundingBox::min_x(env, object)?,
+        min_y: McBoundingBox::min_y(env, object)?,
+        min_z: McBoundingBox::min_z(env, object)?,
+        max_x: McBoundingBox::max_x(env, object)?,
+        max_y: McBoundingBox::max_y(env, object)?,
+        max_z: McBoundingBox::max_z(env, object)?,
     })
 }
 
 fn read_pieces(env: &mut JNIEnv<'_>, beardifier: &JObject<'_>) -> Result<Vec<Piece>, NativeError> {
-    let list = env
-        .get_field(beardifier, "pieces", "Ljava/util/List;")?
-        .l()?;
+    let list = McBeardifier::pieces(env, beardifier)?;
     if list.is_null() {
         return Ok(Vec::new());
     }
@@ -295,17 +291,15 @@ fn read_pieces(env: &mut JNIEnv<'_>, beardifier: &JObject<'_>) -> Result<Vec<Pie
                 "null Beardifier$Rigid",
             ));
         }
-        let rigid_box = env.get_field(&rigid, "box", BOUNDING_BOX_DESC)?.l()?;
-        let adjustment = env
-            .get_field(&rigid, "terrainAdjustment", TERRAIN_ADJUSTMENT_DESC)?
-            .l()?;
+        let rigid_box = McBeardifierRigid::rigid_box(env, &rigid)?;
+        let adjustment = McBeardifierRigid::terrain_adjustment(env, &rigid)?;
         if adjustment.is_null() {
             return Err(NativeError::java(
                 "java/lang/IllegalStateException",
                 "null TerrainAdjustment",
             ));
         }
-        let terrain_adjustment = env.call_method(&adjustment, "ordinal", "()I", &[])?.i()?;
+        let terrain_adjustment = McTerrainAdjustment::ordinal(env, &adjustment)?;
         if !(NONE..=ENCAPSULATE).contains(&terrain_adjustment) {
             return Err(NativeError::java(
                 "java/lang/IllegalStateException",
@@ -315,7 +309,7 @@ fn read_pieces(env: &mut JNIEnv<'_>, beardifier: &JObject<'_>) -> Result<Vec<Pie
         pieces.push(Piece {
             bounds: read_bounds(env, &rigid_box)?,
             terrain_adjustment,
-            ground_level_delta: env.get_field(&rigid, "groundLevelDelta", "I")?.i()?,
+            ground_level_delta: McBeardifierRigid::ground_level_delta(env, &rigid)?,
         });
     }
     Ok(pieces)
@@ -325,9 +319,7 @@ fn read_junctions(
     env: &mut JNIEnv<'_>,
     beardifier: &JObject<'_>,
 ) -> Result<Vec<Junction>, NativeError> {
-    let list = env
-        .get_field(beardifier, "junctions", "Ljava/util/List;")?
-        .l()?;
+    let list = McBeardifier::junctions(env, beardifier)?;
     if list.is_null() {
         return Ok(Vec::new());
     }
@@ -348,11 +340,9 @@ fn read_junctions(
             ));
         }
         junctions.push(Junction {
-            source_x: env.call_method(&junction, "getSourceX", "()I", &[])?.i()?,
-            source_ground_y: env
-                .call_method(&junction, "getSourceGroundY", "()I", &[])?
-                .i()?,
-            source_z: env.call_method(&junction, "getSourceZ", "()I", &[])?.i()?,
+            source_x: McJigsawJunction::source_x(env, &junction)?,
+            source_ground_y: McJigsawJunction::source_ground_y(env, &junction)?,
+            source_z: McJigsawJunction::source_z(env, &junction)?,
         });
     }
     Ok(junctions)

@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::JObjectArray;
 use mocha_jvm::{
     JvmObject, NativeContext, NativeError, mocha_native, with_array_critical,
@@ -26,6 +27,24 @@ thread_local! {
     static SEC_EMISSION: RefCell<[u8; 4096]> = const { RefCell::new([0u8; 4096]) };
     static SEC_UNPACK: RefCell<Vec<i32>> = RefCell::new(Vec::with_capacity(4096));
     static SEC_BOUNDARY: RefCell<Vec<(u16, u8)>> = RefCell::new(Vec::with_capacity(512));
+}
+
+fn section_pos_as_long(env: &mut JNIEnv<'_>, x: i32, y: i32, z: i32) -> Result<i64, NativeError> {
+    NativeContext::with_env(env, |ctx| McSectionPos::as_long_ffm(ctx, x, y, z))
+}
+
+fn block_pos_as_long(env: &mut JNIEnv<'_>, x: i32, y: i32, z: i32) -> Result<i64, NativeError> {
+    NativeContext::with_env(env, |ctx| McBlockPos::as_long_ffm(ctx, x, y, z))
+}
+
+fn queued_light_entry(
+    env: &mut JNIEnv<'_>,
+    level: i32,
+    from_empty_shape: bool,
+) -> Result<i64, NativeError> {
+    NativeContext::with_env(env, |ctx| {
+        McLightQueueEntry::increase_light_from_emission_ffm(ctx, level, from_empty_shape)
+    })
 }
 
 /// Branchless AVX2 Gauss-Seidel SIMD relaxation over a single 16×16×16 Minecraft `DataLayer`
@@ -175,7 +194,7 @@ pub fn propagate_block_light_sources_object(
                     return Ok(false);
                 }
                 let sec_y = min_sec_y + s_idx;
-                let sec_pos_long = McSectionPos::as_long(&mut env, cx, sec_y, cz)?;
+                let sec_pos_long = section_pos_as_long(&mut env, cx, sec_y, cz)?;
                 if !McLayerLightSectionStorage::storing_light_for_section(
                     &mut env,
                     &storage,
@@ -241,7 +260,7 @@ pub fn propagate_block_light_sources_object(
                     })
                 })?;
 
-                let sec_pos_long = McSectionPos::as_long(&mut env, cx, sec_y, cz)?;
+                let sec_pos_long = section_pos_as_long(&mut env, cx, sec_y, cz)?;
                 let layer = McLayerLightSectionStorage::get_data_layer_to_write(
                     &mut env,
                     &storage,
@@ -278,15 +297,13 @@ pub fn propagate_block_light_sources_object(
                                 let lx = (idx & 15) as i32;
                                 let lz = ((idx >> 4) & 15) as i32;
                                 let ly = ((idx >> 8) & 15) as i32;
-                                let pos_long = McBlockPos::as_long(
+                                let pos_long = block_pos_as_long(
                                     &mut env,
                                     base_x + lx,
                                     base_y + ly,
                                     base_z + lz,
                                 )?;
-                                let entry = McLightQueueEntry::increase_light_from_emission(
-                                    &mut env, lvl as i32, true,
-                                )?;
+                                let entry = queued_light_entry(&mut env, lvl as i32, true)?;
                                 McLightEngine::enqueue_increase(&mut env, engine, pos_long, entry)?;
                             }
                             Ok(())

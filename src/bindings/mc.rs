@@ -401,10 +401,19 @@ pub trait McScopedDensityBuffer {
     fn close(&self);
 }
 
+#[mocha_bind("net/minecraft/util/context/ContextKey")]
+pub trait McContextKey {}
+
 #[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/SamplerContext")]
 pub trait McSamplerContext {
     #[rename("acquireBuffer")]
     fn acquire_buffer(&self, vol: McDensityVolume) -> McScopedDensityBuffer;
+
+    #[rename("getField")]
+    fn get_field(&self, key: McContextKey) -> Object;
+
+    #[rename("getFieldOrDefault")]
+    fn get_field_or_default(&self, key: McContextKey, fallback: Object) -> Object;
 }
 
 #[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/DensitySampler")]
@@ -451,8 +460,9 @@ pub trait McLayerLightSectionStorage {
 
 #[mocha_bind("net/minecraft/world/level/lighting/LightEngine$QueueEntry")]
 pub trait McLightQueueEntry {
+    #[ffm]
     #[rename("increaseLightFromEmission")]
-    fn increase_light_from_emission(level: i32, from_empty_shape: bool) -> i64;
+    fn increase_light_from_emission_ffm(level: i32, from_empty_shape: bool) -> i64;
 }
 
 #[mocha_bind(interface = "net/minecraft/world/level/chunk/LightChunk")]
@@ -479,8 +489,9 @@ pub trait McSectionPos {
     fn y(&self) -> i32;
     fn z(&self) -> i32;
 
+    #[ffm]
     #[rename("asLong")]
-    fn as_long(x: i32, y: i32, z: i32) -> i64;
+    fn as_long_ffm(x: i32, y: i32, z: i32) -> i64;
 }
 
 #[mocha_bind("net/minecraft/core/BlockPos")]
@@ -497,8 +508,9 @@ pub trait McBlockPos {
     #[rename("getZ")]
     fn get_z(&self) -> i32;
 
+    #[ffm]
     #[rename("asLong")]
-    fn as_long(x: i32, y: i32, z: i32) -> i64;
+    fn as_long_ffm(x: i32, y: i32, z: i32) -> i64;
 }
 
 // ---------------------------------------------------------------------------
@@ -610,13 +622,101 @@ pub trait McNoiseGeneratorSettings {
 
 #[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound")]
 pub trait McDensitySamplerBound {
+    #[field("sampler")]
     fn sampler(&self) -> McDensitySampler;
+
+    #[field("context")]
+    fn context(&self) -> McSamplerContext;
 
     #[rename("sampleVolume")]
     fn sample_volume_scoped(&self, vol: McDensityVolume) -> McScopedDensityBuffer;
 
     #[rename("sampleVolume")]
     fn sample_volume(&self, buf: McDensityBuffer, vol: McDensityVolume);
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/Beardifier")]
+pub trait McBeardifier {
+    #[field("CONTEXT_KEY", descriptor = "Lnet/minecraft/util/context/ContextKey;")]
+    fn context_key() -> Object;
+
+    #[field(
+        "affectedBox",
+        descriptor = "Lnet/minecraft/world/level/levelgen/structure/BoundingBox;"
+    )]
+    fn affected_box(&self) -> Object;
+
+    #[field("pieces", descriptor = "Ljava/util/List;")]
+    fn pieces(&self) -> Object;
+
+    #[field("junctions", descriptor = "Ljava/util/List;")]
+    fn junctions(&self) -> Object;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/Beardifier$Rigid")]
+pub trait McBeardifierRigid {
+    #[field(
+        "box",
+        descriptor = "Lnet/minecraft/world/level/levelgen/structure/BoundingBox;"
+    )]
+    fn rigid_box(&self) -> Object;
+
+    #[field(
+        "terrainAdjustment",
+        descriptor = "Lnet/minecraft/world/level/levelgen/structure/TerrainAdjustment;"
+    )]
+    fn terrain_adjustment(&self) -> Object;
+
+    #[field("groundLevelDelta")]
+    fn ground_level_delta(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/structure/BoundingBox")]
+pub trait McBoundingBox {
+    #[field("minX")]
+    fn min_x(&self) -> i32;
+
+    #[field("minY")]
+    fn min_y(&self) -> i32;
+
+    #[field("minZ")]
+    fn min_z(&self) -> i32;
+
+    #[field("maxX")]
+    fn max_x(&self) -> i32;
+
+    #[field("maxY")]
+    fn max_y(&self) -> i32;
+
+    #[field("maxZ")]
+    fn max_z(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/structure/TerrainAdjustment")]
+pub trait McTerrainAdjustment {
+    #[rename("ordinal")]
+    fn ordinal(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/structure/pools/JigsawJunction")]
+pub trait McJigsawJunction {
+    #[rename("getSourceX")]
+    fn source_x(&self) -> i32;
+
+    #[rename("getSourceGroundY")]
+    fn source_ground_y(&self) -> i32;
+
+    #[rename("getSourceZ")]
+    fn source_z(&self) -> i32;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/blending/Blender")]
+pub trait McBlender {
+    #[field("CONTEXT_KEY", descriptor = "Lnet/minecraft/util/context/ContextKey;")]
+    fn context_key() -> Object;
+
+    #[rename("isEmpty")]
+    fn is_empty(&self) -> bool;
 }
 
 // ---------------------------------------------------------------------------
