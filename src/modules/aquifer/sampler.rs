@@ -17,8 +17,8 @@ use crate::bindings::mc_worldgen::{
     McSharedConstants, McXoroshiroPositionalRandomFactory,
 };
 use crate::modules::density_vm;
-use crate::modules::density_vm::CompiledDag;
-use std::collections::HashMap;
+use crate::modules::density_vm::{CompiledDag, DagOp};
+use crate::modules::noise::{NoiseLayerSpec, eval_noise_layers_point};
 use std::sync::Arc;
 
 /// Code layout shared with `engine/NativeAquiferFill`: low two bits select the
@@ -30,6 +30,7 @@ const CODE_LAVA: i32 = 3;
 const SCHEDULE_BIT: i32 = 4;
 
 const FLOWING_UPDATE_SIMILARITY: f64 = -0.76;
+const SURFACE_CACHE_SIZE: usize = 2048;
 const SURFACE_SAMPLING_OFFSETS_IN_CHUNKS: [(i32, i32); 13] = [
     (0, 0),
     (-2, -1),
@@ -54,7 +55,7 @@ enum FluidKind {
 }
 
 impl FluidKind {
-    #[inline]
+    #[inline(always)]
     fn code(self) -> i32 {
         match self {
             FluidKind::Air => CODE_AIR,
@@ -64,7 +65,7 @@ impl FluidKind {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn encode(kind: FluidKind, schedule: bool) -> i32 {
     let bit = if schedule && kind != FluidKind::Air {
         SCHEDULE_BIT
@@ -80,8 +81,118 @@ struct FluidStatus {
     kind: FluidKind,
 }
 
-impl FluidStatus {
+#[derive(Clone, Copy)]
+struct Candidate {
+    slot: usize,
+    base_distance: i32,
+    location_y: i32,
+}
+
+struct SingleNoise {
+    layers: Arc<Vec<NoiseLayerSpec>>,
+    xz_scale: f64,
+    y_scale: f64,
+}
+
+struct CompiledPoint {
+    dag: Arc<CompiledDag>,
+    single_noise: Option<SingleNoise>,
+}
+
+impl CompiledPoint {
+    fn new(dag: Arc<CompiledDag>) -> Self {
+        let single_noise = match dag.insts.get(dag.root as usize) {
+            Some(inst) => match &inst.op {
+                DagOp::Noise {
+                    layers,
+                    xz_scale,
+                    y_scale,
+                } => Some(SingleNoise {
+                    layers: Arc::clone(layers),
+                    xz_scale: *xz_scale,
+                    y_scale: *y_scale,
+                }),
+                _ => None,
+            },
+            None => None,
+        };
+        Self { dag, single_noise }
+    }
+
     #[inline]
+    fn eval(&self, x: i32, y: i32, z: i32) -> Option<f32> {
+        if let Some(noise) = &self.single_noise {
+            return Some(eval_noise_layers_point(
+                &noise.layers,
+                x as f64,
+                y as f64,
+                z as f64,
+                noise.xz_scale,
+                noise.y_scale,
+            ));
+        }
+        density_vm::eval_compiled_point(&self.dag, x, y, z)
+    }
+}
+
+const UNSET_CANDIDATE: Candidate = Candidate {
+    slot: usize::MAX,
+    base_distance: 0,
+    location_y: 0,
+};
+
+/// Direct-mapped surface-level cache.
+///
+/// Aquifer queries stay inside a small neighbourhood of the chunk, so a flat
+/// table avoids the SipHash cost of `HashMap<(i32, i32), i32>` on the hot path.
+struct SurfaceCache {
+    keys: Vec<i64>,
+    values: Vec<i32>,
+    mask: usize,
+}
+
+impl SurfaceCache {
+    const EMPTY_KEY: i64 = i64::MIN;
+
+    fn new(capacity: usize) -> Self {
+        let size = capacity.next_power_of_two();
+        Self {
+            keys: vec![Self::EMPTY_KEY; size],
+            values: vec![0; size],
+            mask: size - 1,
+        }
+    }
+
+    #[inline]
+    fn key(x: i32, z: i32) -> i64 {
+        ((x as i64) << 32) ^ (z as u32 as i64)
+    }
+
+    #[inline]
+    fn hash(x: i32, z: i32) -> usize {
+        let mut hash = (x as u32)
+            .wrapping_mul(0x9E37_79B1)
+            .wrapping_add((z as u32).wrapping_mul(0x85EB_CA77));
+        hash ^= hash >> 16;
+        hash as usize
+    }
+
+    #[inline]
+    fn get(&self, x: i32, z: i32) -> Option<i32> {
+        let slot = Self::hash(x, z) & self.mask;
+        (self.keys[slot] == Self::key(x, z)).then_some(self.values[slot])
+    }
+
+    #[inline]
+    fn insert(&mut self, x: i32, z: i32, value: i32) {
+        let slot = Self::hash(x, z) & self.mask;
+        self.keys[slot] = Self::key(x, z);
+        self.values[slot] = value;
+    }
+}
+
+impl FluidStatus {
+    #[inline(always)]
     fn at(self, y: i32) -> FluidKind {
         if y < self.level {
             self.kind
@@ -91,7 +202,7 @@ impl FluidStatus {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn similarity(a: i32, b: i32) -> f64 {
     1.0 - (b - a) as f64 / 25.0
 }
@@ -183,12 +294,12 @@ type SamplerResult<T> = Result<T, ()>;
 
 /// Pure-native mirror of `Aquifer$NoiseBasedAquifer` state.
 pub(super) struct AquiferSampler {
-    barrier: Arc<CompiledDag>,
-    floodedness: Arc<CompiledDag>,
-    spread: Arc<CompiledDag>,
-    lava: Arc<CompiledDag>,
-    exclusion: Arc<CompiledDag>,
-    surface: Arc<CompiledDag>,
+    barrier: CompiledPoint,
+    floodedness: CompiledPoint,
+    spread: CompiledPoint,
+    lava: CompiledPoint,
+    exclusion: CompiledPoint,
+    surface: CompiledPoint,
     min_grid_x: i32,
     min_grid_y: i32,
     min_grid_z: i32,
@@ -203,7 +314,7 @@ pub(super) struct AquiferSampler {
     random: XoroshiroFactory,
     locations: Vec<Option<CellPos>>,
     statuses: Vec<Option<FluidStatus>>,
-    surface_cache: HashMap<(i32, i32), i32>,
+    surface_cache: SurfaceCache,
 }
 
 impl AquiferSampler {
@@ -287,32 +398,33 @@ impl AquiferSampler {
         }
 
         let surface_bound = McNoiseBasedAquifer::surface_level(env, aquifer)?;
-        let Some(surface) = compile_bound(env, &surface_bound)? else {
+        let Some(surface) = compile_bound(env, &surface_bound)?.map(CompiledPoint::new) else {
             trace_fallback("surface-level DAG unavailable");
             return Ok(None);
         };
         let exclusion_bound = McNoiseBasedAquifer::exclusion(env, aquifer)?;
-        let Some(exclusion) = compile_bound(env, &exclusion_bound)? else {
+        let Some(exclusion) = compile_bound(env, &exclusion_bound)?.map(CompiledPoint::new) else {
             trace_fallback("exclusion DAG unavailable");
             return Ok(None);
         };
         let floodedness_bound = McNoiseBasedAquifer::fluid_level_floodedness_noise(env, aquifer)?;
-        let Some(floodedness) = compile_bound(env, &floodedness_bound)? else {
+        let Some(floodedness) = compile_bound(env, &floodedness_bound)?.map(CompiledPoint::new)
+        else {
             trace_fallback("floodedness DAG unavailable");
             return Ok(None);
         };
         let spread_bound = McNoiseBasedAquifer::fluid_level_spread_noise(env, aquifer)?;
-        let Some(spread) = compile_bound(env, &spread_bound)? else {
+        let Some(spread) = compile_bound(env, &spread_bound)?.map(CompiledPoint::new) else {
             trace_fallback("spread DAG unavailable");
             return Ok(None);
         };
         let lava_bound = McNoiseBasedAquifer::lava_noise(env, aquifer)?;
-        let Some(lava) = compile_bound(env, &lava_bound)? else {
+        let Some(lava) = compile_bound(env, &lava_bound)?.map(CompiledPoint::new) else {
             trace_fallback("lava DAG unavailable");
             return Ok(None);
         };
         let barrier_bound = McNoiseBasedAquifer::barrier_noise(env, aquifer)?;
-        let Some(barrier) = compile_bound(env, &barrier_bound)? else {
+        let Some(barrier) = compile_bound(env, &barrier_bound)?.map(CompiledPoint::new) else {
             trace_fallback("barrier DAG unavailable");
             return Ok(None);
         };
@@ -356,7 +468,7 @@ impl AquiferSampler {
             random,
             locations: vec![None; total_cells],
             statuses: vec![None; total_cells],
-            surface_cache: HashMap::new(),
+            surface_cache: SurfaceCache::new(SURFACE_CACHE_SIZE),
         }))
     }
 
@@ -372,6 +484,17 @@ impl AquiferSampler {
                 level: self.sea_level,
                 kind: self.water_kind,
             }
+        }
+    }
+
+    #[inline(always)]
+    fn picker_kind(&self, y: i32) -> FluidKind {
+        if y < self.lava_level.min(self.sea_level) {
+            FluidKind::Lava
+        } else if y < self.sea_level {
+            self.water_kind
+        } else {
+            FluidKind::Air
         }
     }
 
@@ -410,14 +533,14 @@ impl AquiferSampler {
     fn surface_level(&mut self, x: i32, z: i32) -> SamplerResult<i32> {
         let qx = (x >> 2) << 2;
         let qz = (z >> 2) << 2;
-        if let Some(value) = self.surface_cache.get(&(qx, qz)) {
-            return Ok(*value);
+        if let Some(value) = self.surface_cache.get(qx, qz) {
+            return Ok(value);
         }
-        let Some(sampled) = density_vm::eval_compiled_point(&self.surface, qx, 0, qz) else {
+        let Some(sampled) = self.surface.eval(qx, 0, qz) else {
             return Err(());
         };
         let value = sampled.floor() as i32;
-        self.surface_cache.insert((qx, qz), value);
+        self.surface_cache.insert(qx, qz, value);
         Ok(value)
     }
 
@@ -467,7 +590,7 @@ impl AquiferSampler {
         flooded: bool,
     ) -> SamplerResult<i32> {
         let (spread_value, floodedness_value) = {
-            let Some(exclusion) = density_vm::eval_compiled_point(&self.exclusion, x, y, z) else {
+            let Some(exclusion) = self.exclusion.eval(x, y, z) else {
                 return Err(());
             };
             if exclusion as f64 > 0.0 {
@@ -479,8 +602,7 @@ impl AquiferSampler {
                 } else {
                     0.0
                 };
-                let Some(noise) = density_vm::eval_compiled_point(&self.floodedness, x, y, z)
-                else {
+                let Some(noise) = self.floodedness.eval(x, y, z) else {
                     return Err(());
                 };
                 let noise = clamp(noise as f64, -1.0, 1.0);
@@ -510,7 +632,7 @@ impl AquiferSampler {
         let qy = y.div_euclid(40);
         let qz = z.div_euclid(16);
         let base = qy * 40 + 20;
-        let Some(sampled) = density_vm::eval_compiled_point(&self.spread, qx, qy, qz) else {
+        let Some(sampled) = self.spread.eval(qx, qy, qz) else {
             return Err(());
         };
         let noise = (sampled * 10.0f32) as f64;
@@ -528,12 +650,10 @@ impl AquiferSampler {
     ) -> SamplerResult<FluidKind> {
         let mut kind = status.kind;
         if level <= -10 && level != self.way_below_min_y && status.kind != FluidKind::Lava {
-            let Some(noise) = density_vm::eval_compiled_point(
-                &self.lava,
-                x.div_euclid(64),
-                y.div_euclid(40),
-                z.div_euclid(64),
-            ) else {
+            let Some(noise) = self
+                .lava
+                .eval(x.div_euclid(64), y.div_euclid(40), z.div_euclid(64))
+            else {
                 return Err(());
             };
             if (noise as f64).abs() > 0.3 {
@@ -543,6 +663,7 @@ impl AquiferSampler {
         Ok(kind)
     }
 
+    #[inline(always)]
     fn get_aquifer_status(&mut self, index: usize) -> SamplerResult<FluidStatus> {
         if let Some(status) = self.statuses[index] {
             return Ok(status);
@@ -555,6 +676,7 @@ impl AquiferSampler {
         Ok(status)
     }
 
+    #[inline(always)]
     fn calculate_pressure(
         &self,
         x: i32,
@@ -599,8 +721,7 @@ impl AquiferSampler {
             match *barrier {
                 Some(value) => value,
                 None => {
-                    let Some(sampled) = density_vm::eval_compiled_point(&self.barrier, x, y, z)
-                    else {
+                    let Some(sampled) = self.barrier.eval(x, y, z) else {
                         return Err(());
                     };
                     let value = sampled as f64;
@@ -612,71 +733,79 @@ impl AquiferSampler {
         Ok(2.0 * (barrier_value + scaled))
     }
 
-    pub(super) fn compute_substance(
+    pub(super) fn compute_substance_column(
         &mut self,
         x: i32,
-        y: i32,
+        min_y: i32,
         z: i32,
-        density: f64,
-    ) -> SamplerResult<i32> {
-        if density > 0.0 {
-            return Ok(CODE_NULL);
+        column: &mut [f32],
+    ) -> SamplerResult<()> {
+        let mut cached_gy = i32::MIN;
+        let mut candidates = [UNSET_CANDIDATE; 12];
+        for (offset, value) in column.iter_mut().enumerate() {
+            let y = min_y + offset as i32;
+            let density = *value as f64;
+            let code = if density > 0.0 {
+                CODE_NULL
+            } else {
+                if y > self.skip_sampling_above_y {
+                    self.picker_kind(y).code()
+                } else if self.picker_kind(y) == FluidKind::Lava {
+                    CODE_LAVA
+                } else {
+                    let gy = grid_y(y + 1);
+                    if gy != cached_gy {
+                        candidates = self.candidate_cells(x, z, gy)?;
+                        cached_gy = gy;
+                    }
+                    self.classify_below_surface(x, y, z, density, &candidates)?
+                }
+            };
+            *value = code as f32;
         }
-        let status = self.picker_status(y);
-        if y > self.skip_sampling_above_y {
-            return Ok(status.at(y).code());
-        }
-        if status.at(y) == FluidKind::Lava {
-            return Ok(CODE_LAVA);
-        }
+        Ok(())
+    }
 
+    #[inline]
+    fn candidate_cells(&mut self, x: i32, z: i32, gy: i32) -> SamplerResult<[Candidate; 12]> {
         let gx = grid_x(x - 5);
-        let gy = grid_y(y + 1);
         let gz = grid_z(z - 5);
-        let mut distances = [i32::MAX; 4];
-        let mut slots = [usize::MAX; 4];
+        let mut candidates = [UNSET_CANDIDATE; 12];
+        let mut next = 0usize;
         for i in 0..=1 {
             for j in -1..=1 {
                 for k in 0..=1 {
                     let cell_x = gx + i;
                     let cell_y = gy + j;
                     let cell_z = gz + k;
-                    let Some(index) = self.index(cell_x, cell_y, cell_z) else {
+                    let Some(slot) = self.index(cell_x, cell_y, cell_z) else {
                         return Err(());
                     };
-                    let location = self.location(index, cell_x, cell_y, cell_z);
+                    let location = self.location(slot, cell_x, cell_y, cell_z);
                     let dx = location.x - x;
-                    let dy = location.y - y;
                     let dz = location.z - z;
-                    let distance = dx * dx + dy * dy + dz * dz;
-                    if distance <= distances[0] {
-                        slots[3] = slots[2];
-                        slots[2] = slots[1];
-                        slots[1] = slots[0];
-                        slots[0] = index;
-                        distances[3] = distances[2];
-                        distances[2] = distances[1];
-                        distances[1] = distances[0];
-                        distances[0] = distance;
-                    } else if distance <= distances[1] {
-                        slots[3] = slots[2];
-                        slots[2] = slots[1];
-                        slots[1] = index;
-                        distances[3] = distances[2];
-                        distances[2] = distances[1];
-                        distances[1] = distance;
-                    } else if distance <= distances[2] {
-                        slots[3] = slots[2];
-                        slots[2] = index;
-                        distances[3] = distances[2];
-                        distances[2] = distance;
-                    } else if distance <= distances[3] {
-                        slots[3] = index;
-                        distances[3] = distance;
-                    }
+                    candidates[next] = Candidate {
+                        slot,
+                        base_distance: dx * dx + dz * dz,
+                        location_y: location.y,
+                    };
+                    next += 1;
                 }
             }
         }
+        Ok(candidates)
+    }
+
+    #[inline(always)]
+    fn classify_below_surface(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        density: f64,
+        candidates: &[Candidate; 12],
+    ) -> SamplerResult<i32> {
+        let (distances, slots) = select_nearest(candidates, y);
 
         let status1 = self.get_aquifer_status(slots[0])?;
         let sim1 = similarity(distances[0], distances[1]);
@@ -689,7 +818,7 @@ impl AquiferSampler {
             };
             return Ok(encode(kind1, schedule));
         }
-        if kind1 == FluidKind::Water && self.picker_status(y - 1).at(y - 1) == FluidKind::Lava {
+        if kind1 == FluidKind::Water && self.picker_kind(y - 1) == FluidKind::Lava {
             return Ok(encode(kind1, true));
         }
 
@@ -731,4 +860,28 @@ impl AquiferSampler {
                 && status1 != self.get_aquifer_status(slots[3])?);
         Ok(encode(kind1, schedule))
     }
+}
+
+#[inline(always)]
+fn select_nearest(candidates: &[Candidate; 12], y: i32) -> ([i32; 4], [usize; 4]) {
+    let mut keys = [u64::MAX; 12];
+    for (index, candidate) in candidates.iter().enumerate() {
+        let dy = candidate.location_y - y;
+        let distance = candidate.base_distance + dy * dy;
+        keys[index] = ((distance as u32 as u64) << 4) | (15 - index as u64);
+    }
+
+    let mut distances = [0; 4];
+    let mut slots = [0; 4];
+    for position in 0..4 {
+        let mut selected = u64::MAX;
+        for key in keys {
+            selected = selected.min(key);
+        }
+        let index = 15 - (selected & 0xF) as usize;
+        distances[position] = (selected >> 4) as i32;
+        slots[position] = candidates[index].slot;
+        keys[index] = u64::MAX;
+    }
+    (distances, slots)
 }

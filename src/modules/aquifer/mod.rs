@@ -216,21 +216,23 @@ pub fn aquifer_compute_substance_batch(
                 for ix in 0..size_x {
                     let x = min_x + ix;
                     let base = (iz * size_x + ix) * size_y;
-                    for iy in 0..size_y {
-                        let index = (base + iy) as usize;
-                        let y = min_y + iy;
-                        let density = slice[index] as f64;
-                        match sampler.compute_substance(x, y, z, density) {
-                            Ok(code) => slice[index] = code as f32,
-                            Err(()) => return false,
-                        }
+                    let end = base + size_y;
+                    if sampler
+                        .compute_substance_column(
+                            x,
+                            min_y,
+                            z,
+                            &mut slice[base as usize..end as usize],
+                        )
+                        .is_err()
+                    {
+                        return false;
                     }
                 }
             }
             true
         })
     });
-
     match written {
         Ok(true) => {
             trace_active();

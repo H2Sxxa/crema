@@ -77,10 +77,13 @@ public final class WorldgenFillSim {
                 (Aquifer.FluidPicker) CREATE_FLUID_PICKER.invoke(null, settings);
 
         System.out.printf(
-                "seed=%d chunks=%dx%d rounds=%d warmup=%d%n",
-                options.seed, options.chunks, options.chunks, options.rounds, options.warmup);
+                "seed=%d chunks=%dx%d rounds=%d warmup=%d density=%s%n",
+                options.seed, options.chunks, options.chunks, options.rounds,
+                options.warmup, options.density);
 
-        verifyParity(randomState, settings, fluidPicker);
+        if (options.verify) {
+            verifyParity(randomState, settings, fluidPicker, options.density);
+        }
 
         for (int i = 0; i < options.warmup; i++) {
             measureRound(randomState, settings, fluidPicker, options, -(i + 1));
@@ -113,15 +116,20 @@ public final class WorldgenFillSim {
     private static void verifyParity(
             RandomState randomState,
             NoiseGeneratorSettings settings,
-            Aquifer.FluidPicker fluidPicker) throws Exception {
+            Aquifer.FluidPicker fluidPicker,
+            DensityMode density) throws Exception {
         List<Chunk> chunks = createChunks(
                 randomState, settings, fluidPicker, 1, 0);
         long checked = 0;
         long mismatches = 0;
         float maxDensityDiff = 0.0f;
         for (Chunk chunk : chunks) {
-            chunk.sampleJava();
-            chunk.sampleNative();
+            if (density == DensityMode.REAL) {
+                chunk.sampleJava();
+                chunk.sampleNative();
+            } else {
+                chunk.fillDensity(density.value);
+            }
             maxDensityDiff = Math.max(maxDensityDiff, chunk.maxDensityDiff());
             if (!chunk.batchNative()) {
                 throw new IllegalStateException("native aquifer batch fallback");
@@ -169,7 +177,11 @@ public final class WorldgenFillSim {
         long javaClassifyNanos = 0;
         for (Chunk chunk : javaChunks) {
             long start = System.nanoTime();
-            chunk.sampleJava();
+            if (options.density == DensityMode.REAL) {
+                chunk.sampleJava();
+            } else {
+                chunk.fillDensity(options.density.value);
+            }
             long split = System.nanoTime();
             chunk.classifyJava();
             long end = System.nanoTime();
@@ -183,7 +195,11 @@ public final class WorldgenFillSim {
         long nativeClassifyNanos = 0;
         for (Chunk chunk : nativeChunks) {
             long start = System.nanoTime();
-            chunk.sampleNative();
+            if (options.density == DensityMode.REAL) {
+                chunk.sampleNative();
+            } else {
+                chunk.fillDensity(options.density.value);
+            }
             long split = System.nanoTime();
             if (!chunk.batchNative()) {
                 throw new IllegalStateException("native aquifer batch fallback");
@@ -341,6 +357,11 @@ public final class WorldgenFillSim {
             sink += Float.floatToIntBits(javaValues[0]);
         }
 
+        void fillDensity(float value) {
+            Arrays.fill(javaValues, value);
+            Arrays.fill(nativeValues, value);
+        }
+
         void sampleNative() {
             boolean ok;
             if (boundNative) {
@@ -433,6 +454,8 @@ public final class WorldgenFillSim {
         int chunks = 4;
         int rounds = 5;
         int warmup = 3;
+        DensityMode density = DensityMode.REAL;
+        boolean verify = true;
 
         static Options parse(String[] args) {
             Options options = new Options();
@@ -445,6 +468,10 @@ public final class WorldgenFillSim {
                     options.rounds = Integer.parseInt(arg.substring("--rounds=".length()));
                 } else if (arg.startsWith("--warmup=")) {
                     options.warmup = Integer.parseInt(arg.substring("--warmup=".length()));
+                } else if (arg.startsWith("--density=")) {
+                    options.density = DensityMode.parse(arg.substring("--density=".length()));
+                } else if (arg.equals("--no-verify")) {
+                    options.verify = false;
                 } else {
                     throw new IllegalArgumentException("Unknown option: " + arg);
                 }
@@ -454,6 +481,28 @@ public final class WorldgenFillSim {
                         "chunks/rounds must be >= 1 and warmup >= 0");
             }
             return options;
+        }
+    }
+
+    private enum DensityMode {
+        REAL(Float.NaN),
+        SOLID(1.0f),
+        AIR(-1.0f);
+
+        final float value;
+
+        DensityMode(float value) {
+            this.value = value;
+        }
+
+        static DensityMode parse(String value) {
+            return switch (value) {
+                case "real" -> REAL;
+                case "solid" -> SOLID;
+                case "air" -> AIR;
+                default -> throw new IllegalArgumentException(
+                        "Unknown density mode: " + value);
+            };
         }
     }
 }
