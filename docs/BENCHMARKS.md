@@ -83,7 +83,7 @@ within run-to-run noise of the table above:
 | Perlin low-freq | **31.71x** |
 | Perlin high-freq | **6.27x** |
 
-`bench/BoundaryProbe.java` isolates the FFM boundary: a bogus identity hash
+`bench/parity-probes/BoundaryProbe.java` isolates the FFM boundary: a bogus identity hash
 misses the DAG cache and returns `-1` without running a kernel. Median over
 7 rounds, 1,000,000 calls per round:
 
@@ -124,7 +124,7 @@ those volumes, not pure FFM/JNI switching. Do not quote it as bridge overhead.
 voxel. The native path snapshots the piece list once per volume and writes
 directly into the `DensityBuffer` array; the same `BeardifierData` snapshot is
 also consumed by `DagOp::Beardifier` inside compiled density DAGs. Measured with
-`bench/BeardifierProbe.java` on a `16×384×16` full volume with four
+`bench/parity-probes/BeardifierProbe.java` on a `16×384×16` full volume with four
 `TerrainAdjustment` variants plus two jigsaw junctions:
 
 | Workload | Java | Native | Speedup |
@@ -143,7 +143,7 @@ bit-exact against a per-voxel `sampleValueUnchecked` reference:
 
 ### 2.3 Real Overworld `finalDensity` simulation (2026-12-12)
 
-`bench/WorldgenSim.java` builds the real MC 26.3 Overworld `RandomState` and
+`bench/simulations/WorldgenSim.java` builds the real MC 26.3 Overworld `RandomState` and
 samples `finalDensity` through Java and native on identical chunks. It verifies
 parity before timing. This isolates the **density-sampling stage**; it does not
 include surface rules, carvers, features, or lighting, so these numbers are not
@@ -176,7 +176,7 @@ Reproduce (JDK 25 required for MC 26.3):
 ```powershell
 $cp = "target\bench;target\crema-universal.jar;" +
     (Get-Content target\bench\mc_classpath.txt -Raw).Trim()
-& "$env:JAVA_HOME\bin\javac.exe" -cp $cp -d target\bench bench\WorldgenSim.java
+& "$env:JAVA_HOME\bin\javac.exe" -cp $cp -d target\bench bench\simulations\WorldgenSim.java
 $env:RAYON_NUM_THREADS = "1"
 & "$env:JAVA_HOME\bin\java.exe" --enable-native-access=ALL-UNNAMED -cp $cp `
     WorldgenSim --seed=20261212 --chunks=16 --rounds=7 --warmup=4 `
@@ -187,7 +187,7 @@ $env:RAYON_NUM_THREADS = "1"
 
 The full-volume simulation above hides a second real call pattern: worldgen also
 samples many narrow `1 x height x 1` volumes through the same
-`DensitySampler.Bound`. `bench/WorldgenColumnsSim.java` replays that pattern
+`DensitySampler.Bound`. `bench/simulations/WorldgenColumnsSim.java` replays that pattern
 headlessly. It verifies every full volume and every column against Java before
 timing, then reports column-only and full-volume-plus-columns medians.
 
@@ -231,7 +231,7 @@ Reproduce:
 $cp = "target\bench;target\crema-universal.jar;" +
     (Get-Content target\bench\mc_classpath.txt -Raw).Trim()
 & "$env:JAVA_HOME\bin\javac.exe" -cp $cp -d target\bench `
-    bench\WorldgenSim.java bench\WorldgenColumnsSim.java
+    bench\simulations\WorldgenSim.java bench\simulations\WorldgenColumnsSim.java
 $env:RAYON_NUM_THREADS = "1"
 & "$env:JAVA_HOME\bin\java.exe" --enable-native-access=ALL-UNNAMED -cp $cp `
     WorldgenColumnsSim --seed=20261212 --chunks=4 --columns=8 `
@@ -427,7 +427,7 @@ The effect is visible in 2.10: `full volume + columns` reported 1.453 ms/chunk
 while `columns only` reported 1.408 ms/chunk, even though a full volume alone
 costs about 0.90 ms. That row is superseded by the measurements below.
 
-Changes in `bench/WorldgenSim.java` and `bench/WorldgenColumnsSim.java`:
+Changes in `bench/simulations/WorldgenSim.java` and `bench/simulations/WorldgenColumnsSim.java`:
 
 - Each round uses a non-overlapping chunk origin (`round * (chunks + 1)`), so
   warmup and timed rounds never reuse a coordinate.
@@ -466,7 +466,7 @@ with no fallback nodes. These remain density-stage numbers, not end-to-end CPS.
 Vanilla heightmap generation (`NoiseBasedChunkGenerator#iterateNoiseColumn`)
 builds a fresh `NoiseChunk` for every XZ column with a `1 x height x 1` volume,
 a **null** `Beardifier`, `Blender.empty()`, and the Overworld `finalDensity`
-bound. `bench/WorldgenHeightmapSim.java` replays that exact pattern headlessly
+bound. `bench/simulations/WorldgenHeightmapSim.java` replays that exact pattern headlessly
 and verifies every column against Java before timing.
 
 The defaults match vanilla (`--beardifier=null`). `--shared-chunks` reuses one
@@ -533,7 +533,7 @@ $env:JAVA_HOME = "C:\SDK\Java\Zulu\25"
 $cp = "target\bench;target\crema-universal.jar;" +
     (Get-Content target\bench\mc_classpath.txt -Raw).Trim()
 & "$env:JAVA_HOME\bin\javac.exe" -cp $cp -d target\bench `
-    bench\WorldgenHeightmapSim.java
+    bench\simulations\WorldgenHeightmapSim.java
 $env:RAYON_NUM_THREADS = "1"
 & "$env:JAVA_HOME\bin\java.exe" --enable-native-access=ALL-UNNAMED -cp $cp `
     WorldgenHeightmapSim --seed=20261212 --chunks=4 --rounds=7 --warmup=3 `
@@ -559,7 +559,10 @@ $env:RAYON_NUM_THREADS = "1"
 
 Run all commands from the repository root. The examples use a POSIX-compatible shell (`bash`, `zsh`, Git Bash, or WSL) and a JDK 22+ installation exposed through `JAVA_HOME`.
 
-The suite entry point is `CremaBenchmark`; all `bench/*.java` files must be compiled together.
+The suite entry point is `CremaBenchmark`. Shared harness code lives in
+`bench/harness/`, native-vs-Java parity and cross-boundary probes live in
+`bench/parity-probes/`, and standalone worldgen simulations live in
+`bench/simulations/`. Compile each group together.
 
 ```bash
 export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 22+ installation}"
@@ -571,7 +574,8 @@ mocha pack --release -o target/crema-universal-bench.jar
 cargo test --lib native_kernel_tests
 
 mkdir -p target/bench
-"$JAVA_HOME/bin/javac" -cp target/crema-universal-bench.jar -d target/bench bench/*.java
+"$JAVA_HOME/bin/javac" -cp target/crema-universal-bench.jar -d target/bench bench/harness/*.java
+"$JAVA_HOME/bin/javac" -cp "$BENCH_CP${CP_SEP}${MC_JAR}${CP_SEP}${MC_LIBS}" -d target/bench bench/parity-probes/*.java
 "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED \
     -cp "$BENCH_CP" CremaBenchmark --seed=20261208
 ```
