@@ -5,10 +5,16 @@ use mocha_jvm::jni::objects::{JObject, JObjectArray, JValue};
 use mocha_jvm::{JvmObject, NativeError, mocha_bind};
 
 #[mocha_bind("java/lang/Class")]
-pub trait JavaClass {}
+pub trait JavaClass {
+    #[rename("getName")]
+    fn get_name(&self) -> String;
+}
 
 #[mocha_bind("java/lang/Object")]
-pub trait JavaObject {}
+pub trait JavaObject {
+    #[rename("getClass")]
+    fn get_class(&self) -> JavaClass;
+}
 
 #[mocha_bind(interface = "java/lang/reflect/InvocationHandler")]
 pub trait JInvocationHandler {}

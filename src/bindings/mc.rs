@@ -153,6 +153,11 @@ pub trait McLevelChunkSection {
     fn recalc_block_counts(&self);
 }
 
+#[mocha_bind("net/minecraft/util/BitStorage")]
+pub trait McBitStorageSet {
+    fn set(&self, index: i32, value: i32);
+}
+
 #[mocha_bind("net/minecraft/world/level/chunk/SingleValuePalette")]
 pub trait McSingleValuePalette {}
 
@@ -169,6 +174,9 @@ pub trait McChunkAccess {
 
     #[rename("getSectionsCount")]
     fn get_sections_count(&self) -> i32;
+
+    #[rename("getSectionIndex")]
+    fn get_section_index(&self, y: i32) -> i32;
 
     #[field("chunkPos")]
     fn chunk_pos(&self) -> McChunkPos;
@@ -208,10 +216,15 @@ pub trait McHeightmap {
 
     #[field("isOpaque", descriptor = "Ljava/util/function/Predicate;")]
     fn is_opaque(&self) -> Object;
+
+    fn update(&self, x: i32, y: i32, z: i32, state: McBlockState) -> bool;
 }
 
 #[mocha_bind("net/minecraft/world/level/block/Block")]
-pub trait McBlock {}
+pub trait McBlock {
+    #[rename("defaultBlockState")]
+    fn default_block_state(&self) -> McBlockState;
+}
 
 #[mocha_bind("net/minecraft/world/level/block/state/properties/Property")]
 pub trait McProperty {}

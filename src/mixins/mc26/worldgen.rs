@@ -40,6 +40,212 @@ pub mod mc26_aquifer_mixin {
     }
 }
 
+#[mocha_class(pkg!("engine/NativeAquiferFill"))]
+pub mod native_aquifer_fill {
+    use crate::bindings::mc::{
+        McBlock, McBlockState, McChunkAccess, McFluidState, McHeightmap, McHeightmapTypes,
+        McLevelChunkSection, McMutableBlockPos,
+    };
+    use crate::bindings::mc_worldgen::McBlocks;
+    use mocha_jvm::Array;
+
+    /// Replays the vanilla `doFill` write loop from a buffer of substance codes.
+    ///
+    /// Code layout: low two bits select `defaultBlock`/`air`/`water`/`lava`,
+    /// bit 2 carries `shouldScheduleFluidUpdate`. Runs entirely in JVM
+    /// bytecode, with the section cached per 16-block Y span.
+    pub fn fill(
+        chunk: McChunkAccess,
+        values: Array<f32>,
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        size_x: i32,
+        size_y: i32,
+        size_z: i32,
+        default_block: McBlockState,
+    ) -> bool {
+        if size_x <= 0 || size_y <= 0 || size_z <= 0 {
+            return false;
+        }
+        let ocean: McHeightmap = McChunkAccess::get_or_create_heightmap_unprimed(
+            chunk,
+            McHeightmapTypes::ocean_floor_wg(),
+        );
+        let surface: McHeightmap = McChunkAccess::get_or_create_heightmap_unprimed(
+            chunk,
+            McHeightmapTypes::world_surface_wg(),
+        );
+        if ocean == null || surface == null {
+            return false;
+        }
+        let air: McBlockState = McBlock::default_block_state(McBlocks::air());
+        let water: McBlockState = McBlock::default_block_state(McBlocks::water());
+        let lava: McBlockState = McBlock::default_block_state(McBlocks::lava());
+        let mut pos: McMutableBlockPos =
+            construct("net/minecraft/core/BlockPos$MutableBlockPos", "()V");
+        let mut iz: i32 = 0;
+        while iz < size_z {
+            let z: i32 = min_z + iz;
+            let mut ix: i32 = 0;
+            while ix < size_x {
+                let x: i32 = min_x + ix;
+                let mut cached_section_y: i32 = 2147483647;
+                let mut section: McLevelChunkSection = null;
+                let mut iy: i32 = size_y - 1;
+                while iy >= 0 {
+                    let y: i32 = min_y + iy;
+                    let section_y: i32 = y >> 4;
+                    if section_y != cached_section_y {
+                        section = McChunkAccess::get_section(
+                            chunk,
+                            McChunkAccess::get_section_index(chunk, y),
+                        );
+                        cached_section_y = section_y;
+                    }
+                    let index: i32 = (iz * size_x + ix) * size_y + iy;
+                    let code: i32 = values[index] as i32;
+                    let kind: i32 = code & 3;
+                    let mut state: McBlockState = default_block;
+                    if kind == 1 {
+                        state = air;
+                    } else if kind == 2 {
+                        state = water;
+                    } else if kind == 3 {
+                        state = lava;
+                    }
+                    if !McBlockState::is_air(state) {
+                        McLevelChunkSection::set_block_state(
+                            section,
+                            x & 15,
+                            y & 15,
+                            z & 15,
+                            state,
+                            false,
+                        );
+                        McHeightmap::update(ocean, x, y, z, state);
+                        McHeightmap::update(surface, x, y, z, state);
+                        if (code & 4) != 0 {
+                            let fluid: McFluidState = McBlockState::get_fluid_state(state);
+                            if !McFluidState::is_empty(fluid) {
+                                McMutableBlockPos::set(pos, x, y, z);
+                                McChunkAccess::mark_pos_for_postprocessing(chunk, pos);
+                            }
+                        }
+                    }
+                    iy = iy - 1;
+                }
+                ix = ix + 1;
+            }
+            iz = iz + 1;
+        }
+        true
+    }
+}
+
+/// Replaces the `doFill` density/aquifer loop while keeping the vanilla
+/// `debugPreliminarySurfaceLevel` behavior out of the fast path.
+#[mocha_class(pkg!("mixin/mc26/AquiferFillMixin"))]
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator"],
+})]
+pub mod mc26_aquifer_fill_mixin {
+    use crate::bindings::mc::{
+        McBlockState, McChunkAccess, McDensityBuffer, McDensitySamplerBound, McDensityVolume,
+        McScopedDensityBuffer,
+    };
+    use crate::bindings::mc_worldgen::{
+        McAquifer, McDensityFunction, McDensitySamplerSet, McHolder, McNoiseBasedChunkGenerator,
+        McNoiseChunk, McNoiseGeneratorSettings, McNoiseRouter, McSharedConstants,
+    };
+    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
+    use crate::config::CremaConfig;
+    use crate::modules::aquifer;
+    use mocha_jvm::Array;
+    use mocha_jvm::Object;
+
+    pub fn new() {}
+
+    #[annotate(Inject {
+        method: &["doFill(Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/chunk/ChunkAccess;)V"],
+        at: vec![At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_fill_aquifer(
+        &self,
+        noise_chunk: McNoiseChunk,
+        chunk: McChunkAccess,
+        ci: CallbackInfo,
+    ) {
+        if CremaConfig::master_enabled()
+            && CremaConfig::noise_enabled()
+            && !McSharedConstants::debug_aquifers()
+            && !McSharedConstants::debug_disable_fluid_generation()
+        {
+            let volume: McDensityVolume = McNoiseChunk::volume(noise_chunk);
+            if McDensityVolume::get_step_x(volume) == 1
+                && McDensityVolume::get_step_y(volume) == 1
+                && McDensityVolume::get_step_z(volume) == 1
+            {
+                let holder: McHolder = McNoiseBasedChunkGenerator::settings(self);
+                let settings: McNoiseGeneratorSettings =
+                    McHolder::value(holder) as McNoiseGeneratorSettings;
+                let router: McNoiseRouter = McNoiseGeneratorSettings::noise_router(settings);
+                let final_density: McDensityFunction = McNoiseRouter::final_density(router);
+                let samplers: McDensitySamplerSet = McNoiseChunk::caching_samplers(noise_chunk);
+                let bound: McDensitySamplerBound =
+                    McDensitySamplerSet::get(samplers, final_density);
+                if bound != null {
+                    let scoped: McScopedDensityBuffer =
+                        McDensitySamplerBound::sample_volume_scoped(bound, volume);
+                    if scoped != null {
+                        let values: Array<f32> = McDensityBuffer::crema_values(scoped);
+                        let aquifer_obj: McAquifer = McNoiseChunk::aquifer(noise_chunk);
+                        let min_x: i32 = McDensityVolume::get_min_x(volume);
+                        let min_y: i32 = McDensityVolume::get_min_y(volume);
+                        let min_z: i32 = McDensityVolume::get_min_z(volume);
+                        let size_x: i32 = McDensityVolume::get_size_x(volume);
+                        let size_y: i32 = McDensityVolume::get_size_y(volume);
+                        let size_z: i32 = McDensityVolume::get_size_z(volume);
+                        let result: i32 = aquifer::aquifer_compute_substance_batch(
+                            aquifer_obj,
+                            min_x,
+                            min_y,
+                            min_z,
+                            size_x,
+                            size_y,
+                            size_z,
+                            values,
+                        );
+                        if result == 0 {
+                            let default_block: McBlockState =
+                                McNoiseGeneratorSettings::default_block(settings);
+                            let filled: bool = super::native_aquifer_fill::fill(
+                                chunk,
+                                values,
+                                min_x,
+                                min_y,
+                                min_z,
+                                size_x,
+                                size_y,
+                                size_z,
+                                default_block,
+                            );
+                            McScopedDensityBuffer::close(scoped);
+                            if filled {
+                                CallbackInfo::cancel(ci);
+                            }
+                        } else {
+                            McScopedDensityBuffer::close(scoped);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[mocha_class(pkg!("mixin/mc26/DensityBufferMixin"))]
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensityBuffer"],

@@ -34,6 +34,9 @@ pub trait McNoiseGeneratorSettings {
     #[rename("defaultBlock")]
     fn default_block(&self) -> McBlockState;
 
+    #[rename("defaultFluid")]
+    fn default_fluid(&self) -> McBlockState;
+
     #[rename("seaLevel")]
     fn sea_level(&self) -> i32;
 }
@@ -151,13 +154,113 @@ pub trait McAquifer {
     fn should_schedule_fluid_update(&self) -> bool;
 }
 
+#[mocha_bind("net/minecraft/world/level/levelgen/Aquifer$FluidStatus")]
+pub trait McFluidStatus {
+    #[field("fluidLevel")]
+    fn fluid_level(&self) -> i32;
+
+    #[field("fluidType")]
+    fn fluid_type(&self) -> McBlockState;
+
+    fn at(&self, y: i32) -> McBlockState;
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/levelgen/Aquifer$FluidPicker")]
+pub trait McFluidPicker {
+    #[rename("computeFluid")]
+    fn compute_fluid(&self, x: i32, y: i32, z: i32) -> McFluidStatus;
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/levelgen/PositionalRandomFactory")]
+pub trait McPositionalRandomFactory {}
+
 #[mocha_bind("net/minecraft/world/level/levelgen/Aquifer$NoiseBasedAquifer")]
 pub trait McNoiseBasedAquifer {
+    #[field("barrierNoise")]
+    fn barrier_noise(&self) -> McDensitySamplerBound;
+
+    #[field("fluidLevelFloodednessNoise")]
+    fn fluid_level_floodedness_noise(&self) -> McDensitySamplerBound;
+
+    #[field("fluidLevelSpreadNoise")]
+    fn fluid_level_spread_noise(&self) -> McDensitySamplerBound;
+
+    #[field("lavaNoise")]
+    fn lava_noise(&self) -> McDensitySamplerBound;
+
+    #[field("exclusion")]
+    fn exclusion(&self) -> McDensitySamplerBound;
+
     #[field("surfaceLevel")]
     fn surface_level(&self) -> McDensitySamplerBound;
 
+    #[field("positionalRandomFactory")]
+    fn positional_random_factory(&self) -> McPositionalRandomFactory;
+
+    #[field("globalFluidPicker")]
+    fn global_fluid_picker(&self) -> McFluidPicker;
+
     #[field("skipSamplingAboveY")]
     fn skip_sampling_above_y(&self) -> i32;
+
+    #[field("minGridX")]
+    fn min_grid_x(&self) -> i32;
+
+    #[field("minGridY")]
+    fn min_grid_y(&self) -> i32;
+
+    #[field("minGridZ")]
+    fn min_grid_z(&self) -> i32;
+
+    #[field("gridSizeX")]
+    fn grid_size_x(&self) -> i32;
+
+    #[field("gridSizeZ")]
+    fn grid_size_z(&self) -> i32;
+
+    #[field(
+        "aquiferCache",
+        descriptor = "[Lnet/minecraft/world/level/levelgen/Aquifer$FluidStatus;"
+    )]
+    fn aquifer_cache(&self) -> Array<Object>;
+}
+
+#[mocha_bind(
+    "net/minecraft/world/level/levelgen/XoroshiroRandomSource$XoroshiroPositionalRandomFactory"
+)]
+pub trait McXoroshiroPositionalRandomFactory {
+    #[field("seedLo")]
+    fn seed_lo(&self) -> i64;
+
+    #[field("seedHi")]
+    fn seed_hi(&self) -> i64;
+}
+
+#[mocha_bind("net/minecraft/world/level/block/Blocks")]
+pub trait McBlocks {
+    #[field("AIR", descriptor = "Lnet/minecraft/world/level/block/Block;")]
+    fn air() -> McBlock;
+
+    #[field("WATER", descriptor = "Lnet/minecraft/world/level/block/Block;")]
+    fn water() -> McBlock;
+
+    #[field("LAVA", descriptor = "Lnet/minecraft/world/level/block/Block;")]
+    fn lava() -> McBlock;
+}
+
+#[mocha_bind("net/minecraft/world/level/dimension/DimensionType")]
+pub trait McDimensionType {
+    #[field("WAY_BELOW_MIN_Y")]
+    fn way_below_min_y() -> i32;
+}
+
+#[mocha_bind("net/minecraft/SharedConstants")]
+pub trait McSharedConstants {
+    #[field("DEBUG_AQUIFERS")]
+    fn debug_aquifers() -> bool;
+
+    #[field("DEBUG_DISABLE_FLUID_GENERATION")]
+    fn debug_disable_fluid_generation() -> bool;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/NoiseChunk")]
