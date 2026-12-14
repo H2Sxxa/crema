@@ -755,7 +755,7 @@ impl AquiferSampler {
                 } else {
                     let gy = grid_y(y + 1);
                     if gy != cached_gy {
-                        candidates = self.candidate_cells(x, z, gy)?;
+                        self.update_candidates(x, z, gy, cached_gy, &mut candidates)?;
                         cached_gy = gy;
                     }
                     self.classify_below_surface(x, y, z, density, &candidates)?
@@ -794,6 +794,51 @@ impl AquiferSampler {
             }
         }
         Ok(candidates)
+    }
+
+    fn update_candidates(
+        &mut self,
+        x: i32,
+        z: i32,
+        gy: i32,
+        cached_gy: i32,
+        candidates: &mut [Candidate; 12],
+    ) -> SamplerResult<()> {
+        if gy != cached_gy + 1 {
+            *candidates = self.candidate_cells(x, z, gy)?;
+            return Ok(());
+        }
+
+        candidates[0] = candidates[2];
+        candidates[1] = candidates[3];
+        candidates[6] = candidates[8];
+        candidates[7] = candidates[9];
+        candidates[2] = candidates[4];
+        candidates[3] = candidates[5];
+        candidates[8] = candidates[10];
+        candidates[9] = candidates[11];
+
+        let gx = grid_x(x - 5);
+        let gz = grid_z(z - 5);
+        for i in 0..=1 {
+            for k in 0..=1 {
+                let cell_x = gx + i;
+                let cell_y = gy + 1;
+                let cell_z = gz + k;
+                let Some(slot) = self.index(cell_x, cell_y, cell_z) else {
+                    return Err(());
+                };
+                let location = self.location(slot, cell_x, cell_y, cell_z);
+                let dx = location.x - x;
+                let dz = location.z - z;
+                candidates[i as usize * 6 + 4 + k as usize] = Candidate {
+                    slot,
+                    base_distance: dx * dx + dz * dz,
+                    location_y: location.y,
+                };
+            }
+        }
+        Ok(())
     }
 
     #[inline(always)]
