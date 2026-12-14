@@ -1,38 +1,25 @@
-//! Native fast paths for `Aquifer$NoiseBasedAquifer`.
+//! Exact Rust replay of `Aquifer$NoiseBasedAquifer`.
 //!
-//! Two entry points share one pure-native mirror of the aquifer state:
-//! `maxSurfaceLevel` probing (one point DAG pass over the quart grid) and the
-//! whole-chunk substance batch used by `NoiseBasedChunkGenerator#doFill`.
-//!
-//! The batch is the important one: it evaluates every final-density sample
-//! through the compiled point DAG, replays `computeSubstance` exactly, and
-//! stores the result codes back into the density buffer. The Java fill helper
-//! then walks that buffer once with zero JNI per block. Any unsupported state
-//! returns a fallback code so the untouched vanilla loop runs instead.
+//! The mirror resolves cell locations, caches fluid statuses, and reproduces
+//! `computeSubstance` bit-for-bit. Bound samples come from the shared point
+//! DAG compiler, so the only state kept here is the per-batch grid cache.
 
+use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{JObject, JObjectArray};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical_mut};
 
+use super::random::{CellPos, Xoroshiro, XoroshiroFactory, mth_get_seed};
+use super::{compile_bound, trace_fallback};
 use crate::bindings::jdk::{JavaClass, JavaObject};
-use crate::bindings::mc::{McBlockState, McDensitySamplerBound};
+use crate::bindings::mc::McBlockState;
 use crate::bindings::mc_worldgen::{
     McBlocks, McDimensionType, McFluidPicker, McFluidStatus, McNoiseBasedAquifer,
     McSharedConstants, McXoroshiroPositionalRandomFactory,
 };
-use crate::config::CremaConfig;
 use crate::modules::density_vm;
 use crate::modules::density_vm::CompiledDag;
-use crate::package::{pkg, root};
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, Once, OnceLock};
-
-const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
-
-/// Sentinel for "not handled"; the Java body runs unchanged.
-const FALLBACK: i32 = i32::MIN;
-const BATCH_FALLBACK: i32 = -1;
-const BATCH_OK: i32 = 0;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Code layout shared with `engine/NativeAquiferFill`: low two bits select the
 /// block state, bit 2 is `shouldScheduleFluidUpdate`.
@@ -102,79 +89,6 @@ impl FluidStatus {
             FluidKind::Air
         }
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct CellPos {
-    x: i32,
-    y: i32,
-    z: i32,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct XoroshiroFactory {
-    seed_lo: i64,
-    seed_hi: i64,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Xoroshiro {
-    lo: i64,
-    hi: i64,
-}
-
-impl Xoroshiro {
-    #[inline]
-    fn new(lo: i64, hi: i64) -> Self {
-        if (lo | hi) == 0 {
-            Self {
-                lo: -7046029254386353131,
-                hi: 7640891576956012809,
-            }
-        } else {
-            Self { lo, hi }
-        }
-    }
-
-    #[inline]
-    fn next_long(&mut self) -> i64 {
-        let s0 = self.lo;
-        let s1 = self.hi;
-        let result = s0.wrapping_add(s1).rotate_left(17).wrapping_add(s0);
-        self.hi = s1 ^ s0;
-        self.lo = s0.rotate_left(49) ^ self.hi ^ (self.hi << 21);
-        self.hi = self.hi.rotate_left(28);
-        result
-    }
-
-    #[inline]
-    fn next_int(&mut self) -> i32 {
-        self.next_long() as i32
-    }
-
-    #[inline]
-    fn next_int_bound(&mut self, bound: i32) -> i32 {
-        let bound_u = bound as u32;
-        let threshold = (-(bound as i32) as u32) % bound_u;
-        loop {
-            let m = self.next_int() as u32 as u64;
-            let product = m * bound as u64;
-            let low = product & 0xFFFF_FFFF;
-            if low >= threshold as u64 {
-                return (product >> 32) as i32;
-            }
-        }
-    }
-}
-
-#[inline]
-fn mth_get_seed(x: i32, y: i32, z: i32) -> i64 {
-    let mixed = (x.wrapping_mul(3129871) as i64) ^ (z as i64).wrapping_mul(116129781) ^ (y as i64);
-    mixed
-        .wrapping_mul(mixed)
-        .wrapping_mul(42317861)
-        .wrapping_add(mixed.wrapping_mul(11))
-        >> 16
 }
 
 #[inline]
@@ -253,34 +167,6 @@ fn quantize(value: f64, factor: i32) -> i32 {
     (value / factor as f64).floor() as i32 * factor
 }
 
-fn trace_fallback(reason: &'static str) {
-    if !crate::trace::enabled() {
-        return;
-    }
-    static SEEN: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut seen = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if seen.insert(reason) {
-        eprintln!("[crema] aquifer fallback: {reason}");
-    }
-}
-
-fn trace_active() {
-    if !crate::trace::enabled() {
-        return;
-    }
-    static ACTIVE: Once = Once::new();
-    ACTIVE.call_once(|| {
-        eprintln!("[crema] native aquifer substance batch active");
-    });
-}
-
-fn clear_pending_exception(env: &mut JNIEnv<'_>) {
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
-    }
-}
-
 fn class_name(env: &mut JNIEnv<'_>, obj: &JObject<'_>) -> Result<Option<String>, NativeError> {
     if obj.is_null() {
         return Ok(None);
@@ -296,7 +182,7 @@ fn class_name(env: &mut JNIEnv<'_>, obj: &JObject<'_>) -> Result<Option<String>,
 type SamplerResult<T> = Result<T, ()>;
 
 /// Pure-native mirror of `Aquifer$NoiseBasedAquifer` state.
-struct AquiferSampler {
+pub(super) struct AquiferSampler {
     barrier: Arc<CompiledDag>,
     floodedness: Arc<CompiledDag>,
     spread: Arc<CompiledDag>,
@@ -321,7 +207,10 @@ struct AquiferSampler {
 }
 
 impl AquiferSampler {
-    fn new(env: &mut JNIEnv<'_>, aquifer: &JObject<'_>) -> Result<Option<Self>, NativeError> {
+    pub(super) fn new(
+        env: &mut JNIEnv<'_>,
+        aquifer: &JObject<'_>,
+    ) -> Result<Option<Self>, NativeError> {
         if McSharedConstants::debug_aquifers(env)?
             || McSharedConstants::debug_disable_fluid_generation(env)?
         {
@@ -723,7 +612,13 @@ impl AquiferSampler {
         Ok(2.0 * (barrier_value + scaled))
     }
 
-    fn compute_substance(&mut self, x: i32, y: i32, z: i32, density: f64) -> SamplerResult<i32> {
+    pub(super) fn compute_substance(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        density: f64,
+    ) -> SamplerResult<i32> {
         if density > 0.0 {
             return Ok(CODE_NULL);
         }
@@ -835,190 +730,5 @@ impl AquiferSampler {
                 && similarity(distances[0], distances[3]) >= FLOWING_UPDATE_SIMILARITY
                 && status1 != self.get_aquifer_status(slots[3])?);
         Ok(encode(kind1, schedule))
-    }
-}
-
-fn compile_bound(
-    env: &mut JNIEnv<'_>,
-    bound: &JObject<'_>,
-) -> Result<Option<Arc<CompiledDag>>, NativeError> {
-    if bound.is_null() {
-        return Ok(None);
-    }
-    let sampler = McDensitySamplerBound::sampler(env, bound)?;
-    let context = McDensitySamplerBound::context(env, bound)?;
-    if sampler.is_null() || context.is_null() {
-        return Ok(None);
-    }
-    density_vm::compile_point_kernel(env, &sampler, &context)
-}
-
-fn max_surface_level(
-    env: &mut JNIEnv<'_>,
-    aquifer: &JObject<'_>,
-    x0: i32,
-    z0: i32,
-    x1: i32,
-    z1: i32,
-) -> Result<Option<i32>, NativeError> {
-    let bound = McNoiseBasedAquifer::surface_level(env, aquifer)?;
-    let Some(dag) = compile_bound(env, &bound)? else {
-        trace_fallback("maxSurfaceLevel point DAG unavailable");
-        return Ok(None);
-    };
-    if !density_vm::ir::insts_point_evaluable(&dag.insts) {
-        trace_fallback("maxSurfaceLevel DAG is not point-evaluable");
-        return Ok(None);
-    }
-
-    let q0x = x0 >> 2;
-    let q0z = z0 >> 2;
-    let q1x = x1 >> 2;
-    let q1z = z1 >> 2;
-    let mut max = FALLBACK;
-    for qz in q0z..=q1z {
-        let block_z = qz << 2;
-        for qx in q0x..=q1x {
-            let block_x = qx << 2;
-            let Some(value) = density_vm::eval_compiled_point(&dag, block_x, 0, block_z) else {
-                return Ok(None);
-            };
-            let value = value.floor() as i32;
-            if value > max {
-                max = value;
-            }
-        }
-    }
-    Ok(Some(max))
-}
-
-/// Replaces `Aquifer$NoiseBasedAquifer#maxSurfaceLevel(IIII)I`.
-///
-/// Returns `i32::MIN` when the bound is unsupported or JNI fails, in which
-/// case the mixin leaves the vanilla body in place.
-#[mocha_native(class = ENGINE_NOISE)]
-pub fn aquifer_max_surface_level(
-    ctx: &mut NativeContext,
-    aquifer_obj: JvmObject,
-    x0: i32,
-    z0: i32,
-    x1: i32,
-    z1: i32,
-) -> Result<i32, NativeError> {
-    if !CremaConfig::master_enabled() || !CremaConfig::noise_enabled() {
-        return Ok(FALLBACK);
-    }
-    let mut env = ctx.env()?;
-    let result = aquifer_obj.with_jobject(|aquifer| {
-        if aquifer.is_null() {
-            return Ok::<_, NativeError>(None);
-        }
-        max_surface_level(&mut env, aquifer, x0, z0, x1, z1)
-    });
-    match result {
-        Ok(Some(value)) => Ok(value),
-        Ok(None) => Ok(FALLBACK),
-        Err(error) => {
-            clear_pending_exception(&mut env);
-            if crate::trace::enabled() {
-                eprintln!("[crema] aquifer maxSurfaceLevel fallback: {error}");
-            }
-            Ok(FALLBACK)
-        }
-    }
-}
-
-/// Evaluates `computeSubstance` for every sample of one chunk volume.
-///
-/// `values` is the scoped final-density buffer. Each `f32` is read once and
-/// replaced in place with the substance code consumed by
-/// `engine/NativeAquiferFill`; the buffer is released right afterwards, so no
-/// extra `int[]` is allocated per chunk.
-///
-/// Returns `0` on success and `-1` when the caller must run the vanilla loop.
-#[mocha_native(class = ENGINE_NOISE)]
-pub fn aquifer_compute_substance_batch(
-    ctx: &mut NativeContext,
-    aquifer_obj: JvmObject,
-    min_x: i32,
-    min_y: i32,
-    min_z: i32,
-    size_x: i32,
-    size_y: i32,
-    size_z: i32,
-    values_obj: JvmObject,
-) -> Result<i32, NativeError> {
-    if !CremaConfig::master_enabled() || !CremaConfig::noise_enabled() {
-        return Ok(BATCH_FALLBACK);
-    }
-    if size_x <= 0 || size_y <= 0 || size_z <= 0 {
-        return Ok(BATCH_FALLBACK);
-    }
-    let count = (size_x as i64) * (size_y as i64) * (size_z as i64);
-    if count > 4_194_304 {
-        trace_fallback("volume too large for the substance batch");
-        return Ok(BATCH_FALLBACK);
-    }
-
-    let mut env = ctx.env()?;
-    let built = aquifer_obj.with_jobject(|aquifer| {
-        if aquifer.is_null() {
-            return Ok::<_, NativeError>(None);
-        }
-        AquiferSampler::new(&mut env, aquifer)
-    });
-    let mut sampler = match built {
-        Ok(Some(sampler)) => sampler,
-        Ok(None) => return Ok(BATCH_FALLBACK),
-        Err(error) => {
-            clear_pending_exception(&mut env);
-            if crate::trace::enabled() {
-                eprintln!("[crema] aquifer batch setup fallback: {error}");
-            }
-            return Ok(BATCH_FALLBACK);
-        }
-    };
-
-    let written = values_obj.with_jobject(|values| {
-        if values.is_null() {
-            return Ok::<_, NativeError>(false);
-        }
-        with_array_critical_mut::<f32, _>(&mut env, values, |slice| {
-            if slice.len() < count as usize {
-                return false;
-            }
-            for iz in 0..size_z {
-                let z = min_z + iz;
-                for ix in 0..size_x {
-                    let x = min_x + ix;
-                    let base = (iz * size_x + ix) * size_y;
-                    for iy in 0..size_y {
-                        let index = (base + iy) as usize;
-                        let y = min_y + iy;
-                        let density = slice[index] as f64;
-                        match sampler.compute_substance(x, y, z, density) {
-                            Ok(code) => slice[index] = code as f32,
-                            Err(()) => return false,
-                        }
-                    }
-                }
-            }
-            true
-        })
-    });
-
-    match written {
-        Ok(true) => {
-            trace_active();
-            Ok(BATCH_OK)
-        }
-        Ok(false) => Ok(BATCH_FALLBACK),
-        Err(error) => {
-            clear_pending_exception(&mut env);
-            if crate::trace::enabled() {
-                eprintln!("[crema] aquifer batch fallback: {error}");
-            }
-            Ok(BATCH_FALLBACK)
-        }
     }
 }
