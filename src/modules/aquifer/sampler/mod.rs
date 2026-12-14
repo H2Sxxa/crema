@@ -4,6 +4,10 @@
 //! `computeSubstance` bit-for-bit. Bound samples come from the shared point
 //! DAG compiler, so the only state kept here is the per-batch grid cache.
 
+mod classify;
+mod compiled_point;
+mod surface_cache;
+
 use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{JObject, JObjectArray};
@@ -16,11 +20,9 @@ use crate::bindings::mc_worldgen::{
     McBlocks, McDimensionType, McFluidPicker, McFluidStatus, McNoiseBasedAquifer,
     McSharedConstants, McXoroshiroPositionalRandomFactory,
 };
-use crate::modules::density_vm;
-use crate::modules::density_vm::{CompiledDag, DagOp};
-use crate::modules::noise::{NoiseLayerSpec, eval_noise_layers_point};
-use std::cell::RefCell;
-use std::sync::Arc;
+use classify::UNSET_CANDIDATE;
+use compiled_point::CompiledPoint;
+use surface_cache::SurfaceCache;
 
 /// Code layout shared with `engine/NativeAquiferFill`: low two bits select the
 /// block state, bit 2 is `shouldScheduleFluidUpdate`.
@@ -30,11 +32,7 @@ const CODE_WATER: i32 = 2;
 const CODE_LAVA: i32 = 3;
 const SCHEDULE_BIT: i32 = 4;
 
-const FLOWING_UPDATE_SIMILARITY: f64 = -0.76;
-/// Distance gap that pushes `similarity` below `FLOWING_UPDATE_SIMILARITY`.
-const SAFE_DISTANCE_GAP: i32 = 45;
 const SURFACE_CACHE_SIZE: usize = 2048;
-const GLOBAL_SURFACE_CACHE_SIZE: usize = 65536;
 const SURFACE_SAMPLING_OFFSETS_IN_CHUNKS: [(i32, i32); 13] = [
     (0, 0),
     (-2, -1),
@@ -94,169 +92,6 @@ struct SafeSpan {
     status: FluidStatus,
 }
 
-#[derive(Clone, Copy)]
-struct Candidate {
-    slot: usize,
-    base_distance: i32,
-    location_y: i32,
-}
-
-struct SingleNoise {
-    layers: Arc<Vec<NoiseLayerSpec>>,
-    xz_scale: f64,
-    y_scale: f64,
-}
-
-struct CompiledPoint {
-    dag: Arc<CompiledDag>,
-    single_noise: Option<SingleNoise>,
-}
-
-impl CompiledPoint {
-    fn new(dag: Arc<CompiledDag>) -> Self {
-        let single_noise = match dag.insts.get(dag.root as usize) {
-            Some(inst) => match &inst.op {
-                DagOp::Noise {
-                    layers,
-                    xz_scale,
-                    y_scale,
-                } => Some(SingleNoise {
-                    layers: Arc::clone(layers),
-                    xz_scale: *xz_scale,
-                    y_scale: *y_scale,
-                }),
-                _ => None,
-            },
-            None => None,
-        };
-        Self { dag, single_noise }
-    }
-
-    #[inline]
-    fn eval(&self, x: i32, y: i32, z: i32) -> Option<f32> {
-        if let Some(noise) = &self.single_noise {
-            return Some(eval_noise_layers_point(
-                &noise.layers,
-                x as f64,
-                y as f64,
-                z as f64,
-                noise.xz_scale,
-                noise.y_scale,
-            ));
-        }
-        density_vm::eval_compiled_point(&self.dag, x, y, z)
-    }
-}
-
-const UNSET_CANDIDATE: Candidate = Candidate {
-    slot: usize::MAX,
-    base_distance: 0,
-    location_y: 0,
-};
-
-/// Direct-mapped surface-level cache.
-///
-/// Aquifer queries stay inside a small neighbourhood of the chunk, so a flat
-/// table avoids the SipHash cost of `HashMap<(i32, i32), i32>` on the hot path.
-struct SurfaceCache {
-    keys: Vec<i64>,
-    values: Vec<i32>,
-    mask: usize,
-}
-
-impl SurfaceCache {
-    const EMPTY_KEY: i64 = i64::MIN;
-
-    fn new(capacity: usize) -> Self {
-        let size = capacity.next_power_of_two();
-        Self {
-            keys: vec![Self::EMPTY_KEY; size],
-            values: vec![0; size],
-            mask: size - 1,
-        }
-    }
-
-    #[inline]
-    fn key(x: i32, z: i32) -> i64 {
-        ((x as i64) << 32) ^ (z as u32 as i64)
-    }
-
-    #[inline]
-    fn hash(x: i32, z: i32) -> usize {
-        let mut hash = (x as u32)
-            .wrapping_mul(0x9E37_79B1)
-            .wrapping_add((z as u32).wrapping_mul(0x85EB_CA77));
-        hash ^= hash >> 16;
-        hash as usize
-    }
-
-    #[inline]
-    fn get(&self, x: i32, z: i32) -> Option<i32> {
-        let slot = Self::hash(x, z) & self.mask;
-        (self.keys[slot] == Self::key(x, z)).then_some(self.values[slot])
-    }
-
-    #[inline]
-    fn insert(&mut self, x: i32, z: i32, value: i32) {
-        let slot = Self::hash(x, z) & self.mask;
-        self.keys[slot] = Self::key(x, z);
-        self.values[slot] = value;
-    }
-
-    fn clear(&mut self) {
-        self.keys.fill(Self::EMPTY_KEY);
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct SurfaceConfig {
-    dag_uid: u64,
-    seed_lo: i64,
-    seed_hi: i64,
-}
-
-/// Cross-chunk cache for the surface-level DAG.
-///
-/// `compile_bound` only returns DAGs that passed `compile_point_kernel`, which
-/// rejects blend and beardifier contexts. Such a DAG is a pure function of its
-/// noise graph and the positional random seed, so that pair is a complete
-/// cache identity even when several chunks share the same quart column.
-struct GlobalSurfaceCache {
-    config: Option<SurfaceConfig>,
-    levels: SurfaceCache,
-}
-
-impl GlobalSurfaceCache {
-    fn new() -> Self {
-        Self {
-            config: None,
-            levels: SurfaceCache::new(GLOBAL_SURFACE_CACHE_SIZE),
-        }
-    }
-
-    fn configure(&mut self, config: SurfaceConfig) {
-        if self.config != Some(config) {
-            self.levels.clear();
-            self.config = Some(config);
-        }
-    }
-
-    #[inline(always)]
-    fn get(&self, qx: i32, qz: i32) -> Option<i32> {
-        self.levels.get(qx, qz)
-    }
-
-    #[inline]
-    fn insert(&mut self, qx: i32, qz: i32, value: i32) {
-        self.levels.insert(qx, qz, value);
-    }
-}
-
-thread_local! {
-    static GLOBAL_SURFACE_CACHE: RefCell<GlobalSurfaceCache> =
-        RefCell::new(GlobalSurfaceCache::new());
-}
-
 impl FluidStatus {
     #[inline(always)]
     fn at(self, y: i32) -> FluidKind {
@@ -266,11 +101,6 @@ impl FluidStatus {
             FluidKind::Air
         }
     }
-}
-
-#[inline(always)]
-fn similarity(a: i32, b: i32) -> f64 {
-    1.0 - (b - a) as f64 / 25.0
 }
 
 #[inline]
@@ -515,13 +345,7 @@ impl AquiferSampler {
             return Ok(None);
         }
         let grid_size_y = (total_cells / cells_per_layer) as i32;
-        GLOBAL_SURFACE_CACHE.with(|cache| {
-            cache.borrow_mut().configure(SurfaceConfig {
-                dag_uid: surface.dag.uid,
-                seed_lo: random.seed_lo,
-                seed_hi: random.seed_hi,
-            });
-        });
+        surface_cache::configure_global(surface.dag_uid(), random.seed_lo, random.seed_hi);
 
         Ok(Some(Self {
             barrier,
@@ -613,7 +437,7 @@ impl AquiferSampler {
         if let Some(value) = self.surface_cache.get(qx, qz) {
             return Ok(value);
         }
-        if let Some(value) = GLOBAL_SURFACE_CACHE.with(|cache| cache.borrow().get(qx, qz)) {
+        if let Some(value) = surface_cache::get_global(qx, qz) {
             self.surface_cache.insert(qx, qz, value);
             return Ok(value);
         }
@@ -621,7 +445,7 @@ impl AquiferSampler {
             return Err(());
         };
         let value = sampled.floor() as i32;
-        GLOBAL_SURFACE_CACHE.with(|cache| cache.borrow_mut().insert(qx, qz, value));
+        surface_cache::insert_global(qx, qz, value);
         self.surface_cache.insert(qx, qz, value);
         Ok(value)
     }
@@ -852,228 +676,4 @@ impl AquiferSampler {
         }
         Ok(())
     }
-
-    #[inline]
-    fn candidate_cells(&mut self, x: i32, z: i32, gy: i32) -> SamplerResult<[Candidate; 12]> {
-        let gx = grid_x(x - 5);
-        let gz = grid_z(z - 5);
-        let mut candidates = [UNSET_CANDIDATE; 12];
-        let mut next = 0usize;
-        for i in 0..=1 {
-            for j in -1..=1 {
-                for k in 0..=1 {
-                    let cell_x = gx + i;
-                    let cell_y = gy + j;
-                    let cell_z = gz + k;
-                    let Some(slot) = self.index(cell_x, cell_y, cell_z) else {
-                        return Err(());
-                    };
-                    let location = self.location(slot, cell_x, cell_y, cell_z);
-                    let dx = location.x - x;
-                    let dz = location.z - z;
-                    candidates[next] = Candidate {
-                        slot,
-                        base_distance: dx * dx + dz * dz,
-                        location_y: location.y,
-                    };
-                    next += 1;
-                }
-            }
-        }
-        Ok(candidates)
-    }
-
-    fn update_candidates(
-        &mut self,
-        x: i32,
-        z: i32,
-        gy: i32,
-        cached_gy: i32,
-        candidates: &mut [Candidate; 12],
-    ) -> SamplerResult<()> {
-        if gy != cached_gy + 1 {
-            *candidates = self.candidate_cells(x, z, gy)?;
-            return Ok(());
-        }
-
-        candidates[0] = candidates[2];
-        candidates[1] = candidates[3];
-        candidates[6] = candidates[8];
-        candidates[7] = candidates[9];
-        candidates[2] = candidates[4];
-        candidates[3] = candidates[5];
-        candidates[8] = candidates[10];
-        candidates[9] = candidates[11];
-
-        let gx = grid_x(x - 5);
-        let gz = grid_z(z - 5);
-        for i in 0..=1 {
-            for k in 0..=1 {
-                let cell_x = gx + i;
-                let cell_y = gy + 1;
-                let cell_z = gz + k;
-                let Some(slot) = self.index(cell_x, cell_y, cell_z) else {
-                    return Err(());
-                };
-                let location = self.location(slot, cell_x, cell_y, cell_z);
-                let dx = location.x - x;
-                let dz = location.z - z;
-                candidates[i as usize * 6 + 4 + k as usize] = Candidate {
-                    slot,
-                    base_distance: dx * dx + dz * dz,
-                    location_y: location.y,
-                };
-            }
-        }
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn safe_kind(&self, x: i32, z: i32, y: i32) -> Option<i32> {
-        let span = self.safe_span?;
-        (x == span.x && z == span.z && y >= span.y_lo && y <= span.y_hi)
-            .then(|| span.status.at(y).code())
-    }
-
-    #[inline]
-    fn cache_safe_column(
-        &mut self,
-        x: i32,
-        z: i32,
-        y: i32,
-        candidates: &[Candidate; 12],
-        nearest_slot: usize,
-        nearest_distance: i32,
-        status: FluidStatus,
-    ) {
-        let nearest = candidates
-            .iter()
-            .position(|candidate| candidate.slot == nearest_slot)
-            .expect("nearest candidate is always in the candidate set");
-        let nearest_y = candidates[nearest].location_y;
-        let mut span = i32::MAX;
-        for (index, candidate) in candidates.iter().enumerate() {
-            if index == nearest {
-                continue;
-            }
-            let rise = candidate.location_y - nearest_y;
-            if rise <= 0 {
-                continue;
-            }
-            let dy = candidate.location_y - y;
-            let distance = candidate.base_distance + dy * dy;
-            let gap = distance - nearest_distance - SAFE_DISTANCE_GAP;
-            let step = rise * 2;
-            if gap < step {
-                span = 0;
-                break;
-            }
-            span = span.min(gap / step);
-        }
-        span = span.min((grid_y(y + 1) + 1) * 12 - 2 - y);
-        if span > 0 {
-            self.safe_span = Some(SafeSpan {
-                x,
-                z,
-                y_lo: y,
-                y_hi: y.saturating_add(span),
-                status,
-            });
-        }
-    }
-
-    #[inline(always)]
-    fn classify_below_surface(
-        &mut self,
-        x: i32,
-        y: i32,
-        z: i32,
-        density: f64,
-        candidates: &[Candidate; 12],
-    ) -> SamplerResult<i32> {
-        if let Some(code) = self.safe_kind(x, z, y) {
-            return Ok(code);
-        }
-        let (distances, slots) = select_nearest(candidates, y);
-        let status1 = self.get_aquifer_status(slots[0])?;
-        if distances[1] - distances[0] >= SAFE_DISTANCE_GAP {
-            self.cache_safe_column(x, z, y, candidates, slots[0], distances[0], status1);
-            return Ok(encode(status1.at(y), false));
-        }
-        let sim1 = similarity(distances[0], distances[1]);
-        let kind1 = status1.at(y);
-        if sim1 <= 0.0 {
-            let schedule = if sim1 >= FLOWING_UPDATE_SIMILARITY {
-                status1 != self.get_aquifer_status(slots[1])?
-            } else {
-                false
-            };
-            return Ok(encode(kind1, schedule));
-        }
-        if kind1 == FluidKind::Water && self.picker_kind(y - 1) == FluidKind::Lava {
-            return Ok(encode(kind1, true));
-        }
-
-        let status2 = self.get_aquifer_status(slots[1])?;
-        let mut barrier = None;
-        let mut pressure =
-            sim1 * self.calculate_pressure(x, y, z, &mut barrier, status1, status2)?;
-        if density + pressure > 0.0 {
-            return Ok(CODE_NULL);
-        }
-
-        let status3 = self.get_aquifer_status(slots[2])?;
-        let sim2 = similarity(distances[0], distances[2]);
-        if sim2 > 0.0 {
-            pressure =
-                sim1 * sim2 * self.calculate_pressure(x, y, z, &mut barrier, status1, status3)?;
-            if density + pressure > 0.0 {
-                return Ok(CODE_NULL);
-            }
-        }
-
-        let sim3 = similarity(distances[1], distances[2]);
-        if sim3 > 0.0 {
-            pressure =
-                sim1 * sim3 * self.calculate_pressure(x, y, z, &mut barrier, status2, status3)?;
-            if density + pressure > 0.0 {
-                return Ok(CODE_NULL);
-            }
-        }
-
-        let changed1 = status1 != status2;
-        let changed2 = sim3 >= FLOWING_UPDATE_SIMILARITY && status2 != status3;
-        let changed3 = sim2 >= FLOWING_UPDATE_SIMILARITY && status1 != status3;
-        let schedule = changed1
-            || changed2
-            || changed3
-            || (sim2 >= FLOWING_UPDATE_SIMILARITY
-                && similarity(distances[0], distances[3]) >= FLOWING_UPDATE_SIMILARITY
-                && status1 != self.get_aquifer_status(slots[3])?);
-        Ok(encode(kind1, schedule))
-    }
-}
-
-#[inline(always)]
-fn select_nearest(candidates: &[Candidate; 12], y: i32) -> ([i32; 4], [usize; 4]) {
-    let mut keys = [u64::MAX; 12];
-    for (index, candidate) in candidates.iter().enumerate() {
-        let dy = candidate.location_y - y;
-        let distance = candidate.base_distance + dy * dy;
-        keys[index] = ((distance as u32 as u64) << 4) | (15 - index as u64);
-    }
-
-    let mut distances = [0; 4];
-    let mut slots = [0; 4];
-    for position in 0..4 {
-        let mut selected = u64::MAX;
-        for key in keys {
-            selected = selected.min(key);
-        }
-        let index = 15 - (selected & 0xF) as usize;
-        distances[position] = (selected >> 4) as i32;
-        slots[position] = candidates[index].slot;
-        keys[index] = u64::MAX;
-    }
-    (distances, slots)
 }
