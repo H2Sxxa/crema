@@ -520,6 +520,19 @@ The context-free path behind these numbers:
   sighting. Per-column bounds are sampled once and never allocate a global ref;
   actual cache hits still verify object identity.
 
+### 2.13 `doFill` classification simulation (2026-12-14)
+
+`bench/simulations/WorldgenFillSim.java` samples the real Overworld
+`finalDensity` for fresh `NoiseChunk`s and times the aquifer stage separately
+from density sampling. The Java arm calls `Aquifer#computeSubstance` per block;
+the native arm converts the density buffer through
+`NoiseNative#aquifer_compute_substance_batch` and replays the codes. Both arms
+verify density and substance parity before timing.
+
+Block writes and heightmap updates are excluded because the native JVM replay
+performs the same writes as vanilla. The reported delta is therefore the
+density + aquifer-classification portion of `doFill`, not end-to-end CPS.
+
 For fresh columns, the null-context shortcut moved native sampling from about
 `3.9` to `3.6 ms/chunk`; cached JNI handles and the `Arc<GlobalRef>` cache then
 moved it to about `2.8 ms/chunk`, and the bound ring measured `2.77` vs
