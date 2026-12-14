@@ -62,28 +62,30 @@ unsafe fn apply_cell_coeff_avx2(
     end: usize,
     coeff: [f32; 4],
 ) {
-    use core::arch::x86_64::*;
-    let [bot_xz, bot_y, top_xz, top_y] = coeff;
-    let bot_xz_v = _mm256_set1_ps(bot_xz);
-    let bot_y_v = _mm256_set1_ps(bot_y);
-    let top_xz_v = _mm256_set1_ps(top_xz);
-    let top_y_v = _mm256_set1_ps(top_y);
-    let amp_v = _mm256_set1_ps(amp);
-    let one = _mm256_set1_ps(1.0);
+    unsafe {
+        use core::arch::x86_64::*;
+        let [bot_xz, bot_y, top_xz, top_y] = coeff;
+        let bot_xz_v = _mm256_set1_ps(bot_xz);
+        let bot_y_v = _mm256_set1_ps(bot_y);
+        let top_xz_v = _mm256_set1_ps(top_xz);
+        let top_y_v = _mm256_set1_ps(top_y);
+        let amp_v = _mm256_set1_ps(amp);
+        let one = _mm256_set1_ps(1.0);
 
-    let mut i = start;
-    while i + 8 <= end {
-        let yf = _mm256_loadu_ps(yf_s.as_ptr().add(i));
-        let v = _mm256_loadu_ps(v_s.as_ptr().add(i));
-        let y_bot = _mm256_fmadd_ps(bot_y_v, yf, bot_xz_v);
-        let y_top = _mm256_fmadd_ps(top_y_v, _mm256_sub_ps(yf, one), top_xz_v);
-        let sample = _mm256_fmadd_ps(v, _mm256_sub_ps(y_top, y_bot), y_bot);
-        let dst = _mm256_loadu_ps(col.as_ptr().add(i));
-        let out = _mm256_fmadd_ps(sample, amp_v, dst);
-        _mm256_storeu_ps(col.as_mut_ptr().add(i), out);
-        i += 8;
+        let mut i = start;
+        while i + 8 <= end {
+            let yf = _mm256_loadu_ps(yf_s.as_ptr().add(i));
+            let v = _mm256_loadu_ps(v_s.as_ptr().add(i));
+            let y_bot = _mm256_fmadd_ps(bot_y_v, yf, bot_xz_v);
+            let y_top = _mm256_fmadd_ps(top_y_v, _mm256_sub_ps(yf, one), top_xz_v);
+            let sample = _mm256_fmadd_ps(v, _mm256_sub_ps(y_top, y_bot), y_bot);
+            let dst = _mm256_loadu_ps(col.as_ptr().add(i));
+            let out = _mm256_fmadd_ps(sample, amp_v, dst);
+            _mm256_storeu_ps(col.as_mut_ptr().add(i), out);
+            i += 8;
+        }
+        apply_cell_coeff(col, yf_s, v_s, amp, i, end, coeff);
     }
-    apply_cell_coeff(col, yf_s, v_s, amp, i, end, coeff);
 }
 
 /// Evaluates one `(iz, ix)` Y-column using per-cell gradient caching.
@@ -136,39 +138,41 @@ unsafe fn eval_prepared_layers_column_avx2(
     ix: usize,
     col: &mut [f32],
 ) {
-    for layer in layers {
-        let x = layer.x.get(ix);
-        let z = layer.z.get(iz);
-        let dot = build_dot_tables(x.f, z.f, x.f - 1.0, z.f - 1.0);
-        let pair = layer.p16[x.i];
-        let px0 = (pair & 0xff) as usize;
-        let px1 = (pair >> 8) as usize;
-        let amp = layer.amplitude;
-        let zi = z.i;
-        let (u, w) = (x.u, z.u);
-        let yf_s = &layer.y.yf;
-        let v_s = &layer.y.v;
+    unsafe {
+        for layer in layers {
+            let x = layer.x.get(ix);
+            let z = layer.z.get(iz);
+            let dot = build_dot_tables(x.f, z.f, x.f - 1.0, z.f - 1.0);
+            let pair = layer.p16[x.i];
+            let px0 = (pair & 0xff) as usize;
+            let px1 = (pair >> 8) as usize;
+            let amp = layer.amplitude;
+            let zi = z.i;
+            let (u, w) = (x.u, z.u);
+            let yf_s = &layer.y.yf;
+            let v_s = &layer.y.v;
 
-        let mut cached_face_y = usize::MAX;
-        let mut cached_face = [0.0f32; 2];
-        for &(yi, start, end) in &layer.y.y_runs {
-            let bot = if cached_face_y == yi {
-                cached_face
-            } else {
-                prepare_face(&layer.p16, &dot, u, w, px0, px1, yi, zi)
-            };
-            let top_y = (yi + 1) & 255;
-            let top = prepare_face(&layer.p16, &dot, u, w, px0, px1, top_y, zi);
-            cached_face_y = top_y;
-            cached_face = top;
+            let mut cached_face_y = usize::MAX;
+            let mut cached_face = [0.0f32; 2];
+            for &(yi, start, end) in &layer.y.y_runs {
+                let bot = if cached_face_y == yi {
+                    cached_face
+                } else {
+                    prepare_face(&layer.p16, &dot, u, w, px0, px1, yi, zi)
+                };
+                let top_y = (yi + 1) & 255;
+                let top = prepare_face(&layer.p16, &dot, u, w, px0, px1, top_y, zi);
+                cached_face_y = top_y;
+                cached_face = top;
 
-            let coeff = [bot[0], bot[1], top[0], top[1]];
-            if end - start >= 8 {
-                apply_cell_coeff_avx2(col, yf_s, v_s, amp, start, end, coeff);
-            } else if end - start == 2 {
-                apply_cell_coeff_pair(col, yf_s, v_s, amp, start, coeff);
-            } else {
-                apply_cell_coeff(col, yf_s, v_s, amp, start, end, coeff);
+                let coeff = [bot[0], bot[1], top[0], top[1]];
+                if end - start >= 8 {
+                    apply_cell_coeff_avx2(col, yf_s, v_s, amp, start, end, coeff);
+                } else if end - start == 2 {
+                    apply_cell_coeff_pair(col, yf_s, v_s, amp, start, coeff);
+                } else {
+                    apply_cell_coeff(col, yf_s, v_s, amp, start, end, coeff);
+                }
             }
         }
     }
