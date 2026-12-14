@@ -10,6 +10,8 @@ use crate::modules::noise::{VolumeGrid, eval_noise_layers_point, eval_noise_laye
 use super::ir::{CompiledDag, DagOp};
 use super::scalar::{apply_binary, apply_distance, apply_round, apply_unary, eval_interval_index};
 
+const POINT_SCALARS_STACK: usize = 128;
+
 thread_local! {
     static POINT_SCRATCH: RefCell<Vec<Vec<f32>>> = const { RefCell::new(Vec::new()) };
 }
@@ -47,13 +49,30 @@ pub(super) fn supports_point_eval(dag: &CompiledDag) -> bool {
 /// reproduce (interpolated volumes, beardifier contributions, or nesting that
 /// is too deep).
 pub(super) fn eval_dag_point_cached(dag: &CompiledDag, x: i32, y: i32, z: i32) -> Option<f32> {
-    if !supports_point_eval(dag) {
+    if !supports_point_eval_cached(dag) {
         return None;
+    }
+    if dag.insts.len() <= POINT_SCALARS_STACK {
+        let mut scalars = [0.0f32; POINT_SCALARS_STACK];
+        let mut pool = Vec::new();
+        return Some(eval_dag_point_into(
+            dag,
+            &mut scalars[..dag.insts.len()],
+            x,
+            y,
+            z,
+            0,
+            &mut pool,
+        ));
     }
     POINT_SCRATCH.with(|pool| {
         let mut pool = pool.borrow_mut();
         Some(eval_dag_point(dag, x, y, z, 0, &mut pool))
     })
+}
+
+fn supports_point_eval_cached(dag: &CompiledDag) -> bool {
+    *dag.point_supported.get_or_init(|| supports_point_eval(dag))
 }
 
 /// Pointwise evaluation for tiny volumes, avoiding slab/prepared setup.

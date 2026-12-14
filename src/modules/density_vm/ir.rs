@@ -318,6 +318,7 @@ pub struct CompiledDag {
     pub interp_count: usize,
     pub jit_kernels: Vec<Arc<JitKernel>>,
     pub(crate) all_live_steps: OnceLock<Vec<DagStep>>,
+    pub(crate) point_supported: OnceLock<bool>,
 }
 
 impl CompiledDag {

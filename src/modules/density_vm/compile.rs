@@ -473,6 +473,7 @@ fn compile_and_cache<'a>(
                 interp_count,
                 jit_kernels,
                 all_live_steps: std::sync::OnceLock::new(),
+                point_supported: std::sync::OnceLock::new(),
             }))
         }
         _ => {

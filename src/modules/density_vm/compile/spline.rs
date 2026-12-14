@@ -132,6 +132,7 @@ pub(super) fn compile_sub_dag<'local>(
         interp_count,
         jit_kernels,
         all_live_steps: std::sync::OnceLock::new(),
+        point_supported: std::sync::OnceLock::new(),
     })))
 }
 
