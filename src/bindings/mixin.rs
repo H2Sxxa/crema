@@ -119,6 +119,10 @@ pub trait NettyByteBuf {
     fn ensure_writable(&self, min_writable_bytes: i32) -> NettyByteBuf;
     #[rename("skipBytes")]
     fn skip_bytes(&self, length: i32) -> NettyByteBuf;
+    #[rename("readBytes")]
+    fn read_bytes(&self, dst: Array<i8>) -> NettyByteBuf;
+    #[rename("writeBytes")]
+    fn write_bytes(&self, src: Array<i8>) -> NettyByteBuf;
     fn release(&self) -> bool;
 }
 

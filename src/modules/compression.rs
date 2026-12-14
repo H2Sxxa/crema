@@ -19,7 +19,7 @@ use mocha_jvm::{
 
 use crate::bindings::jdk::{JavaByteArrayOutputStream, JavaInputStream, JavaOutputStream};
 use crate::bindings::mc::McRegionFileVersion;
-use crate::bindings::mixin::McCompressionEncoder;
+use crate::bindings::mixin::{McCompressionEncoder, NettyByteBuf};
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
 use crate::package::{pkg, root};
@@ -377,13 +377,13 @@ pub fn encode_netty_packet(
                 if msg.is_null() || out.is_null() {
                     return Ok(false);
                 }
-                let readable = env.call_method(msg, "readableBytes", "()I", &[])?.i()?;
+                let readable = NettyByteBuf::readable_bytes(&mut env, msg)?;
                 if readable < 0 || readable < threshold {
                     return Ok(false);
                 }
                 let len = readable as usize;
-                let msg_direct = env.call_method(msg, "hasMemoryAddress", "()Z", &[])?.z()?;
-                let out_direct = env.call_method(out, "hasMemoryAddress", "()Z", &[])?.z()?;
+                let msg_direct = NettyByteBuf::has_memory_address(&mut env, msg)?;
+                let out_direct = NettyByteBuf::has_memory_address(&mut env, out)?;
 
                 COMP_IN_SCRATCH.with(|in_cell| {
                     COMP_OUT_SCRATCH.with(|out_cell| {
@@ -392,9 +392,8 @@ pub fn encode_netty_packet(
                         write_varint(&mut framed, readable);
 
                         if msg_direct {
-                            let base_addr =
-                                env.call_method(msg, "memoryAddress", "()J", &[])?.j()?;
-                            let r_idx = env.call_method(msg, "readerIndex", "()I", &[])?.i()?;
+                            let base_addr = NettyByteBuf::memory_address(&mut env, msg)?;
+                            let r_idx = NettyByteBuf::reader_index(&mut env, msg)?;
                             if base_addr == 0 || r_idx < 0 {
                                 return Ok(false);
                             }
@@ -408,20 +407,10 @@ pub fn encode_netty_packet(
                                 .map_err(|e| NativeError::runtime(format!("zlib encode: {e}")))?;
                             z.finish()
                                 .map_err(|e| NativeError::runtime(format!("zlib finish: {e}")))?;
-                            let _ = env.call_method(
-                                msg,
-                                "skipBytes",
-                                "(I)Lio/netty/buffer/ByteBuf;",
-                                &[JValue::Int(readable)],
-                            )?;
+                            let _ = NettyByteBuf::skip_bytes(&mut env, msg, readable)?;
                         } else {
                             let tmp_arr: JByteArray<'_> = env.new_byte_array(readable)?;
-                            env.call_method(
-                                msg,
-                                "readBytes",
-                                "([B)Lio/netty/buffer/ByteBuf;",
-                                &[JValue::Object(&tmp_arr)],
-                            )?;
+                            let _ = NettyByteBuf::read_bytes(&mut env, msg, &tmp_arr)?;
                             let mut in_bytes = in_cell.borrow_mut();
                             in_bytes.resize(len, 0);
                             let i8_slice = unsafe {
@@ -440,15 +429,9 @@ pub fn encode_netty_packet(
 
                         if out_direct {
                             let out_len = framed.len() as i32;
-                            let _ = env.call_method(
-                                out,
-                                "ensureWritable",
-                                "(I)Lio/netty/buffer/ByteBuf;",
-                                &[JValue::Int(out_len)],
-                            )?;
-                            let out_base =
-                                env.call_method(out, "memoryAddress", "()J", &[])?.j()?;
-                            let w_idx = env.call_method(out, "writerIndex", "()I", &[])?.i()?;
+                            let _ = NettyByteBuf::ensure_writable(&mut env, out, out_len)?;
+                            let out_base = NettyByteBuf::memory_address(&mut env, out)?;
+                            let w_idx = NettyByteBuf::writer_index(&mut env, out)?;
                             if out_base != 0 && w_idx >= 0 {
                                 let dst_ptr =
                                     (out_base as usize).wrapping_add(w_idx as usize) as *mut u8;
@@ -460,29 +443,18 @@ pub fn encode_netty_packet(
                                         framed.len(),
                                     );
                                 }
-                                let _ = env.call_method(
+                                let _ = NettyByteBuf::set_writer_index(
+                                    &mut env,
                                     out,
-                                    "writerIndex",
-                                    "(I)Lio/netty/buffer/ByteBuf;",
-                                    &[JValue::Int(w_idx + out_len)],
+                                    w_idx + out_len,
                                 )?;
                             } else {
                                 let out_arr = env.byte_array_from_slice(&framed)?;
-                                env.call_method(
-                                    out,
-                                    "writeBytes",
-                                    "([B)Lio/netty/buffer/ByteBuf;",
-                                    &[JValue::Object(&out_arr)],
-                                )?;
+                                let _ = NettyByteBuf::write_bytes(&mut env, out, &out_arr)?;
                             }
                         } else {
                             let out_arr = env.byte_array_from_slice(&framed)?;
-                            env.call_method(
-                                out,
-                                "writeBytes",
-                                "([B)Lio/netty/buffer/ByteBuf;",
-                                &[JValue::Object(&out_arr)],
-                            )?;
+                            let _ = NettyByteBuf::write_bytes(&mut env, out, &out_arr)?;
                         }
 
                         stats::record_compression();
