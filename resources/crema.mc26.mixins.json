@@ -16,6 +16,7 @@
     "mc26.DensityBufferMixin",
     "mc26.DensityDagMixin",
     "mc26.DensitySamplerPointMixin",
+    "mc26.AquiferMixin",
     "mc26.BeardifierMixin",
     "mc26.NoiseStackMixin",
     "mc26.SmearedPerlinNoiseMixin",

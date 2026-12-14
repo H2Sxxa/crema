@@ -4,6 +4,42 @@ use mocha_jvm::mocha_class;
 
 use crate::package::{pkg, root};
 
+#[mocha_class(pkg!("mixin/mc26/AquiferMixin"))]
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.levelgen.Aquifer$NoiseBasedAquifer"],
+})]
+pub mod mc26_aquifer_mixin {
+    use crate::bindings::jdk::JavaInteger;
+    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, Mixin};
+    use crate::config::CremaConfig;
+    use crate::modules::aquifer;
+
+    pub fn new() {}
+
+    #[annotate(Inject {
+        method: &["maxSurfaceLevel(IIII)I"],
+        at: vec![At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_max_surface_level(
+        &self,
+        x0: i32,
+        z0: i32,
+        x1: i32,
+        z1: i32,
+        cir: CallbackInfoReturnable,
+    ) {
+        if CremaConfig::master_enabled() && CremaConfig::noise_enabled() {
+            let value: i32 = aquifer::aquifer_max_surface_level(self, x0, z0, x1, z1);
+            if value != -2147483648 {
+                let boxed: JavaInteger = JavaInteger::value_of(value);
+                CallbackInfoReturnable::set_return_value(cir, boxed);
+            }
+        }
+    }
+}
+
 #[mocha_class(pkg!("mixin/mc26/DensityBufferMixin"))]
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensityBuffer"],

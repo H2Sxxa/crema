@@ -153,6 +153,9 @@ pub trait McAquifer {
 
 #[mocha_bind("net/minecraft/world/level/levelgen/Aquifer$NoiseBasedAquifer")]
 pub trait McNoiseBasedAquifer {
+    #[field("surfaceLevel")]
+    fn surface_level(&self) -> McDensitySamplerBound;
+
     #[field("skipSamplingAboveY")]
     fn skip_sampling_above_y(&self) -> i32;
 }

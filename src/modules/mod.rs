@@ -2,6 +2,7 @@
 //!
 //! Each module can be independently enabled or disabled via [`crate::config::CremaConfig`].
 
+pub mod aquifer;
 pub mod beardifier;
 pub mod biome;
 pub mod bitstorage;
