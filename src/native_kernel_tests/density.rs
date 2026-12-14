@@ -48,6 +48,7 @@ fn interval_pruning_and_constant_collapse() {
         interp_count: 0,
         jit_kernels: Vec::new(),
         all_live_steps: Default::default(),
+        ..Default::default()
     };
     let grid = VolumeGrid::new(
         Vec3::new(4, 16, 4),
@@ -120,6 +121,7 @@ fn x64_avx2_jit_matches_scalar_reference() {
         interp_count: 0,
         jit_kernels: Vec::new(),
         all_live_steps: Default::default(),
+        ..Default::default()
     };
     let Some(kernel) = JitKernel::compile_range(&dag, 2, 7) else {
         return;
@@ -184,6 +186,7 @@ fn x64_avx2_jit_mixed_2d_scalar_and_3d_vector() {
         interp_count: 0,
         jit_kernels: Vec::new(),
         all_live_steps: Default::default(),
+        ..Default::default()
     };
     let Some(kernel) = JitKernel::compile_range(&dag, 2, 4) else {
         return;
@@ -261,6 +264,7 @@ fn x64_avx2_jit_extended_unary_and_pow_match_scalar() {
         interp_count: 0,
         jit_kernels: Vec::new(),
         all_live_steps: Default::default(),
+        ..Default::default()
     };
 
     let mut slots = [[0.0f32; 8]; 8];
@@ -370,6 +374,7 @@ fn x64_avx2_jit_interval_select_matches_scalar() {
         interp_count: 0,
         jit_kernels: Vec::new(),
         all_live_steps: Default::default(),
+        ..Default::default()
     };
     let Some(kernel) = JitKernel::compile_range(&dag, 4, 5) else {
         return;
@@ -450,6 +455,7 @@ fn x64_avx2_jit_interval_select_handles_register_pressure() {
         interp_count: 0,
         jit_kernels: Vec::new(),
         all_live_steps: Default::default(),
+        ..Default::default()
     };
     let Some(kernel) = JitKernel::compile_range(&dag, 7, 8) else {
         return;
@@ -549,6 +555,7 @@ fn packet8_evaluator_handles_non_multiple_of_8_y_with_jit() {
         interp_count: 0,
         jit_kernels,
         all_live_steps: Default::default(),
+        ..Default::default()
     };
     // Coarse MC grid shape (5×49×5): 49 is NOT a multiple of 8.
     let grid = VolumeGrid::new(Vec3::new(5, 49, 5), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
@@ -620,6 +627,7 @@ fn hierarchical_interval_subdivision_collapses_sky_slabs() {
         interp_count: 0,
         jit_kernels,
         all_live_steps: Default::default(),
+        ..Default::default()
     };
     let grid = VolumeGrid::new(Vec3::new(4, 128, 4), Vec3::new(0, 0, 0), Vec3::new(1, 1, 1));
     let mut dst = vec![0.0f32; grid.total()];
@@ -649,6 +657,7 @@ fn density_round_distance_and_top_surface_match_reference() {
         interp_count: 0,
         jit_kernels: Vec::new(),
         all_live_steps: Default::default(),
+        ..Default::default()
     };
 
     let distance = empty_dag(

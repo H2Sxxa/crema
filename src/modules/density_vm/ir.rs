@@ -1,5 +1,6 @@
 //! Flat SSA intermediate representation for compiled MC 26.3 `DensitySampler` DAGs.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use mocha_jvm::jni::objects::GlobalRef;
@@ -305,6 +306,8 @@ pub enum DagStep {
 
 #[derive(Clone)]
 pub struct CompiledDag {
+    /// Process-unique identity for caches that outlive one sampler instance.
+    pub(crate) uid: u64,
     pub insts: Vec<DagInst>,
     pub root: u16,
     pub has_blend_density: bool,
@@ -319,6 +322,32 @@ pub struct CompiledDag {
     pub jit_kernels: Vec<Arc<JitKernel>>,
     pub(crate) all_live_steps: OnceLock<Vec<DagStep>>,
     pub(crate) point_supported: OnceLock<bool>,
+}
+
+static NEXT_DAG_UID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_dag_uid() -> u64 {
+    NEXT_DAG_UID.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+impl Default for CompiledDag {
+    fn default() -> Self {
+        Self {
+            uid: next_dag_uid(),
+            insts: Vec::new(),
+            root: 0,
+            has_blend_density: false,
+            has_beardifier: false,
+            context_checks: Arc::new(Vec::new()),
+            requires_single_y: false,
+            hoisted_2d_count: 0,
+            interp_count: 0,
+            jit_kernels: Vec::new(),
+            all_live_steps: OnceLock::new(),
+            point_supported: OnceLock::new(),
+        }
+    }
 }
 
 impl CompiledDag {

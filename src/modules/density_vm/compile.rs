@@ -463,6 +463,7 @@ fn compile_and_cache<'a>(
                 }
             }
             Some(Arc::new(CompiledDag {
+                uid: super::ir::next_dag_uid(),
                 insts: state.insts,
                 root,
                 has_blend_density: state.has_blend_density,

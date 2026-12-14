@@ -19,6 +19,7 @@ use crate::bindings::mc_worldgen::{
 use crate::modules::density_vm;
 use crate::modules::density_vm::{CompiledDag, DagOp};
 use crate::modules::noise::{NoiseLayerSpec, eval_noise_layers_point};
+use std::cell::RefCell;
 use std::sync::Arc;
 
 /// Code layout shared with `engine/NativeAquiferFill`: low two bits select the
@@ -30,7 +31,10 @@ const CODE_LAVA: i32 = 3;
 const SCHEDULE_BIT: i32 = 4;
 
 const FLOWING_UPDATE_SIMILARITY: f64 = -0.76;
+/// Distance gap that pushes `similarity` below `FLOWING_UPDATE_SIMILARITY`.
+const SAFE_DISTANCE_GAP: i32 = 45;
 const SURFACE_CACHE_SIZE: usize = 2048;
+const GLOBAL_SURFACE_CACHE_SIZE: usize = 65536;
 const SURFACE_SAMPLING_OFFSETS_IN_CHUNKS: [(i32, i32); 13] = [
     (0, 0),
     (-2, -1),
@@ -79,6 +83,15 @@ fn encode(kind: FluidKind, schedule: bool) -> i32 {
 struct FluidStatus {
     level: i32,
     kind: FluidKind,
+}
+
+#[derive(Clone, Copy)]
+struct SafeSpan {
+    x: i32,
+    z: i32,
+    y_lo: i32,
+    y_hi: i32,
+    status: FluidStatus,
 }
 
 #[derive(Clone, Copy)]
@@ -189,6 +202,59 @@ impl SurfaceCache {
         self.keys[slot] = Self::key(x, z);
         self.values[slot] = value;
     }
+
+    fn clear(&mut self) {
+        self.keys.fill(Self::EMPTY_KEY);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SurfaceConfig {
+    dag_uid: u64,
+    seed_lo: i64,
+    seed_hi: i64,
+}
+
+/// Cross-chunk cache for the surface-level DAG.
+///
+/// `compile_bound` only returns DAGs that passed `compile_point_kernel`, which
+/// rejects blend and beardifier contexts. Such a DAG is a pure function of its
+/// noise graph and the positional random seed, so that pair is a complete
+/// cache identity even when several chunks share the same quart column.
+struct GlobalSurfaceCache {
+    config: Option<SurfaceConfig>,
+    levels: SurfaceCache,
+}
+
+impl GlobalSurfaceCache {
+    fn new() -> Self {
+        Self {
+            config: None,
+            levels: SurfaceCache::new(GLOBAL_SURFACE_CACHE_SIZE),
+        }
+    }
+
+    fn configure(&mut self, config: SurfaceConfig) {
+        if self.config != Some(config) {
+            self.levels.clear();
+            self.config = Some(config);
+        }
+    }
+
+    #[inline(always)]
+    fn get(&self, qx: i32, qz: i32) -> Option<i32> {
+        self.levels.get(qx, qz)
+    }
+
+    #[inline]
+    fn insert(&mut self, qx: i32, qz: i32, value: i32) {
+        self.levels.insert(qx, qz, value);
+    }
+}
+
+thread_local! {
+    static GLOBAL_SURFACE_CACHE: RefCell<GlobalSurfaceCache> =
+        RefCell::new(GlobalSurfaceCache::new());
 }
 
 impl FluidStatus {
@@ -314,6 +380,9 @@ pub(super) struct AquiferSampler {
     random: XoroshiroFactory,
     locations: Vec<Option<CellPos>>,
     statuses: Vec<Option<FluidStatus>>,
+    /// Vertical run where the nearest cell is far enough ahead that neither
+    /// similarity nor fluid updates can change the result.
+    safe_span: Option<SafeSpan>,
     surface_cache: SurfaceCache,
 }
 
@@ -446,6 +515,13 @@ impl AquiferSampler {
             return Ok(None);
         }
         let grid_size_y = (total_cells / cells_per_layer) as i32;
+        GLOBAL_SURFACE_CACHE.with(|cache| {
+            cache.borrow_mut().configure(SurfaceConfig {
+                dag_uid: surface.dag.uid,
+                seed_lo: random.seed_lo,
+                seed_hi: random.seed_hi,
+            });
+        });
 
         Ok(Some(Self {
             barrier,
@@ -468,6 +544,7 @@ impl AquiferSampler {
             random,
             locations: vec![None; total_cells],
             statuses: vec![None; total_cells],
+            safe_span: None,
             surface_cache: SurfaceCache::new(SURFACE_CACHE_SIZE),
         }))
     }
@@ -536,10 +613,15 @@ impl AquiferSampler {
         if let Some(value) = self.surface_cache.get(qx, qz) {
             return Ok(value);
         }
+        if let Some(value) = GLOBAL_SURFACE_CACHE.with(|cache| cache.borrow().get(qx, qz)) {
+            self.surface_cache.insert(qx, qz, value);
+            return Ok(value);
+        }
         let Some(sampled) = self.surface.eval(qx, 0, qz) else {
             return Err(());
         };
         let value = sampled.floor() as i32;
+        GLOBAL_SURFACE_CACHE.with(|cache| cache.borrow_mut().insert(qx, qz, value));
         self.surface_cache.insert(qx, qz, value);
         Ok(value)
     }
@@ -668,6 +750,11 @@ impl AquiferSampler {
         if let Some(status) = self.statuses[index] {
             return Ok(status);
         }
+        self.load_aquifer_status(index)
+    }
+
+    #[inline(never)]
+    fn load_aquifer_status(&mut self, index: usize) -> SamplerResult<FluidStatus> {
         let Some(location) = self.locations[index] else {
             return Err(());
         };
@@ -842,6 +929,60 @@ impl AquiferSampler {
     }
 
     #[inline(always)]
+    fn safe_kind(&self, x: i32, z: i32, y: i32) -> Option<i32> {
+        let span = self.safe_span?;
+        (x == span.x && z == span.z && y >= span.y_lo && y <= span.y_hi)
+            .then(|| span.status.at(y).code())
+    }
+
+    #[inline]
+    fn cache_safe_column(
+        &mut self,
+        x: i32,
+        z: i32,
+        y: i32,
+        candidates: &[Candidate; 12],
+        nearest_slot: usize,
+        nearest_distance: i32,
+        status: FluidStatus,
+    ) {
+        let nearest = candidates
+            .iter()
+            .position(|candidate| candidate.slot == nearest_slot)
+            .expect("nearest candidate is always in the candidate set");
+        let nearest_y = candidates[nearest].location_y;
+        let mut span = i32::MAX;
+        for (index, candidate) in candidates.iter().enumerate() {
+            if index == nearest {
+                continue;
+            }
+            let rise = candidate.location_y - nearest_y;
+            if rise <= 0 {
+                continue;
+            }
+            let dy = candidate.location_y - y;
+            let distance = candidate.base_distance + dy * dy;
+            let gap = distance - nearest_distance - SAFE_DISTANCE_GAP;
+            let step = rise * 2;
+            if gap < step {
+                span = 0;
+                break;
+            }
+            span = span.min(gap / step);
+        }
+        span = span.min((grid_y(y + 1) + 1) * 12 - 2 - y);
+        if span > 0 {
+            self.safe_span = Some(SafeSpan {
+                x,
+                z,
+                y_lo: y,
+                y_hi: y.saturating_add(span),
+                status,
+            });
+        }
+    }
+
+    #[inline(always)]
     fn classify_below_surface(
         &mut self,
         x: i32,
@@ -850,9 +991,15 @@ impl AquiferSampler {
         density: f64,
         candidates: &[Candidate; 12],
     ) -> SamplerResult<i32> {
+        if let Some(code) = self.safe_kind(x, z, y) {
+            return Ok(code);
+        }
         let (distances, slots) = select_nearest(candidates, y);
-
         let status1 = self.get_aquifer_status(slots[0])?;
+        if distances[1] - distances[0] >= SAFE_DISTANCE_GAP {
+            self.cache_safe_column(x, z, y, candidates, slots[0], distances[0], status1);
+            return Ok(encode(status1.at(y), false));
+        }
         let sim1 = similarity(distances[0], distances[1]);
         let kind1 = status1.at(y);
         if sim1 <= 0.0 {

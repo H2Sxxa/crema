@@ -122,6 +122,7 @@ pub(super) fn compile_sub_dag<'local>(
         .count();
     let jit_kernels = crate::modules::density_vm::jit::compile_dag_kernels(&sub.insts, root);
     Ok(Some(Arc::new(CompiledDag {
+        uid: crate::modules::density_vm::ir::next_dag_uid(),
         insts: sub.insts,
         root,
         has_blend_density: sub.has_blend_density,
