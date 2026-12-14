@@ -30,7 +30,8 @@
     "mc26.SectionCompilerMixin",
     "mc26.FrustumMixin",
     "mc26.SectionOcclusionGraphMixin",
-    "mc26.HudOverlayMixin"
+    "mc26.HudOverlayMixin",
+    "mc26.SchedulerBatchMixin"
   ],
   "injectors": {
     "defaultRequire": 0

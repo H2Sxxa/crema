@@ -29,7 +29,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use mocha_jvm::{NativeContext, mocha_native, mocha_shared};
 
-use crate::config::{CremaConfig, CremaModule, default_config_path, load_or_create_config};
+use crate::config::{
+    CremaConfig, CremaModule, capture_scheduler_boot_state, default_config_path,
+    load_or_create_config,
+};
 use crate::package::{pkg, root};
 
 // Auto-exports `JNI_OnLoad` and `mocha_pack_jar_v1` for every item in this crate.
@@ -58,6 +61,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
 
     let config_path = default_config_path();
     load_or_create_config(&config_path);
+    capture_scheduler_boot_state();
 
     // Pre-initialize Crema's bounded adaptive Rayon pool.
     let _ = pool::crema_pool();
@@ -80,7 +84,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     config_ui::try_register_loader_config_screen(ctx, &loader);
 
     eprintln!(
-        "[crema] initialized loader={loader} mc={} profile={} mapping={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} hud_overlay={} worker_threads={} trace={}",
+        "[crema] initialized loader={loader} mc={} profile={} mapping={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} hud_overlay={} worker_threads={} trace={} scheduler={}",
         ver_info.version.raw,
         ver_info.profile_id,
         ver_info.mapping.as_str(),
@@ -96,6 +100,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
         CremaModule::HudOverlay.is_enabled(),
         CremaConfig::worker_threads(),
         CremaConfig::trace_enabled(),
+        CremaConfig::scheduler_enabled(),
     );
 }
 

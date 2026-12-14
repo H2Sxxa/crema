@@ -12,3 +12,4 @@ pub mod lighting;
 pub mod meshing;
 pub mod noise;
 pub mod occlusion;
+pub mod scheduler;

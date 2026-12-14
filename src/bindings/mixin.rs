@@ -9,6 +9,18 @@ pub struct Mixin {
     pub targets: &'static [&'static str],
 }
 
+/// `@org.spongepowered.asm.mixin.Shadow`.
+#[mocha_annotation("org/spongepowered/asm/mixin/Shadow", invisible)]
+pub struct Shadow;
+
+/// `@org.spongepowered.asm.mixin.Final`.
+#[mocha_annotation("org/spongepowered/asm/mixin/Final", invisible)]
+pub struct Final;
+
+/// `@org.spongepowered.asm.mixin.Unique`.
+#[mocha_annotation("org/spongepowered/asm/mixin/Unique", invisible)]
+pub struct Unique;
+
 /// `@org.spongepowered.asm.mixin.injection.At`.
 #[mocha_annotation("org/spongepowered/asm/mixin/injection/At")]
 pub struct At(pub &'static str);

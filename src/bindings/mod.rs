@@ -8,5 +8,6 @@ pub mod jdk;
 pub mod loaders;
 pub mod mc;
 pub mod mc_gui;
+pub mod mc_scheduler;
 pub mod mc_worldgen;
 pub mod mixin;

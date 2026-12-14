@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use mocha_jvm::{mocha_native, mocha_shared};
 
@@ -31,6 +32,19 @@ pub struct CremaConfig {
     pub hud_overlay_enabled: bool,
     pub worker_threads: i32,
     pub trace_enabled: bool,
+    pub scheduler_enabled: bool,
+}
+
+static SCHEDULER_BOOT_ENABLED: OnceLock<bool> = OnceLock::new();
+
+/// Captures the restart-scoped scheduler switch once, after the early config load.
+pub fn capture_scheduler_boot_state() {
+    let _ = SCHEDULER_BOOT_ENABLED.get_or_init(CremaConfig::scheduler_enabled);
+}
+
+/// Whether the optional chunk scheduler was enabled when this JVM started.
+pub fn scheduler_boot_enabled() -> bool {
+    *SCHEDULER_BOOT_ENABLED.get().unwrap_or(&false)
 }
 
 /// Strongly-typed module identifier for config queries and dynamic Mixin gating.
@@ -101,6 +115,9 @@ worker_threads = 0
 
 # Verbose diagnostics/trace logging across Crema (default false)
 trace_enabled = false
+
+# Requires restart: optional chunk-task batch scheduler (default false)
+scheduler_enabled = false
 "#;
 
 pub fn default_config_path() -> PathBuf {
@@ -127,6 +144,7 @@ pub fn apply_defaults() {
     CremaConfig::set_hud_overlay_enabled(false);
     CremaConfig::set_worker_threads(0);
     CremaConfig::set_trace_enabled(false);
+    CremaConfig::set_scheduler_enabled(false);
 }
 
 /// Loads `config/crema.toml` if present, or creates it with defaults if the
@@ -225,6 +243,11 @@ fn parse_and_apply(contents: &str) {
                     CremaConfig::set_trace_enabled(b);
                 }
             }
+            "scheduler_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_scheduler_enabled(b);
+                }
+            }
             _ => {}
         }
     }
@@ -257,7 +280,9 @@ hud_overlay_enabled = {}\n\n\
 # Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)\n\
 worker_threads = {}\n\
 # Verbose diagnostics/trace logging across Crema (default false)\n\
-trace_enabled = {}\n",
+trace_enabled = {}\n\
+# Requires restart: optional chunk-task batch scheduler (default false)\n\
+scheduler_enabled = {}\n",
         CremaConfig::master_enabled(),
         CremaConfig::noise_enabled(),
         CremaConfig::biome_enabled(),
@@ -270,6 +295,7 @@ trace_enabled = {}\n",
         CremaConfig::hud_overlay_enabled(),
         CremaConfig::worker_threads(),
         CremaConfig::trace_enabled(),
+        CremaConfig::scheduler_enabled(),
     )
 }
 

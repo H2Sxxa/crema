@@ -14,7 +14,10 @@ use std::sync::OnceLock;
 use mocha_jvm::jni::objects::JValue;
 use mocha_jvm::{NativeContext, NativeError, mocha_class, mocha_native};
 
-use crate::config::{CremaConfig, default_config_path, load_or_create_config};
+use crate::config::{
+    CremaConfig, capture_scheduler_boot_state, default_config_path, load_or_create_config,
+    scheduler_boot_enabled,
+};
 use crate::package::{pkg, root};
 use crate::versions;
 
@@ -45,9 +48,8 @@ static EARLY_CONFIG_LOADED: OnceLock<()> = OnceLock::new();
 
 fn ensure_early_config() {
     EARLY_CONFIG_LOADED.get_or_init(|| {
-        if !CremaConfig::master_enabled() && !CremaConfig::dynamic_mixin_enabled() {
-            load_or_create_config(&default_config_path());
-        }
+        load_or_create_config(&default_config_path());
+        capture_scheduler_boot_state();
     });
 }
 
@@ -231,6 +233,9 @@ pub fn should_apply_mixin(
         if active_ns != required_ns {
             return false;
         }
+    }
+    if mixin_class.contains(".Scheduler") && !scheduler_boot_enabled() {
+        return false;
     }
     true
 }
