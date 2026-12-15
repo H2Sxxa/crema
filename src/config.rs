@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use mocha_jvm::{mocha_native, mocha_shared};
 
-use crate::package::{pkg, root};
+use crate::package::*;
 
 const CORE_NATIVE: &str = pkg!("core/CremaNative");
 
@@ -33,13 +33,16 @@ pub struct CremaConfig {
     pub worker_threads: i32,
     pub trace_enabled: bool,
     pub scheduler_enabled: bool,
+    pub scheduler_boot_enabled: bool,
+    pub scheduler_threads: i32,
 }
 
 static SCHEDULER_BOOT_ENABLED: OnceLock<bool> = OnceLock::new();
 
 /// Captures the restart-scoped scheduler switch once, after the early config load.
 pub fn capture_scheduler_boot_state() {
-    let _ = SCHEDULER_BOOT_ENABLED.get_or_init(CremaConfig::scheduler_enabled);
+    let enabled = *SCHEDULER_BOOT_ENABLED.get_or_init(CremaConfig::scheduler_enabled);
+    CremaConfig::set_scheduler_boot_enabled(enabled);
 }
 
 /// Whether the optional chunk scheduler was enabled when this JVM started.
@@ -116,8 +119,11 @@ worker_threads = 0
 # Verbose diagnostics/trace logging across Crema (default false)
 trace_enabled = false
 
-# Requires restart: optional chunk-task batch scheduler (default false)
+# Requires restart: optional worldgen DAG scheduler (default false)
 scheduler_enabled = false
+
+# Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)
+scheduler_threads = 0
 "#;
 
 pub fn default_config_path() -> PathBuf {
@@ -145,6 +151,9 @@ pub fn apply_defaults() {
     CremaConfig::set_worker_threads(0);
     CremaConfig::set_trace_enabled(false);
     CremaConfig::set_scheduler_enabled(false);
+    CremaConfig::set_scheduler_threads(0);
+    // `scheduler_boot_enabled` is restart-scoped and is restored by
+    // `capture_scheduler_boot_state` after every config (re)load.
 }
 
 /// Loads `config/crema.toml` if present, or creates it with defaults if the
@@ -248,6 +257,11 @@ fn parse_and_apply(contents: &str) {
                     CremaConfig::set_scheduler_enabled(b);
                 }
             }
+            "scheduler_threads" => {
+                if let Ok(n) = val.parse::<i32>() {
+                    CremaConfig::set_scheduler_threads(n.max(0));
+                }
+            }
             _ => {}
         }
     }
@@ -281,8 +295,10 @@ hud_overlay_enabled = {}\n\n\
 worker_threads = {}\n\
 # Verbose diagnostics/trace logging across Crema (default false)\n\
 trace_enabled = {}\n\
-# Requires restart: optional chunk-task batch scheduler (default false)\n\
-scheduler_enabled = {}\n",
+# Requires restart: optional worldgen DAG scheduler (default false)\n\
+scheduler_enabled = {}\n\
+# Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)\n\
+scheduler_threads = {}\n",
         CremaConfig::master_enabled(),
         CremaConfig::noise_enabled(),
         CremaConfig::biome_enabled(),
@@ -296,6 +312,7 @@ scheduler_enabled = {}\n",
         CremaConfig::worker_threads(),
         CremaConfig::trace_enabled(),
         CremaConfig::scheduler_enabled(),
+        CremaConfig::scheduler_threads(),
     )
 }
 

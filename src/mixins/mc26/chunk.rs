@@ -1,19 +1,29 @@
 //! MC 26.x chunk storage, heightmap & region compression Mixins.
 
-use mocha_jvm::mocha_class;
+use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
-use crate::package::{pkg, root};
+use crate::bindings::mc::{
+    McBitStorage, McChunkAccess, McPalette, McPalettedContainer, McPalettedContainerData,
+    McSimpleBitStorage,
+};
+use crate::bindings::mixin::{
+    At, CallbackInfo, CallbackInfoReturnable, Inject, JavaInputStream, JavaList, JavaOutputStream,
+    JavaSet, McCompressionDecoder, McCompressionEncoder, Mixin, MojmapBitStorage, MojmapCountConsumer,
+    MojmapPalette, NettyByteBuf, NettyByteBufAllocator, NettyChannelHandlerContext,
+};
+use crate::config::CremaConfig;
+use crate::modules::{bitstorage, compression};
+use crate::package::*;
 
 #[mocha_class(pkg!("mixin/mc26/BitStorageMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
-pub mod mc26_bitstorage_mixin {
-    use crate::bindings::mc::McSimpleBitStorage;
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::bitstorage;
-    use mocha_jvm::Array;
+pub struct Mc26BitStorageMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26BitStorageMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["unpack([I)V"],
@@ -38,16 +48,16 @@ pub mod mc26_bitstorage_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/PalettedContainerCountMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
-pub mod mc26_paletted_count_mixin {
-    use crate::bindings::mc::{
-        McBitStorage, McPalette, McPalettedContainer, McPalettedContainerData,
-    };
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin, MojmapCountConsumer};
-    use crate::config::CremaConfig;
-    use crate::modules::bitstorage;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.chunk.PalettedContainer"]
+})]
+pub struct Mc26PalettedCountMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26PalettedCountMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[rename("crema$palette")]
     pub fn crema_palette(&self) -> McPalette {
@@ -56,7 +66,7 @@ pub mod mc26_paletted_count_mixin {
 
     #[rename("crema$storage")]
     pub fn crema_storage(&self) -> McBitStorage {
-        McPalettedContainerData::storage(McPalettedContainer::data(self)) as McBitStorage
+        McPalettedContainerData::storage(McPalettedContainer::data(self)).cast::<McBitStorage>()
     }
 
     #[annotate(Inject {
@@ -77,16 +87,16 @@ pub mod mc26_paletted_count_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/PalettedReencodeMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
-pub mod mc26_paletted_reencode_mixin {
-    use crate::bindings::mixin::{
-        At, CallbackInfoReturnable, Inject, Mixin, MojmapBitStorage, MojmapPalette,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::bitstorage;
-    use mocha_jvm::Object;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.chunk.PalettedContainer"]
+})]
+pub struct Mc26PalettedReencodeMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26PalettedReencodeMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["reencodeContents(Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;Lnet/minecraft/world/level/chunk/Palette;)[I"],
@@ -102,12 +112,12 @@ pub mod mc26_paletted_reencode_mixin {
     ) {
         if CremaConfig::master_enabled() {
             if CremaConfig::bitstorage_enabled() {
-                let remapped: Object = bitstorage::reencode_paletted_contents_object(
+                let remapped: JvmObject = bitstorage::reencode_paletted_contents_object(
                     storage,
                     old_palette,
                     new_palette,
                 );
-                if remapped != null {
+                if remapped != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, remapped);
                 }
             }
@@ -116,14 +126,16 @@ pub mod mc26_paletted_reencode_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/HeightmapPrimeMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.levelgen.Heightmap"] })]
-pub mod mc26_heightmap_prime_mixin {
-    use crate::bindings::mc::McChunkAccess;
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, JavaSet, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::bitstorage;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.levelgen.Heightmap"]
+})]
+pub struct Mc26HeightmapPrimeMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26HeightmapPrimeMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["primeHeightmaps(Lnet/minecraft/world/level/chunk/ChunkAccess;Ljava/util/Set;)V"],
@@ -143,16 +155,16 @@ pub mod mc26_heightmap_prime_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/CompressionMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
-pub mod mc26_compression_mixin {
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, McCompressionEncoder, Mixin, NettyByteBuf,
-        NettyChannelHandlerContext,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::compression;
+#[annotate(Mixin {
+    targets: &["net.minecraft.network.CompressionEncoder"]
+})]
+pub struct Mc26CompressionMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26CompressionMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["encode(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Lio/netty/buffer/ByteBuf;)V"],
@@ -180,7 +192,8 @@ pub mod mc26_compression_mixin {
                                 + (NettyByteBuf::reader_index(msg) as i64);
                             let w_idx: i32 = NettyByteBuf::writer_index(out);
                             let out_cap: i32 = NettyByteBuf::writable_bytes(out);
-                            let out_addr: i64 = NettyByteBuf::memory_address(out) + (w_idx as i64);
+                            let out_addr: i64 =
+                                NettyByteBuf::memory_address(out) + (w_idx as i64);
                             let written: i32 = compression::compress_netty_direct_raw(
                                 in_addr, readable, out_addr, out_cap,
                             );
@@ -202,16 +215,16 @@ pub mod mc26_compression_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/CompressionDecoderMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.network.CompressionDecoder"] })]
-pub mod mc26_compression_decoder_mixin {
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, JavaList, McCompressionDecoder, Mixin, NettyByteBuf,
-        NettyByteBufAllocator, NettyChannelHandlerContext,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::compression;
+#[annotate(Mixin {
+    targets: &["net.minecraft.network.CompressionDecoder"]
+})]
+pub struct Mc26CompressionDecoderMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26CompressionDecoderMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["decode(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Ljava/util/List;)V"],
@@ -233,7 +246,8 @@ pub mod mc26_compression_decoder_mixin {
                     if NettyByteBuf::has_memory_address(in_buf) {
                         let in_addr: i64 = NettyByteBuf::memory_address(in_buf)
                             + (NettyByteBuf::reader_index(in_buf) as i64);
-                        let packed: i64 = compression::peek_varint_direct_raw(in_addr, readable);
+                        let packed: i64 =
+                            compression::peek_varint_direct_raw(in_addr, readable);
                         if packed >= 0i64 {
                             let ulen: i32 = packed as i32;
                             let vlen: i32 = (packed >> 32) as i32;
@@ -284,14 +298,16 @@ pub mod mc26_compression_decoder_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/RegionDecompressMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
-pub mod mc26_region_decompress_mixin {
-    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, JavaInputStream, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::compression;
-    use mocha_jvm::Object;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"]
+})]
+pub struct Mc26RegionDecompressMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26RegionDecompressMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["wrap(Ljava/io/InputStream;)Ljava/io/InputStream;"],
@@ -302,8 +318,9 @@ pub mod mc26_region_decompress_mixin {
     pub fn crema_wrap_input(&self, raw_in: JavaInputStream, cir: CallbackInfoReturnable) {
         if CremaConfig::master_enabled() {
             if CremaConfig::compression_enabled() {
-                let fast_stream: Object = compression::decompress_region_input_stream(self, raw_in);
-                if fast_stream != null {
+                let fast_stream: JvmObject =
+                    compression::decompress_region_input_stream(self, raw_in);
+                if fast_stream != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, fast_stream);
                 }
             }
@@ -312,14 +329,16 @@ pub mod mc26_region_decompress_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/RegionCompressMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
-pub mod mc26_region_compress_mixin {
-    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, JavaOutputStream, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::compression;
-    use mocha_jvm::Object;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"]
+})]
+pub struct Mc26RegionCompressMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26RegionCompressMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["wrap(Ljava/io/OutputStream;)Ljava/io/OutputStream;"],
@@ -330,8 +349,9 @@ pub mod mc26_region_compress_mixin {
     pub fn crema_wrap_output(&self, raw_out: JavaOutputStream, cir: CallbackInfoReturnable) {
         if CremaConfig::master_enabled() {
             if CremaConfig::compression_enabled() {
-                let fast_stream: Object = compression::compress_region_output_stream(self, raw_out);
-                if fast_stream != null {
+                let fast_stream: JvmObject =
+                    compression::compress_region_output_stream(self, raw_out);
+                if fast_stream != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, fast_stream);
                 }
             }

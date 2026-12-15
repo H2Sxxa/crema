@@ -33,7 +33,7 @@ use crate::config::{
     CremaConfig, CremaModule, capture_scheduler_boot_state, default_config_path,
     load_or_create_config,
 };
-use crate::package::{pkg, root};
+use crate::package::*;
 
 // Auto-exports `JNI_OnLoad` and `mocha_pack_jar_v1` for every item in this crate.
 mocha_jvm::export!();
@@ -84,7 +84,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     config_ui::try_register_loader_config_screen(ctx, &loader);
 
     eprintln!(
-        "[crema] initialized loader={loader} mc={} profile={} mapping={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} hud_overlay={} worker_threads={} trace={} scheduler={}",
+        "[crema] initialized loader={loader} mc={} profile={} mapping={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} hud_overlay={} worker_threads={} trace={} scheduler={} scheduler_threads={}",
         ver_info.version.raw,
         ver_info.profile_id,
         ver_info.mapping.as_str(),
@@ -101,6 +101,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
         CremaConfig::worker_threads(),
         CremaConfig::trace_enabled(),
         CremaConfig::scheduler_enabled(),
+        CremaConfig::scheduler_threads(),
     );
 }
 

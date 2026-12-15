@@ -13,19 +13,20 @@ use std::sync::Arc;
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JValue};
 use mocha_jvm::{
-    CachedClass, IdentityCache, JvmObject, NativeContext, NativeError, mocha_class, mocha_native,
-    with_array_critical,
+    CachedClass, IdentityCache, JvmObject, NativeContext, NativeError, mocha_class,
+    mocha_class_impl, mocha_native, with_array_critical,
 };
 
 use crate::bindings::jdk::JavaSystem;
 use crate::bindings::mc::{
-    McClimateParameter, McClimateParameterList, McClimateRTree, McClimateRTreeLeaf,
-    McClimateRTreeNode, McClimateRTreeSubTree, McClimateSampler, McDensityBuffer,
-    McDensitySamplerBound, McDensityVolume, McHolder, McMultiNoiseBiomeSource,
+    McBiomeResolver, McClimateParameter, McClimateParameterList, McClimateRTree,
+    McClimateRTreeLeaf, McClimateRTreeNode, McClimateRTreeSubTree, McClimateSampler,
+    McDensityBuffer, McDensitySamplerBound, McDensityVolume, McHolder,
+    McMultiNoiseBiomeSource,
 };
 use crate::config::CremaModule;
 use crate::modules::density_vm::{self, CompiledDag};
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::stats;
 
 const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
@@ -36,41 +37,42 @@ static ENGINE_POINT_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
 /// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
 /// for O(1) zero-JNI, zero-allocation chunk biome lookup.
 #[mocha_class(ENGINE_BIOME_RESOLVER, implements = [McBiomeResolver])]
-pub mod chunk_biome_resolver {
-    use crate::bindings::mc::{McBiomeResolver, McHolder};
-    use mocha_jvm::Array;
+#[derive(Clone, Copy)]
+pub struct ChunkBiomeResolver {
+    #[rename("minX")]
+    min_x: i32,
+    #[rename("minY")]
+    min_y: i32,
+    #[rename("minZ")]
+    min_z: i32,
+    #[rename("sizeX")]
+    size_x: i32,
+    #[rename("sizeY")]
+    size_y: i32,
+    palette: mocha_jvm::Array<McHolder>,
+    indices: mocha_jvm::Array<i32>,
+}
 
-    pub struct Fields {
-        #[rename("minX")]
-        min_x: i32,
-        #[rename("minY")]
-        min_y: i32,
-        #[rename("minZ")]
-        min_z: i32,
-        #[rename("sizeX")]
-        size_x: i32,
-        #[rename("sizeY")]
-        size_y: i32,
-        palette: Array<McHolder>,
-        indices: Array<i32>,
-    }
-
+#[mocha_class_impl]
+impl ChunkBiomeResolver {
     pub fn new(
         min_x: i32,
         min_y: i32,
         min_z: i32,
         size_x: i32,
         size_y: i32,
-        palette: Array<McHolder>,
-        indices: Array<i32>,
-    ) {
-        this.min_x = min_x;
-        this.min_y = min_y;
-        this.min_z = min_z;
-        this.size_x = size_x;
-        this.size_y = size_y;
-        this.palette = palette;
-        this.indices = indices;
+        palette: mocha_jvm::Array<McHolder>,
+        indices: mocha_jvm::Array<i32>,
+    ) -> Self {
+        Self {
+            min_x,
+            min_y,
+            min_z,
+            size_x,
+            size_y,
+            palette,
+            indices,
+        }
     }
 
     #[rename("getNoiseBiome")]
@@ -86,26 +88,27 @@ pub mod chunk_biome_resolver {
 /// Each query enters native code once: the six climate samplers and the flat
 /// BVH are resolved there, with the Java sampler used only as a fallback.
 #[mocha_class(ENGINE_POINT_BIOME_RESOLVER, implements = [McBiomeResolver])]
-pub mod point_biome_resolver {
-    use crate::bindings::mc::{
-        McBiomeResolver, McClimateSampler, McHolder, McMultiNoiseBiomeSource,
-    };
+#[derive(Clone, Copy)]
+pub struct PointBiomeResolver {
+    source: McMultiNoiseBiomeSource,
+    sampler: McClimateSampler,
+}
 
-    pub struct Fields {
-        source: McMultiNoiseBiomeSource,
-        sampler: McClimateSampler,
-    }
-
-    pub fn new(source: McMultiNoiseBiomeSource, sampler: McClimateSampler) {
-        this.source = source;
-        this.sampler = sampler;
+#[mocha_class_impl]
+impl PointBiomeResolver {
+    pub fn new(source: McMultiNoiseBiomeSource, sampler: McClimateSampler) -> Self {
+        Self { source, sampler }
     }
 
     #[rename("getNoiseBiome")]
     pub fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
-        let holder: McHolder =
-            super::resolve_point_biome_object(this.source, this.sampler, x, y, z);
-        holder
+        crate::modules::biome::resolve_point_biome_object(
+            self.source,
+            self.sampler,
+            x,
+            y,
+            z,
+        )
     }
 }
 

@@ -5,7 +5,7 @@
 //! `get_field_unchecked`, `call_method_unchecked`) — zero manual `jfieldID`
 //! or `jmethodID` boilerplate.
 
-use mocha_jvm::mocha_bind;
+use mocha_jvm::{Array, JvmObject, mocha_bind};
 
 pub use super::mc_worldgen::*;
 
@@ -16,7 +16,7 @@ pub use super::mc_worldgen::*;
 #[mocha_bind("net/minecraft/client/renderer/chunk/VisGraph")]
 pub trait McVisGraph {
     #[field("bitSet", descriptor = "Ljava/util/BitSet;")]
-    fn bit_set(&self) -> Object;
+    fn bit_set(&self) -> JvmObject;
 
     #[field("empty")]
     fn empty(&self) -> i32;
@@ -25,13 +25,13 @@ pub trait McVisGraph {
 #[mocha_bind("net/minecraft/client/renderer/chunk/VisibilitySet")]
 pub trait McVisibilitySet {
     #[ctor]
-    fn new() -> Object;
+    fn new() -> JvmObject;
 
     #[rename("setAll")]
     fn set_all(&self, visible: bool);
 
     #[field("data", descriptor = "Ljava/util/BitSet;")]
-    fn data(&self) -> Object;
+    fn data(&self) -> JvmObject;
 }
 
 // ---------------------------------------------------------------------------
@@ -83,16 +83,16 @@ pub trait McPalette {
     fn get_size(&self) -> i32;
 
     #[rename("valueFor")]
-    fn value_for(&self, id: i32) -> Object;
+    fn value_for(&self, id: i32) -> JvmObject;
 
     #[rename("idFor")]
-    fn id_for(&self, value: Object, resize: McPaletteResize) -> i32;
+    fn id_for(&self, value: JvmObject, resize: McPaletteResize) -> i32;
 }
 
 #[mocha_bind("net/minecraft/world/level/chunk/PalettedContainer$Data")]
 pub trait McPalettedContainerData {
     #[field("storage", descriptor = "Lnet/minecraft/util/BitStorage;")]
-    fn storage(&self) -> Object;
+    fn storage(&self) -> JvmObject;
 
     #[field("palette")]
     fn palette(&self) -> McPalette;
@@ -112,7 +112,7 @@ pub trait McPalettedContainer {
 
 #[mocha_bind(interface = "net/minecraft/world/level/chunk/PalettedContainer$CountConsumer")]
 pub trait McCountConsumer {
-    fn accept(&self, value: Object, count: i32);
+    fn accept(&self, value: JvmObject, count: i32);
 }
 
 // ---------------------------------------------------------------------------
@@ -121,10 +121,10 @@ pub trait McCountConsumer {
 
 #[mocha_bind("net/minecraft/world/level/ChunkPos")]
 pub trait McChunkPos {
-    #[field("x")]
+    #[rename("x")]
     fn x(&self) -> i32;
 
-    #[field("z")]
+    #[rename("z")]
     fn z(&self) -> i32;
 }
 
@@ -167,7 +167,7 @@ pub trait McChunkAccess {
         "sections",
         descriptor = "[Lnet/minecraft/world/level/chunk/LevelChunkSection;"
     )]
-    fn sections(&self) -> Array<Object>;
+    fn sections(&self) -> Array<JvmObject>;
 
     #[rename("getSection")]
     fn get_section(&self, index: i32) -> McLevelChunkSection;
@@ -212,10 +212,10 @@ pub trait McHeightmapTypes {
 #[mocha_bind("net/minecraft/world/level/levelgen/Heightmap")]
 pub trait McHeightmap {
     #[field("data", descriptor = "Lnet/minecraft/util/BitStorage;")]
-    fn data(&self) -> Object;
+    fn data(&self) -> JvmObject;
 
     #[field("isOpaque", descriptor = "Ljava/util/function/Predicate;")]
-    fn is_opaque(&self) -> Object;
+    fn is_opaque(&self) -> JvmObject;
 
     fn update(&self, x: i32, y: i32, z: i32, state: McBlockState) -> bool;
 }
@@ -230,7 +230,10 @@ pub trait McBlock {
 pub trait McProperty {}
 
 #[mocha_bind(interface = "java/lang/Comparable")]
-pub trait JavaComparable {}
+pub trait JavaComparable {
+    #[rename("compareTo")]
+    fn compare_to(&self, other: JvmObject) -> i32;
+}
 
 #[mocha_bind("net/minecraft/world/level/material/FluidState")]
 pub trait McFluidState {
@@ -268,7 +271,7 @@ pub trait McBlockState {
     fn get_value(&self, prop: McProperty) -> JavaComparable;
 
     #[rename("setValue")]
-    fn set_value(&self, prop: McProperty, value: JavaComparable) -> Object;
+    fn set_value(&self, prop: McProperty, value: JavaComparable) -> JvmObject;
 }
 
 #[mocha_bind("net/minecraft/world/level/lighting/ChunkSkyLightSources")]
@@ -277,7 +280,7 @@ pub trait McChunkSkyLightSources {
     fn min_y(&self) -> i32;
 
     #[field("heightmap", descriptor = "Lnet/minecraft/util/BitStorage;")]
-    fn heightmap(&self) -> Object;
+    fn heightmap(&self) -> JvmObject;
 }
 
 #[mocha_bind("net/minecraft/core/BlockPos$MutableBlockPos")]
@@ -395,7 +398,7 @@ pub trait McNoiseStackLayer {
         "noise",
         descriptor = "Lnet/minecraft/world/level/levelgen/synth/Noise;"
     )]
-    fn noise(&self) -> Object;
+    fn noise(&self) -> JvmObject;
     #[field("frequency")]
     fn frequency(&self) -> f64;
     #[field("amplitude")]
@@ -408,7 +411,7 @@ pub trait McNoiseStack {
         "layers",
         descriptor = "[Lnet/minecraft/world/level/levelgen/synth/NoiseStack$Layer;"
     )]
-    fn layers(&self) -> Array<Object>;
+    fn layers(&self) -> Array<JvmObject>;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/ScopedDensityBuffer")]
@@ -425,10 +428,10 @@ pub trait McSamplerContext {
     fn acquire_buffer(&self, vol: McDensityVolume) -> McScopedDensityBuffer;
 
     #[rename("getField")]
-    fn get_field(&self, key: McContextKey) -> Object;
+    fn get_field(&self, key: McContextKey) -> JvmObject;
 
     #[rename("getFieldOrDefault")]
-    fn get_field_or_default(&self, key: McContextKey, fallback: Object) -> Object;
+    fn get_field_or_default(&self, key: McContextKey, fallback: JvmObject) -> JvmObject;
 }
 
 #[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/DensitySampler")]
@@ -515,7 +518,7 @@ pub trait McSectionPos {
 #[mocha_bind("net/minecraft/core/BlockPos")]
 pub trait McBlockPos {
     #[ctor]
-    fn new(x: i32, y: i32, z: i32) -> Object;
+    fn new(x: i32, y: i32, z: i32) -> JvmObject;
 
     #[rename("getX")]
     fn get_x(&self) -> i32;
@@ -541,7 +544,7 @@ pub trait McRedstoneWireBlock {
         "POWER",
         descriptor = "Lnet/minecraft/world/level/block/state/properties/IntegerProperty;"
     )]
-    fn power_prop() -> Object;
+    fn power_prop() -> JvmObject;
 }
 
 #[mocha_bind("net/minecraft/world/level/redstone/RedstoneWireEvaluator")]
@@ -550,7 +553,7 @@ pub trait McRedstoneWireEvaluator {
         "wireBlock",
         descriptor = "Lnet/minecraft/world/level/block/RedstoneWireBlock;"
     )]
-    fn wire_block(&self) -> Object;
+    fn wire_block(&self) -> JvmObject;
 
     #[rename("getBlockSignal")]
     fn get_block_signal(&self, level: McLevel, pos: McBlockPos) -> i32;
@@ -578,7 +581,7 @@ pub trait McSectionCopy {
     fn section(&self) -> McPalettedContainer;
 
     #[field("blockEntities", descriptor = "Ljava/util/Map;")]
-    fn block_entities(&self) -> Object;
+    fn block_entities(&self) -> JvmObject;
 }
 
 #[mocha_bind("net/minecraft/client/renderer/chunk/RenderSectionRegion")]
@@ -587,7 +590,7 @@ pub trait McRenderSectionRegion {
         "sections",
         descriptor = "[Lnet/minecraft/client/renderer/chunk/SectionCopy;"
     )]
-    fn sections(&self) -> Array<Object>;
+    fn sections(&self) -> Array<JvmObject>;
 
     #[field("minSectionX")]
     fn min_section_x(&self) -> i32;
@@ -602,7 +605,7 @@ pub trait McRenderSectionRegion {
 #[mocha_bind("net/minecraft/client/renderer/chunk/SectionCompiler$Results")]
 pub trait McSectionCompilerResults {
     #[ctor]
-    fn new() -> Object;
+    fn new() -> JvmObject;
 
     #[field("visibilitySet")]
     fn visibility_set(&self) -> McVisibilitySet;
@@ -626,7 +629,7 @@ pub trait McClimateRTreeNode {
         "parameterSpace",
         descriptor = "[Lnet/minecraft/world/level/biome/Climate$Parameter;"
     )]
-    fn parameter_space(&self) -> Array<Object>;
+    fn parameter_space(&self) -> Array<JvmObject>;
 }
 
 #[mocha_bind("net/minecraft/world/level/biome/Climate$RTree$SubTree")]
@@ -635,13 +638,13 @@ pub trait McClimateRTreeSubTree {
         "children",
         descriptor = "[Lnet/minecraft/world/level/biome/Climate$RTree$Node;"
     )]
-    fn children(&self) -> Array<Object>;
+    fn children(&self) -> Array<JvmObject>;
 }
 
 #[mocha_bind("net/minecraft/world/level/biome/Climate$RTree$Leaf")]
 pub trait McClimateRTreeLeaf {
     #[field("value", descriptor = "Ljava/lang/Object;")]
-    fn value(&self) -> Object;
+    fn value(&self) -> JvmObject;
 }
 
 #[mocha_bind("net/minecraft/world/level/biome/Climate$RTree")]
@@ -842,7 +845,7 @@ pub trait McModelPolygon {
         "vertices",
         descriptor = "[Lnet/minecraft/client/model/geom/ModelPart$Vertex;"
     )]
-    fn vertices(&self) -> Array<Object>;
+    fn vertices(&self) -> Array<JvmObject>;
     fn normal(&self) -> JomlVector3fc;
 }
 
@@ -852,11 +855,11 @@ pub trait McModelCube {
         "polygons",
         descriptor = "[Lnet/minecraft/client/model/geom/ModelPart$Polygon;"
     )]
-    fn polygons(&self) -> Array<Object>;
+    fn polygons(&self) -> Array<JvmObject>;
 }
 
 #[mocha_bind("net/minecraft/client/model/geom/ModelPart")]
 pub trait McModelPart {
     #[field("cubes", descriptor = "Ljava/util/List;")]
-    fn cubes(&self) -> Object;
+    fn cubes(&self) -> JvmObject;
 }

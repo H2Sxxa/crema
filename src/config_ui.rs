@@ -4,13 +4,15 @@
 //! in-game Minecraft `Screen` via `crate::bindings::jdk` proxies.
 
 use mocha_jvm::jni::objects::JValue;
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_class, mocha_native};
+use mocha_jvm::{
+    Array, JvmObject, NativeContext, NativeError, mocha_class, mocha_class_impl, mocha_native,
+};
 
-use crate::bindings::jdk;
+use crate::bindings::jdk::{self, JInvocationHandler, JMethod, JavaSupplier};
 use crate::bindings::loaders::{
     FabricConfigScreenFactory, MODMENU_FACTORY_CLASS, NEOFORGE_CONFIG_FACTORY_CLASS,
 };
-use crate::package::{pkg, root};
+use crate::package::*;
 
 const CONFIG_UI: &str = pkg!("config/CremaConfigUi");
 const PROXY_HANDLER_CLASS: &str = pkg!("config/CremaConfigProxyHandler");
@@ -19,31 +21,32 @@ const FORGE_CONFIG_FACTORY_CLASS: &str =
     "net.minecraftforge.client.ConfigScreenHandler$ConfigScreenFactory";
 
 #[mocha_class(PROXY_HANDLER_CLASS, implements = [JInvocationHandler])]
-pub mod config_proxy_handler {
-    use crate::bindings::jdk::{JInvocationHandler, JMethod};
-    use mocha_jvm::{Array, Object};
+pub struct ConfigProxyHandler;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl ConfigProxyHandler {
+    pub fn new() -> Self {
+        Self
+    }
 
-    pub fn invoke(&self, _proxy: Object, method: JMethod, args: Array<Object>) -> Object {
-        super::handle_proxy_invoke(method, args)
+    pub fn invoke(&self, _proxy: JvmObject, method: JMethod, args: Array<JvmObject>) -> JvmObject {
+        crate::config_ui::handle_proxy_invoke(method, args)
     }
 }
 
 #[mocha_class(FORGE_SUPPLIER_CLASS, implements = [JavaSupplier])]
-pub mod forge_config_supplier {
-    use crate::bindings::jdk::JavaSupplier;
-    use mocha_jvm::Object;
+#[derive(Clone, Copy)]
+pub struct ForgeConfigSupplier {
+    value: JvmObject,
+}
 
-    pub struct Fields {
-        value: Object,
+#[mocha_class_impl]
+impl ForgeConfigSupplier {
+    pub fn new(value: JvmObject) -> Self {
+        Self { value }
     }
 
-    pub fn new(value: Object) {
-        self.value = value;
-    }
-
-    pub fn get(&self) -> Object {
+    pub fn get(&self) -> JvmObject {
         self.value
     }
 }

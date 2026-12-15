@@ -30,7 +30,7 @@ use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaModule;
 use crate::modules::beardifier::BeardifierData;
 use crate::modules::noise::{Vec3, VolumeGrid};
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::stats;
 
 const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");

@@ -1,7 +1,7 @@
 //! SpongePowered Mixin annotation & type bindings using upstream
 //! `#[mocha_annotation]` and `#[mocha_bind]`.
 
-use mocha_jvm::{mocha_annotation, mocha_bind};
+use mocha_jvm::{Array, JvmObject, mocha_annotation, mocha_bind};
 
 /// `@org.spongepowered.asm.mixin.Mixin` (`@Retention(RetentionPolicy.CLASS)`).
 #[mocha_annotation("org/spongepowered/asm/mixin/Mixin", invisible)]
@@ -59,7 +59,7 @@ pub trait CallbackInfo {
 #[mocha_bind("org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable")]
 pub trait CallbackInfoReturnable {
     #[rename("setReturnValue")]
-    fn set_return_value(&self, value: mocha_jvm::Object);
+    fn set_return_value(&self, value: JvmObject);
 }
 
 /// `org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin`.
@@ -82,11 +82,11 @@ pub trait JavaSet {}
 /// `java.util.List`.
 #[mocha_bind(interface = "java/util/List")]
 pub trait JavaList {
-    fn add(&self, item: Object) -> bool;
+    fn add(&self, item: JvmObject) -> bool;
     fn size(&self) -> i32;
-    fn get(&self, index: i32) -> Object;
-    fn set(&self, index: i32, elem: Object) -> Object;
-    fn remove(&self, index: i32) -> Object;
+    fn get(&self, index: i32) -> JvmObject;
+    fn set(&self, index: i32, elem: JvmObject) -> JvmObject;
+    fn remove(&self, index: i32) -> JvmObject;
 }
 
 /// `java.io.InputStream`.

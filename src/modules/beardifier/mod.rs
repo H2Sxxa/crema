@@ -19,7 +19,7 @@ use crate::bindings::mc::{
 };
 use crate::config::CremaConfig;
 use crate::modules::noise::VolumeGrid;
-use crate::package::{pkg, root};
+use crate::package::*;
 
 mod box_kernel;
 

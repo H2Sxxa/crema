@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaModule;
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::stats;
 
 use super::{NoiseScale, Vec3, VolumeGrid};

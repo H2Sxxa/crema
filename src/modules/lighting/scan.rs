@@ -21,7 +21,7 @@ use crate::bindings::mc::{
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
 use crate::modules::bitstorage::unpack_bit_storage;
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::stats;
 
 const ENGINE_LIGHTING: &str = pkg!("engine/LightingNative");

@@ -7,7 +7,7 @@ use mocha_jvm::{CachedClass, CachedMethodId, NativeError, mocha_bind};
 
 use super::jdk::{self, JavaObject};
 
-use crate::package::{pkg, root};
+use crate::package::*;
 
 // ---------------------------------------------------------------------------
 // Declarative Minecraft GUI class bindings (`#[mocha_bind]`)

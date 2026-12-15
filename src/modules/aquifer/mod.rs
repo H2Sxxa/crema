@@ -22,7 +22,7 @@ use crate::bindings::mc_worldgen::McNoiseBasedAquifer;
 use crate::config::CremaConfig;
 use crate::modules::density_vm;
 use crate::modules::density_vm::CompiledDag;
-use crate::package::{pkg, root};
+use crate::package::*;
 use sampler::AquiferSampler;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, Once, OnceLock};

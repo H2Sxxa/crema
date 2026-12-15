@@ -21,6 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     println!("cargo:rerun-if-changed=resources");
+    println!("cargo::rustc-check-cfg=cfg(mocha_runtime)");
 
     let source = manifest_dir.join("resources");
     let output = manifest_dir.join("target/generated-resources");

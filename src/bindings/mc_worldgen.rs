@@ -1,10 +1,10 @@
 //! Worldgen construction bindings: density router, sampler bounds, aquifers,
 //! and the fused `doFill` pipeline.
 
-use mocha_jvm::mocha_bind;
+use mocha_jvm::{Array, JvmObject, mocha_bind};
 
 use super::mc::{
-    McBlockState, McDensityBuffer, McDensitySampler, McDensityVolume, McSamplerContext,
+    McBlock, McBlockState, McDensityBuffer, McDensitySampler, McDensityVolume, McSamplerContext,
     McScopedDensityBuffer,
 };
 
@@ -14,7 +14,7 @@ use super::mc::{
 
 #[mocha_bind(interface = "net/minecraft/core/Holder")]
 pub trait McHolder {
-    fn value(&self) -> Object;
+    fn value(&self) -> JvmObject;
 }
 
 #[mocha_bind(interface = "net/minecraft/world/level/levelgen/densityfunction/DensityFunction")]
@@ -59,19 +59,19 @@ pub trait McDensitySamplerBound {
 #[mocha_bind("net/minecraft/world/level/levelgen/Beardifier")]
 pub trait McBeardifier {
     #[field("CONTEXT_KEY", descriptor = "Lnet/minecraft/util/context/ContextKey;")]
-    fn context_key() -> Object;
+    fn context_key() -> JvmObject;
 
     #[field(
         "affectedBox",
         descriptor = "Lnet/minecraft/world/level/levelgen/structure/BoundingBox;"
     )]
-    fn affected_box(&self) -> Object;
+    fn affected_box(&self) -> JvmObject;
 
     #[field("pieces", descriptor = "Ljava/util/List;")]
-    fn pieces(&self) -> Object;
+    fn pieces(&self) -> JvmObject;
 
     #[field("junctions", descriptor = "Ljava/util/List;")]
-    fn junctions(&self) -> Object;
+    fn junctions(&self) -> JvmObject;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/Beardifier$Rigid")]
@@ -80,13 +80,13 @@ pub trait McBeardifierRigid {
         "box",
         descriptor = "Lnet/minecraft/world/level/levelgen/structure/BoundingBox;"
     )]
-    fn rigid_box(&self) -> Object;
+    fn rigid_box(&self) -> JvmObject;
 
     #[field(
         "terrainAdjustment",
         descriptor = "Lnet/minecraft/world/level/levelgen/structure/TerrainAdjustment;"
     )]
-    fn terrain_adjustment(&self) -> Object;
+    fn terrain_adjustment(&self) -> JvmObject;
 
     #[field("groundLevelDelta")]
     fn ground_level_delta(&self) -> i32;
@@ -134,7 +134,7 @@ pub trait McJigsawJunction {
 #[mocha_bind("net/minecraft/world/level/levelgen/blending/Blender")]
 pub trait McBlender {
     #[field("CONTEXT_KEY", descriptor = "Lnet/minecraft/util/context/ContextKey;")]
-    fn context_key() -> Object;
+    fn context_key() -> JvmObject;
 
     #[rename("isEmpty")]
     fn is_empty(&self) -> bool;
@@ -222,7 +222,7 @@ pub trait McNoiseBasedAquifer {
         "aquiferCache",
         descriptor = "[Lnet/minecraft/world/level/levelgen/Aquifer$FluidStatus;"
     )]
-    fn aquifer_cache(&self) -> Array<Object>;
+    fn aquifer_cache(&self) -> Array<JvmObject>;
 }
 
 #[mocha_bind(

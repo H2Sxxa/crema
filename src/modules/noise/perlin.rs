@@ -5,7 +5,7 @@ use rayon::prelude::*;
 
 use crate::buffer::with_direct_bytes_mut;
 use crate::config::CremaModule;
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::stats;
 
 use super::Vec3;

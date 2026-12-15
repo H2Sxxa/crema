@@ -13,8 +13,8 @@ use flate2::{
 };
 use mocha_jvm::jni::objects::{GlobalRef, JByteArray, JObject, JValue};
 use mocha_jvm::{
-    IdentityCache, JvmObject, NativeContext, NativeError, mocha_class, mocha_native,
-    with_array_critical,
+    IdentityCache, JvmObject, NativeContext, NativeError, mocha_class, mocha_class_impl,
+    mocha_native, with_array_critical,
 };
 
 use crate::bindings::jdk::{JavaByteArrayOutputStream, JavaInputStream, JavaOutputStream};
@@ -22,7 +22,7 @@ use crate::bindings::mc::McRegionFileVersion;
 use crate::bindings::mixin::{McCompressionEncoder, NettyByteBuf};
 use crate::buffer::{with_direct_bytes, with_direct_bytes_mut};
 use crate::config::CremaModule;
-use crate::package::{pkg, root};
+use crate::package::*;
 
 const ENGINE_COMPRESSION: &str = pkg!("engine/CompressionNative");
 const ENGINE_DEFLATE_STREAM: &str = pkg!("engine/CremaDeflateOutputStream");
@@ -541,9 +541,14 @@ pub fn decompress_region_input_stream(
 /// NBT bytes with zero JNI calls per `write()`, then compresses the entire
 /// chunk in one `zlib-rs` SIMD pass on `close()`.
 #[mocha_class(ENGINE_DEFLATE_STREAM, extends = JavaByteArrayOutputStream)]
-pub mod crema_deflate_output_stream {
+pub struct CremaDeflateOutputStream;
+
+#[mocha_class_impl]
+impl CremaDeflateOutputStream {
     #[super_args(1)]
-    pub fn new(initial_size: i32) {}
+    pub fn new(_initial_size: i32) -> Self {
+        Self
+    }
 
     pub fn close(&self) {
         crate::modules::compression::finish_deflate_stream(self);

@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use mocha_jvm::jni::objects::{JByteArray, JValue};
 use mocha_jvm::{NativeContext, mocha_native};
 
-use crate::package::{pkg, root};
+use crate::package::*;
 
 const CORE_NATIVE: &str = pkg!("core/CremaNative");
 

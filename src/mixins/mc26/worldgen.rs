@@ -1,20 +1,38 @@
 //! MC 26.x terrain worldgen & noise Mixins (DensityBuffer, DensityDAG, NoiseStack, Noise, Interpolated).
 
-use mocha_jvm::mocha_class;
+use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
-use crate::package::{pkg, root};
+use crate::bindings::jdk::{JavaInteger, JavaMath, JavaSystem};
+use crate::bindings::mc::{
+    McBlock, McBlockState, McChunkAccess, McClimateSampler, McDensityBuffer, McDensitySampler,
+    McDensitySamplerBound, McDensityVolume, McFluidState, McHeightmap, McHeightmapTypes,
+    McInterpolatedSampler, McLevelChunkSection, McMutableBlockPos, McPerlinNoise,
+    McSamplerContext, McScopedDensityBuffer, McSmearedPerlinNoise,
+};
+use crate::bindings::mc_worldgen::{
+    McAquifer, McBlocks, McDensityFunction, McDensitySamplerSet, McHolder,
+    McNoiseBasedChunkGenerator, McNoiseChunk, McNoiseGeneratorSettings, McNoiseRouter,
+    McSharedConstants,
+};
+use crate::bindings::mixin::{
+    At, AtTarget, CallbackInfo, CallbackInfoReturnable, Inject, Mc26DensityBuffer,
+    Mc26DensityVolume, Mc26SamplerContext, Mixin, Redirect,
+};
+use crate::config::CremaConfig;
+use crate::modules::{aquifer, beardifier, biome, density_vm, noise};
+use crate::package::*;
 
 #[mocha_class(pkg!("mixin/mc26/AquiferMixin"))]
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.Aquifer$NoiseBasedAquifer"],
 })]
-pub mod mc26_aquifer_mixin {
-    use crate::bindings::jdk::JavaInteger;
-    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::aquifer;
+pub struct Mc26AquiferMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26AquiferMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["maxSurfaceLevel(IIII)I"],
@@ -41,14 +59,10 @@ pub mod mc26_aquifer_mixin {
 }
 
 #[mocha_class(pkg!("engine/NativeAquiferFill"))]
-pub mod native_aquifer_fill {
-    use crate::bindings::mc::{
-        McBlock, McBlockState, McChunkAccess, McFluidState, McHeightmap, McHeightmapTypes,
-        McLevelChunkSection, McMutableBlockPos,
-    };
-    use crate::bindings::mc_worldgen::McBlocks;
-    use mocha_jvm::Array;
+pub struct NativeAquiferFill;
 
+#[mocha_class_impl]
+impl NativeAquiferFill {
     /// Replays the vanilla `doFill` write loop from a buffer of substance codes.
     ///
     /// Code layout: low two bits select `defaultBlock`/`air`/`water`/`lava`,
@@ -76,14 +90,13 @@ pub mod native_aquifer_fill {
             chunk,
             McHeightmapTypes::world_surface_wg(),
         );
-        if ocean == null || surface == null {
+        if ocean == JvmObject::null() || surface == JvmObject::null() {
             return false;
         }
         let air: McBlockState = McBlock::default_block_state(McBlocks::air());
         let water: McBlockState = McBlock::default_block_state(McBlocks::water());
         let lava: McBlockState = McBlock::default_block_state(McBlocks::lava());
-        let mut pos: McMutableBlockPos =
-            construct("net/minecraft/core/BlockPos$MutableBlockPos", "()V");
+        let mut pos: McMutableBlockPos = McMutableBlockPos::new();
         let mut iz: i32 = 0;
         while iz < size_z {
             let z: i32 = min_z + iz;
@@ -91,7 +104,7 @@ pub mod native_aquifer_fill {
             while ix < size_x {
                 let x: i32 = min_x + ix;
                 let mut cached_section_y: i32 = 2147483647;
-                let mut section: McLevelChunkSection = null;
+                let mut section: JvmObject = JvmObject::null();
                 let mut iy: i32 = size_y - 1;
                 while iy >= 0 {
                     let y: i32 = min_y + iy;
@@ -149,22 +162,13 @@ pub mod native_aquifer_fill {
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator"],
 })]
-pub mod mc26_aquifer_fill_mixin {
-    use crate::bindings::mc::{
-        McBlockState, McChunkAccess, McDensityBuffer, McDensitySamplerBound, McDensityVolume,
-        McScopedDensityBuffer,
-    };
-    use crate::bindings::mc_worldgen::{
-        McAquifer, McDensityFunction, McDensitySamplerSet, McHolder, McNoiseBasedChunkGenerator,
-        McNoiseChunk, McNoiseGeneratorSettings, McNoiseRouter, McSharedConstants,
-    };
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::aquifer;
-    use mocha_jvm::Array;
-    use mocha_jvm::Object;
+pub struct Mc26AquiferFillMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26AquiferFillMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["doFill(Lnet/minecraft/world/level/levelgen/NoiseChunk;Lnet/minecraft/world/level/chunk/ChunkAccess;)V"],
@@ -189,17 +193,16 @@ pub mod mc26_aquifer_fill_mixin {
                 && McDensityVolume::get_step_z(volume) == 1
             {
                 let holder: McHolder = McNoiseBasedChunkGenerator::settings(self);
-                let settings: McNoiseGeneratorSettings =
-                    McHolder::value(holder) as McNoiseGeneratorSettings;
+                let settings: McNoiseGeneratorSettings = McHolder::value(holder);
                 let router: McNoiseRouter = McNoiseGeneratorSettings::noise_router(settings);
                 let final_density: McDensityFunction = McNoiseRouter::final_density(router);
                 let samplers: McDensitySamplerSet = McNoiseChunk::caching_samplers(noise_chunk);
                 let bound: McDensitySamplerBound =
                     McDensitySamplerSet::get(samplers, final_density);
-                if bound != null {
+                if bound != JvmObject::null() {
                     let scoped: McScopedDensityBuffer =
                         McDensitySamplerBound::sample_volume_scoped(bound, volume);
-                    if scoped != null {
+                    if scoped != JvmObject::null() {
                         let values: Array<f32> = McDensityBuffer::crema_values(scoped);
                         let aquifer_obj: McAquifer = McNoiseChunk::aquifer(noise_chunk);
                         let min_x: i32 = McDensityVolume::get_min_x(volume);
@@ -221,7 +224,7 @@ pub mod mc26_aquifer_fill_mixin {
                         if result == 0 {
                             let default_block: McBlockState =
                                 McNoiseGeneratorSettings::default_block(settings);
-                            let filled: bool = super::native_aquifer_fill::fill(
+                            let filled: bool = NativeAquiferFill::fill(
                                 chunk,
                                 values,
                                 min_x,
@@ -250,12 +253,13 @@ pub mod mc26_aquifer_fill_mixin {
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensityBuffer"],
 })]
-pub mod mc26_density_buffer_mixin {
-    use crate::bindings::mc::McDensityBuffer;
-    use crate::bindings::mixin::Mixin;
-    use mocha_jvm::Array;
+pub struct Mc26DensityBufferMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26DensityBufferMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[rename("crema$values")]
     pub fn crema_values(&self) -> Array<f32> {
@@ -267,19 +271,13 @@ pub mod mc26_density_buffer_mixin {
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensitySampler$Bound"],
 })]
-pub mod mc26_density_dag_mixin {
-    use crate::bindings::jdk::JavaSystem;
-    use crate::bindings::mc::{
-        McDensityBuffer, McDensitySampler, McDensitySamplerBound, McDensityVolume,
-    };
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, Mc26DensityBuffer, Mc26DensityVolume, Mixin,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::density_vm;
-    use mocha_jvm::Array;
+pub struct Mc26DensityDagMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26DensityDagMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["sampleVolume(Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)V"],
@@ -349,13 +347,13 @@ pub mod mc26_density_dag_mixin {
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.DensitySampler$Bound"],
 })]
-pub mod mc26_density_sampler_point_mixin {
-    use crate::bindings::mc::{McDensitySampler, McSamplerContext};
-    use crate::bindings::mixin::{AtTarget, Mixin, Redirect};
-    use crate::config::CremaConfig;
-    use crate::modules::density_vm;
+pub struct Mc26DensitySamplerPointMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26DensitySamplerPointMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Redirect {
         method: &["sampleValue(III)F"],
@@ -375,7 +373,8 @@ pub mod mc26_density_sampler_point_mixin {
     ) -> f32 {
         if CremaConfig::master_enabled() {
             if CremaConfig::noise_enabled() {
-                let value: f32 = density_vm::eval_density_sampler_point(sampler, context, x, y, z);
+                let value: f32 =
+                    density_vm::eval_density_sampler_point(sampler, context, x, y, z);
                 if value == value {
                     return value;
                 }
@@ -389,14 +388,13 @@ pub mod mc26_density_sampler_point_mixin {
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.Beardifier"],
 })]
-pub mod mc26_beardifier_mixin {
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, Mc26DensityBuffer, Mc26DensityVolume, Mc26SamplerContext, Mixin,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::beardifier;
+pub struct Mc26BeardifierMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26BeardifierMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["sampleVolume(Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)V"],
@@ -429,14 +427,13 @@ pub mod mc26_beardifier_mixin {
         "net.minecraft.world.level.levelgen.synth.NoiseStack$SmearedPerlin",
     ],
 })]
-pub mod mc26_noise_stack_mixin {
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, Mc26DensityBuffer, Mc26DensityVolume, Mixin,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::noise;
+pub struct Mc26NoiseStackMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26NoiseStackMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["addToVolume(Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;DDF)V"],
@@ -466,18 +463,16 @@ pub mod mc26_noise_stack_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/SmearedPerlinNoiseMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.levelgen.synth.SmearedPerlinNoise"] })]
-pub mod mc26_smeared_noise_mixin {
-    use crate::bindings::mc::{
-        McDensityBuffer, McDensityVolume, McPerlinNoise, McSmearedPerlinNoise,
-    };
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, Mc26DensityBuffer, Mc26DensityVolume, Mixin,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::noise;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.levelgen.synth.SmearedPerlinNoise"]
+})]
+pub struct Mc26SmearedNoiseMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26SmearedNoiseMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["addToVolume(Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;DDF)V"],
@@ -524,16 +519,16 @@ pub mod mc26_smeared_noise_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/NoiseMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.levelgen.synth.PerlinNoise"] })]
-pub mod mc26_noise_mixin {
-    use crate::bindings::mc::{McDensityBuffer, McDensityVolume, McPerlinNoise};
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, Mc26DensityBuffer, Mc26DensityVolume, Mixin,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::noise;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.levelgen.synth.PerlinNoise"]
+})]
+pub struct Mc26NoiseMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26NoiseMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["addToVolume(Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;DDF)V"],
@@ -582,19 +577,13 @@ pub mod mc26_noise_mixin {
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.densityfunction.op.InterpolatedFunction$Sampler"],
 })]
-pub mod mc26_interpolated_sampler_mixin {
-    use crate::bindings::jdk::JavaMath;
-    use crate::bindings::mc::{
-        McDensityBuffer, McDensitySampler, McDensityVolume, McInterpolatedSampler,
-        McSamplerContext, McScopedDensityBuffer,
-    };
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, Mc26DensityBuffer, Mc26DensityVolume, Mc26SamplerContext, Mixin,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::noise;
+pub struct Mc26InterpolatedSamplerMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26InterpolatedSamplerMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["sampleWithBlockStep(Lnet/minecraft/world/level/levelgen/densityfunction/SamplerContext;Lnet/minecraft/world/level/levelgen/densityfunction/DensityBuffer;Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;)V"],
@@ -645,22 +634,12 @@ pub mod mc26_interpolated_sampler_mixin {
                     let c_min_y: i32 = min_cy * cell_y;
                     let c_min_z: i32 = min_cz * cell_xz;
 
-                    let coarse_vol: McDensityVolume = construct(
-                        "net/minecraft/world/level/levelgen/densityfunction/DensityVolume",
-                        "(IIIIIIIII)V",
-                        c_sx,
-                        c_sy,
-                        c_sz,
-                        c_min_x,
-                        c_min_y,
-                        c_min_z,
-                        cell_xz,
-                        cell_y,
-                        cell_xz,
+                    let coarse_vol: McDensityVolume = McDensityVolume::new(
+                        c_sx, c_sy, c_sz, c_min_x, c_min_y, c_min_z, cell_xz, cell_y, cell_xz,
                     );
                     let coarse_buf: McScopedDensityBuffer =
                         McSamplerContext::acquire_buffer(s_ctx, coarse_vol);
-                    if coarse_buf != null {
+                    if coarse_buf != JvmObject::null() {
                         let input: McDensitySampler = McInterpolatedSampler::get_input(self);
                         McDensitySampler::sample_volume(input, s_ctx, coarse_buf, coarse_vol);
                         let ok: bool = noise::trilinear_interpolate_raw(
@@ -693,15 +672,16 @@ pub mod mc26_interpolated_sampler_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/MultiNoiseBiomeSourceMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.biome.MultiNoiseBiomeSource"] })]
-pub mod mc26_biome_source_mixin {
-    use crate::bindings::mc::McClimateSampler;
-    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::biome;
-    use mocha_jvm::Object;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.biome.MultiNoiseBiomeSource"]
+})]
+pub struct Mc26BiomeSourceMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26BiomeSourceMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["createResolver(Lnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/world/level/biome/BiomeResolver;"],
@@ -716,8 +696,8 @@ pub mod mc26_biome_source_mixin {
     ) {
         if CremaConfig::master_enabled() {
             if CremaConfig::biome_enabled() {
-                let resolver: Object = biome::create_point_biome_resolver_object(self, sampler);
-                if resolver != null {
+                let resolver: JvmObject = biome::create_point_biome_resolver_object(self, sampler);
+                if resolver != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, resolver);
                 }
             }
@@ -743,10 +723,10 @@ pub mod mc26_biome_source_mixin {
     ) {
         if CremaConfig::master_enabled() {
             if CremaConfig::biome_enabled() {
-                let resolver: Object = biome::create_chunk_biome_resolver_object(
+                let resolver: JvmObject = biome::create_chunk_biome_resolver_object(
                     self, sampler, min_x, min_y, min_z, size_x, size_y, size_z,
                 );
-                if resolver != null {
+                if resolver != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, resolver);
                 }
             }

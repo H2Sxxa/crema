@@ -32,8 +32,11 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 | **VisGraph & Section Meshing** | `meshing_enabled` | 0-JNI FFM + 64-bit BFS | Bitwise `VisGraph` flood-fill & empty/buried section fast-path | Original |
 | **Hi-Z Occlusion Culling** | `occlusion_enabled` | 0-JNI FFM + AVX2 3-Level Hi-Z | Cached conservative software Voxel Hi-Z frustum culling (`SectionOcclusionGraphMixin`) | Original (Hi-Z) |
 | **HUD Overlay** | `hud_overlay_enabled` | Pure JVM bytecode (1 Hz refresh) | Compact top-left live stats card (`false` by default) | Original |
+| **Worldgen Phase Scheduler** (opt-in) | `scheduler_enabled` | Dedicated JVM executor + phase redirect | Restart-scoped offload of `BIOMES`/`TERRAIN` onto a private worker pool; vanilla keeps the dependency graph, futures, and all later cross-chunk phases | Original |
 
 > `trace_enabled = true` in `config/crema.toml` enables verbose trace/diagnostics across Crema, including DensityDAG compile/volume stats and Biome BVH compile stats. It is `false` by default; when disabled, trace counters and logs are skipped entirely.
+
+> `scheduler_enabled` and `scheduler_threads` are restart-scoped. `scheduler_threads = 0` selects half the logical cores, clamped to `2..=8`.
 
 ## Universal Loader Support
 

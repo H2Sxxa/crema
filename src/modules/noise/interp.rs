@@ -4,7 +4,7 @@ use mocha_jvm::mocha_native;
 use rayon::prelude::*;
 
 use crate::config::CremaModule;
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::stats;
 
 use super::perlin::lerp_f32;

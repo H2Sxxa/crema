@@ -1,18 +1,25 @@
 //! Fabric 1.20.x–1.21.x (Intermediary) Mixin classes (io.github.h2sxxa.crema.mixin.intermediary.*).
 
-use mocha_jvm::mocha_class;
+use mocha_jvm::{Array, mocha_class, mocha_class_impl};
 
-use crate::package::{pkg, root};
+use crate::bindings::mc_gui::{FabricDrawContext, FabricRenderTickCounter};
+use crate::bindings::mixin::{
+    At, CallbackInfo, Inject, Mixin, NettyByteBuf, NettyChannelHandlerContext,
+};
+use crate::config::CremaConfig;
+use crate::config_screen;
+use crate::modules::{bitstorage, compression};
+use crate::package::*;
 
 #[mocha_class(pkg!("mixin/intermediary/BitStorageMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.class_3508"] })]
-pub mod intermediary_bitstorage_mixin {
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::bitstorage;
-    use mocha_jvm::Array;
+pub struct IntermediaryBitStorageMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl IntermediaryBitStorageMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["method_39892([I)V"],
@@ -33,14 +40,13 @@ pub mod intermediary_bitstorage_mixin {
 
 #[mocha_class(pkg!("mixin/intermediary/CompressionMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.class_2532"] })]
-pub mod intermediary_compression_mixin {
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, Mixin, NettyByteBuf, NettyChannelHandlerContext,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::compression;
+pub struct IntermediaryCompressionMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl IntermediaryCompressionMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["encode(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Lio/netty/buffer/ByteBuf;)V"],
@@ -67,13 +73,13 @@ pub mod intermediary_compression_mixin {
 
 #[mocha_class(pkg!("mixin/intermediary/HudOverlayMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.class_329"] })]
-pub mod intermediary_hud_overlay_mixin {
-    use crate::bindings::mc_gui::{FabricDrawContext, FabricRenderTickCounter};
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::config_screen;
+pub struct IntermediaryHudOverlayMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl IntermediaryHudOverlayMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["method_1753(Lnet/minecraft/class_332;Lnet/minecraft/class_9779;)V"],

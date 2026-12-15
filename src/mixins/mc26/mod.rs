@@ -3,7 +3,6 @@
 pub mod chunk;
 pub mod client;
 pub mod lighting;
-pub mod scheduler;
 pub mod worldgen;
 
 pub use chunk::*;

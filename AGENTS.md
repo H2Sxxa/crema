@@ -11,6 +11,7 @@ It is written in Rust 100%.
 3. Dont changes the vanilla behaviors and make sure the compatibility with other mods is well.
 4. Always finding a better algorithm to improve the performance instead of just rewriting in rust from vanilla or other performance mods.
 5. Never use `allow(xxx)` when there is a equivalent(no performance drop but make code clear) alternative.
+6. Write `#[mocha_bind]` yourself instead of using bindgen.
 
 ## Testing & Benchmark
 

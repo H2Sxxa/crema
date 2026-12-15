@@ -22,7 +22,7 @@ use crate::bindings::mc::{
 
 use crate::buffer::{read_i64_ne, with_direct_bytes, with_direct_bytes_mut, write_i32_ne};
 use crate::config::CremaModule;
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::stats;
 
 const ENGINE_BITSTORAGE: &str = pkg!("engine/BitStorageNative");

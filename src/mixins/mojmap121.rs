@@ -1,19 +1,27 @@
 //! NeoForge 1.21.x (Mojmap) Mixin classes (io.github.h2sxxa.crema.mixin.mojmap121.*).
 
-use mocha_jvm::mocha_class;
+use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
-use crate::package::{pkg, root};
+use crate::bindings::mc::McSimpleBitStorage;
+use crate::bindings::mc_gui::{MojmapDeltaTracker, MojmapGuiGraphics};
+use crate::bindings::mixin::{
+    At, CallbackInfo, CallbackInfoReturnable, Inject, JavaBiConsumer, JavaInputStream, Mixin,
+    MojmapBitStorage, MojmapCountConsumer, MojmapPalette, NettyByteBuf, NettyChannelHandlerContext,
+};
+use crate::config::CremaConfig;
+use crate::config_screen;
+use crate::modules::{bitstorage, compression, lighting, meshing};
+use crate::package::*;
 
 #[mocha_class(pkg!("mixin/mojmap121/BitStorageMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.util.SimpleBitStorage"] })]
-pub mod mojmap121_bitstorage_mixin {
-    use crate::bindings::mc::McSimpleBitStorage;
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::bitstorage;
-    use mocha_jvm::Array;
+pub struct Mojmap121BitStorageMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mojmap121BitStorageMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["unpack([I)V"],
@@ -38,13 +46,16 @@ pub mod mojmap121_bitstorage_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mojmap121/PalettedContainerCountMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
-pub mod mojmap121_paletted_count_mixin {
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin, MojmapCountConsumer};
-    use crate::config::CremaConfig;
-    use crate::modules::bitstorage;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.chunk.PalettedContainer"]
+})]
+pub struct Mojmap121PalettedCountMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mojmap121PalettedCountMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["count(Lnet/minecraft/world/level/chunk/PalettedContainer$CountConsumer;)V"],
@@ -64,16 +75,16 @@ pub mod mojmap121_paletted_count_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mojmap121/PalettedReencodeMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.PalettedContainer"] })]
-pub mod mojmap121_paletted_reencode_mixin {
-    use crate::bindings::mixin::{
-        At, CallbackInfoReturnable, Inject, Mixin, MojmapBitStorage, MojmapPalette,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::bitstorage;
-    use mocha_jvm::Object;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.chunk.PalettedContainer"]
+})]
+pub struct Mojmap121PalettedReencodeMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mojmap121PalettedReencodeMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["reencodeContents(Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;Lnet/minecraft/world/level/chunk/Palette;)[I"],
@@ -89,12 +100,12 @@ pub mod mojmap121_paletted_reencode_mixin {
     ) {
         if CremaConfig::master_enabled() {
             if CremaConfig::bitstorage_enabled() {
-                let remapped: Object = bitstorage::reencode_paletted_contents_object(
+                let remapped: JvmObject = bitstorage::reencode_paletted_contents_object(
                     storage,
                     old_palette,
                     new_palette,
                 );
-                if remapped != null {
+                if remapped != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, remapped);
                 }
             }
@@ -103,15 +114,16 @@ pub mod mojmap121_paletted_reencode_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mojmap121/CompressionMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.network.CompressionEncoder"] })]
-pub mod mojmap121_compression_mixin {
-    use crate::bindings::mixin::{
-        At, CallbackInfo, Inject, Mixin, NettyByteBuf, NettyChannelHandlerContext,
-    };
-    use crate::config::CremaConfig;
-    use crate::modules::compression;
+#[annotate(Mixin {
+    targets: &["net.minecraft.network.CompressionEncoder"]
+})]
+pub struct Mojmap121CompressionMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mojmap121CompressionMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["encode(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Lio/netty/buffer/ByteBuf;)V"],
@@ -137,14 +149,16 @@ pub mod mojmap121_compression_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mojmap121/RegionDecompressMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"] })]
-pub mod mojmap121_region_decompress_mixin {
-    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, JavaInputStream, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::compression;
-    use mocha_jvm::Object;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.chunk.storage.RegionFileVersion"]
+})]
+pub struct Mojmap121RegionDecompressMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mojmap121RegionDecompressMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["wrap(Ljava/io/InputStream;)Ljava/io/InputStream;"],
@@ -155,8 +169,9 @@ pub mod mojmap121_region_decompress_mixin {
     pub fn crema_wrap_input(&self, raw_in: JavaInputStream, cir: CallbackInfoReturnable) {
         if CremaConfig::master_enabled() {
             if CremaConfig::compression_enabled() {
-                let fast_stream: Object = compression::decompress_region_input_stream(self, raw_in);
-                if fast_stream != null {
+                let fast_stream: JvmObject =
+                    compression::decompress_region_input_stream(self, raw_in);
+                if fast_stream != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, fast_stream);
                 }
             }
@@ -165,13 +180,16 @@ pub mod mojmap121_region_decompress_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mojmap121/LightSourceScanMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
-pub mod mojmap121_light_scan_mixin {
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, JavaBiConsumer, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::lighting;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.chunk.ChunkAccess"]
+})]
+pub struct Mojmap121LightSourceScanMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mojmap121LightSourceScanMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["findBlockLightSources(Ljava/util/function/BiConsumer;)V"],
@@ -191,14 +209,16 @@ pub mod mojmap121_light_scan_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mojmap121/VisGraphMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.client.renderer.chunk.VisGraph"] })]
-pub mod mojmap121_vis_graph_mixin {
-    use crate::bindings::mixin::{At, CallbackInfoReturnable, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::meshing;
-    use mocha_jvm::Object;
+#[annotate(Mixin {
+    targets: &["net.minecraft.client.renderer.chunk.VisGraph"]
+})]
+pub struct Mojmap121VisGraphMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mojmap121VisGraphMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["resolve()Lnet/minecraft/client/renderer/chunk/VisibilitySet;"],
@@ -209,8 +229,8 @@ pub mod mojmap121_vis_graph_mixin {
     pub fn crema_resolve_vis_graph(&self, cir: CallbackInfoReturnable) {
         if CremaConfig::master_enabled() {
             if CremaConfig::meshing_enabled() {
-                let result: Object = meshing::resolve_vis_graph_object(self);
-                if result != null {
+                let result: JvmObject = meshing::resolve_vis_graph_object(self);
+                if result != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, result);
                 }
             }
@@ -220,13 +240,13 @@ pub mod mojmap121_vis_graph_mixin {
 
 #[mocha_class(pkg!("mixin/mojmap121/HudOverlayMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.client.gui.Gui"] })]
-pub mod mojmap121_hud_overlay_mixin {
-    use crate::bindings::mc_gui::{MojmapDeltaTracker, MojmapGuiGraphics};
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::config_screen;
+pub struct Mojmap121HudOverlayMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mojmap121HudOverlayMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["render(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V"],

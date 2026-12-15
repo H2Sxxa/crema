@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use mocha_jvm::mocha_shared;
 
-use crate::package::{pkg, root};
+use crate::package::*;
 
 /// Zero-JNI off-heap counters readable from JVM bytecode or in-game HUD/Config UI.
 #[mocha_shared(class = pkg!("core/CremaStats"))]

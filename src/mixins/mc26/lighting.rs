@@ -1,17 +1,27 @@
 //! MC 26.x lighting scanner, sky-light heightmap & block-light relaxation Mixins.
 
-use mocha_jvm::mocha_class;
+use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
-use crate::package::{pkg, root};
+use crate::bindings::mc::{
+    McBitStorage, McBlockState, McChunkAccess, McChunkPos, McChunkSkyLightSources,
+    McLevelChunkSection, McPalette, McPalettedContainer,
+};
+use crate::bindings::mixin::{At, CallbackInfo, Inject, JavaBiConsumer, Mixin};
+use crate::config::CremaConfig;
+use crate::modules::lighting;
+use crate::package::*;
 
 #[mocha_class(pkg!("mixin/mc26/LightSourceScanMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.chunk.ChunkAccess"] })]
-pub mod mc26_light_scan_mixin {
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, JavaBiConsumer, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::lighting;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.chunk.ChunkAccess"]
+})]
+pub struct Mc26LightSourceScanMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26LightSourceScanMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["findBlockLightSources(Ljava/util/function/BiConsumer;)V"],
@@ -31,25 +41,21 @@ pub mod mc26_light_scan_mixin {
 }
 
 #[mocha_class(pkg!("engine/CremaSkyLightHelper"))]
-pub mod mc26_sky_light_helper {
-    use crate::bindings::mc::{
-        McBitStorage, McBlockState, McChunkAccess, McLevelChunkSection, McPalette,
-        McPalettedContainer,
-    };
-    use crate::modules::lighting;
-    use mocha_jvm::{Array, Object};
+pub struct Mc26SkyLightHelper;
 
+#[mocha_class_impl]
+impl Mc26SkyLightHelper {
     /// Zero-JNI sky-light heightmap fill:
     /// - Skips `hasOnlyAir()` sections in 1 cycle.
     /// - Classifies section palettes in pure C2-inlined JVM bytecode into four 64-bit masks
     ///   (`m0..m3`), bailing out immediately with zero JNI cost on partial-shape occluders.
     /// - Crosses to Rust only via 0-JNI Panama FFM (`critical(true)`) to unpack bit storage
     ///   and resolve all 256 columns in thread-local L1 scratch, then packs `heightmap.data`.
-    pub fn fill_from(min_y: i32, hm_obj: Object, chunk: McChunkAccess) -> bool {
-        if hm_obj == null {
+    pub fn fill_from(min_y: i32, hm_obj: JvmObject, chunk: McChunkAccess) -> bool {
+        if hm_obj == JvmObject::null() {
             return false;
         }
-        let hm: McBitStorage = hm_obj as McBitStorage;
+        let hm: McBitStorage = hm_obj.cast::<McBitStorage>();
         let hm_bits: i32 = McBitStorage::get_bits(hm);
         if hm_bits < 1 {
             return false;
@@ -61,7 +67,7 @@ pub mod mc26_sky_light_helper {
             return false;
         }
         let hm_raw: Array<i64> = McBitStorage::get_raw(hm);
-        if hm_raw == null {
+        if hm_raw == JvmObject::null() {
             return false;
         }
         let sec_count: i32 = McChunkAccess::get_sections_count(chunk);
@@ -75,14 +81,16 @@ pub mod mc26_sky_light_helper {
                 sec_idx = -1;
             } else {
                 let sec: McLevelChunkSection = McChunkAccess::get_section(chunk, sec_idx);
-                if sec != null {
+                if sec != JvmObject::null() {
                     if !McLevelChunkSection::has_only_air(sec) {
-                        let states: McPalettedContainer = McLevelChunkSection::get_states(sec);
-                        if states != null {
+                        let states: McPalettedContainer =
+                            McLevelChunkSection::get_states(sec);
+                        if states != JvmObject::null() {
                             let pal: McPalette = McPalettedContainer::crema_palette(states);
-                            let storage: McBitStorage = McPalettedContainer::crema_storage(states);
-                            if pal != null {
-                                if storage != null {
+                            let storage: McBitStorage =
+                                McPalettedContainer::crema_storage(states);
+                            if pal != JvmObject::null() {
+                                if storage != JvmObject::null() {
                                     let pal_size: i32 = McPalette::get_size(pal);
                                     if pal_size <= 0 {
                                         return false;
@@ -96,9 +104,9 @@ pub mod mc26_sky_light_helper {
                                     let mut m3: i64 = 0i64;
                                     let mut pid: i32 = 0;
                                     while pid < pal_size {
-                                        let st_obj: Object = McPalette::value_for(pal, pid);
-                                        if st_obj != null {
-                                            let st: McBlockState = st_obj as McBlockState;
+                                        let st_obj: JvmObject = McPalette::value_for(pal, pid);
+                                        if st_obj != JvmObject::null() {
+                                            let st: McBlockState = st_obj.cast::<McBlockState>();
                                             if McBlockState::use_shape_for_light_occlusion(st) {
                                                 return false;
                                             }
@@ -129,9 +137,10 @@ pub mod mc26_sky_light_helper {
                                         if bits == 0 {
                                             if pal_size == 1 {
                                                 if (m0 & 1i64) != 0i64 {
-                                                    remaining = lighting::sky_light_fill_solid_raw(
-                                                        base_y + 16,
-                                                    );
+                                                    remaining =
+                                                        lighting::sky_light_fill_solid_raw(
+                                                            base_y + 16,
+                                                        );
                                                 }
                                             }
                                         } else {
@@ -141,8 +150,9 @@ pub mod mc26_sky_light_helper {
                                             if McBitStorage::get_size(storage) != 4096 {
                                                 return false;
                                             }
-                                            let raw: Array<i64> = McBitStorage::get_raw(storage);
-                                            if raw == null {
+                                            let raw: Array<i64> =
+                                                McBitStorage::get_raw(storage);
+                                            if raw == JvmObject::null() {
                                                 return false;
                                             }
                                             remaining = lighting::sky_light_scan_section_raw(
@@ -164,13 +174,16 @@ pub mod mc26_sky_light_helper {
 }
 
 #[mocha_class(pkg!("mixin/mc26/SkyLightSourcesMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.lighting.ChunkSkyLightSources"] })]
-pub mod mc26_sky_light_sources_mixin {
-    use crate::bindings::mc::{McChunkAccess, McChunkSkyLightSources};
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
-    use crate::config::CremaConfig;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.lighting.ChunkSkyLightSources"]
+})]
+pub struct Mc26SkyLightSourcesMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26SkyLightSourcesMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["fillFrom(Lnet/minecraft/world/level/chunk/ChunkAccess;)V"],
@@ -181,7 +194,7 @@ pub mod mc26_sky_light_sources_mixin {
     pub fn crema_fill_sky_light_sources(&self, chunk: McChunkAccess, ci: CallbackInfo) {
         if CremaConfig::master_enabled() {
             if CremaConfig::lighting_enabled() {
-                if super::mc26_sky_light_helper::fill_from(
+                if Mc26SkyLightHelper::fill_from(
                     McChunkSkyLightSources::min_y(self),
                     McChunkSkyLightSources::heightmap(self),
                     chunk,
@@ -194,14 +207,16 @@ pub mod mc26_sky_light_sources_mixin {
 }
 
 #[mocha_class(pkg!("mixin/mc26/BlockLightPropagateMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.world.level.lighting.BlockLightEngine"] })]
-pub mod mc26_block_light_propagate_mixin {
-    use crate::bindings::mc::McChunkPos;
-    use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
-    use crate::config::CremaConfig;
-    use crate::modules::lighting;
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.lighting.BlockLightEngine"]
+})]
+pub struct Mc26BlockLightPropagateMixin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl Mc26BlockLightPropagateMixin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[annotate(Inject {
         method: &["propagateLightSources(Lnet/minecraft/world/level/ChunkPos;)V"],

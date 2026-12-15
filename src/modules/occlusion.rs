@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use mocha_jvm::{NativeContext, NativeError, mocha_bind, mocha_native};
 
 use crate::config::CremaModule;
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::stats;
 
 const ENGINE_MESHING: &str = pkg!("engine/MeshingNative");

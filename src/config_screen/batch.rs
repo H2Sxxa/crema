@@ -13,7 +13,7 @@ use crate::bindings::mc_gui::{
     FabricDrawContext, FabricFont, FabricText, GUI_FABRIC_121, GUI_MC26, Mc26GuiGraphicsExtractor,
     MojmapComponent, MojmapFont, MojmapGuiGraphics,
 };
-use crate::package::{pkg, root};
+use crate::package::*;
 
 #[mocha_txn(class = pkg!("config/CremaGuiTxnFabric"), receiver = FabricDrawContext)]
 pub trait FabricGuiTxn {

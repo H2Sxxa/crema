@@ -2,7 +2,88 @@
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{JObject, JObjectArray, JValue};
-use mocha_jvm::{JvmObject, NativeError, mocha_bind};
+use mocha_jvm::{Array, JvmObject, NativeError, mocha_bind};
+
+/// `java.lang.String` methods used by scheduler bytecode.
+#[mocha_bind("java/lang/String")]
+pub trait JavaString {
+    fn concat(&self, other: JavaString) -> JavaString;
+}
+
+/// `java.util.function.Function`.
+#[mocha_bind(interface = "java/util/function/Function")]
+pub trait JavaFunction {
+    fn apply(&self, value: JvmObject) -> JvmObject;
+}
+
+/// `java.util.concurrent.Executor`.
+#[mocha_bind(interface = "java/util/concurrent/Executor")]
+pub trait JavaExecutor {
+    fn execute(&self, command: crate::bindings::mc_scheduler::JRunnable);
+}
+
+/// `java.util.concurrent.CompletableFuture`.
+#[mocha_bind("java/util/concurrent/CompletableFuture")]
+pub trait JavaCompletableFuture {
+    #[rename("supplyAsync")]
+    fn supply_async(supplier: JavaSupplier, executor: JavaExecutor) -> JavaCompletableFuture;
+
+    #[rename("thenCompose")]
+    fn then_compose(&self, function: JavaFunction) -> JavaCompletableFuture;
+
+    #[rename("whenComplete")]
+    fn when_complete(&self, action: JavaBiConsumer) -> JavaCompletableFuture;
+
+    #[rename("isDone")]
+    fn is_done(&self) -> bool;
+}
+
+/// `java.util.concurrent.atomic.AtomicInteger`.
+#[mocha_bind("java/util/concurrent/atomic/AtomicInteger")]
+pub trait JavaAtomicInteger {
+    #[rename("incrementAndGet")]
+    fn increment_and_get(&self) -> i32;
+}
+
+/// `java.util.concurrent.Executors` static factories.
+#[mocha_bind("java/util/concurrent/Executors")]
+pub trait JavaExecutors {
+    #[rename("newFixedThreadPool")]
+    fn new_fixed_thread_pool(threads: i32, factory: JavaThreadFactory) -> JavaExecutorService;
+}
+
+/// `java.util.concurrent.ExecutorService`.
+#[mocha_bind(interface = "java/util/concurrent/ExecutorService")]
+pub trait JavaExecutorService {}
+
+/// `java.util.concurrent.ThreadFactory`.
+#[mocha_bind(interface = "java/util/concurrent/ThreadFactory")]
+pub trait JavaThreadFactory {
+    #[rename("newThread")]
+    fn new_thread(&self, task: crate::bindings::mc_scheduler::JRunnable) -> JavaThread;
+}
+
+/// `java.lang.Thread`.
+#[mocha_bind("java/lang/Thread")]
+pub trait JavaThread {
+    #[ctor]
+    fn new(task: crate::bindings::mc_scheduler::JRunnable, name: JavaString);
+
+    #[rename("setDaemon")]
+    fn set_daemon(&self, daemon: bool);
+
+    fn start(&self);
+}
+
+/// `java.lang.Runtime`.
+#[mocha_bind("java/lang/Runtime")]
+pub trait JavaRuntime {
+    #[rename("getRuntime")]
+    fn get_runtime() -> JavaRuntime;
+
+    #[rename("availableProcessors")]
+    fn available_processors(&self) -> i32;
+}
 
 #[mocha_bind("java/lang/Class")]
 pub trait JavaClass {
@@ -51,27 +132,29 @@ pub trait JavaByteArrayOutputStream {
 
 #[mocha_bind(interface = "java/util/function/BiConsumer")]
 pub trait JavaBiConsumer {
-    fn accept(&self, a: Object, b: Object);
+    fn accept(&self, a: JvmObject, b: JvmObject);
 }
 
 #[mocha_bind(interface = "java/util/function/Predicate")]
 pub trait JavaPredicate {
-    fn test(&self, value: Object) -> bool;
+    fn test(&self, value: JvmObject) -> bool;
 }
 
 #[mocha_bind(interface = "java/util/function/Supplier")]
-pub trait JavaSupplier {}
+pub trait JavaSupplier {
+    fn get(&self) -> JvmObject;
+}
 
 #[mocha_bind(interface = "java/util/Collection")]
 pub trait JavaCollection {
     #[rename("toArray")]
-    fn to_array(&self) -> Array<Object>;
+    fn to_array(&self) -> Array<JvmObject>;
 }
 
 #[mocha_bind("java/lang/System")]
 pub trait JavaSystem {
     #[rename("identityHashCode")]
-    fn identity_hash_code(obj: Object) -> i32;
+    fn identity_hash_code(obj: JvmObject) -> i32;
 
     #[rename("currentTimeMillis")]
     fn current_time_millis() -> i64;
@@ -91,7 +174,111 @@ pub trait JavaBitSet {
 #[mocha_bind(interface = "java/util/List")]
 pub trait JavaUtilList {
     fn size(&self) -> i32;
-    fn get(&self, index: i32) -> Object;
+    fn get(&self, index: i32) -> JvmObject;
+    fn set(&self, index: i32, elem: JvmObject) -> JvmObject;
+    fn add(&self, item: JvmObject) -> bool;
+    fn remove(&self, index: i32) -> JvmObject;
+    #[rename("remove")]
+    fn remove_item(&self, item: JvmObject) -> bool;
+    #[rename("isEmpty")]
+    fn is_empty(&self) -> bool;
+    fn clear(&self);
+    #[rename("contains")]
+    fn contains_item(&self, item: JvmObject) -> bool;
+}
+
+/// `java.util.ArrayList`.
+#[mocha_bind("java/util/ArrayList")]
+pub trait JavaArrayList {
+    #[ctor]
+    fn new();
+
+    fn size(&self) -> i32;
+    fn get(&self, index: i32) -> JvmObject;
+    fn set(&self, index: i32, elem: JvmObject) -> JvmObject;
+    fn add(&self, item: JvmObject) -> bool;
+    fn remove(&self, index: i32) -> JvmObject;
+    #[rename("remove")]
+    fn remove_item(&self, item: JvmObject) -> bool;
+
+    #[rename("contains")]
+    fn contains_item(&self, item: JvmObject) -> bool;
+}
+
+#[mocha_bind("java/util/IdentityHashMap")]
+pub trait JavaIdentityHashMap {
+    #[ctor]
+    fn new();
+
+    fn get(&self, key: JvmObject) -> JvmObject;
+    fn put(&self, key: JvmObject, value: JvmObject) -> JvmObject;
+    fn remove(&self, key: JvmObject) -> JvmObject;
+    #[rename("containsKey")]
+    fn contains_key(&self, key: JvmObject) -> bool;
+    fn clear(&self);
+    fn size(&self) -> i32;
+}
+
+#[mocha_bind("java/util/HashMap")]
+pub trait JavaHashMap {
+    fn get(&self, key: JvmObject) -> JvmObject;
+    fn put(&self, key: JvmObject, value: JvmObject) -> JvmObject;
+    fn remove(&self, key: JvmObject) -> JvmObject;
+    fn clear(&self);
+}
+
+#[mocha_bind("java/util/concurrent/ConcurrentHashMap")]
+pub trait JavaConcurrentHashMap {
+    fn get(&self, key: JvmObject) -> JvmObject;
+    fn put(&self, key: JvmObject, value: JvmObject) -> JvmObject;
+    #[rename("putIfAbsent")]
+    fn put_if_absent(&self, key: JvmObject, value: JvmObject) -> JvmObject;
+    fn remove(&self, key: JvmObject) -> JvmObject;
+    fn clear(&self);
+    fn size(&self) -> i32;
+}
+
+#[mocha_bind("java/util/concurrent/PriorityBlockingQueue")]
+pub trait JavaPriorityBlockingQueue {
+    fn offer(&self, item: JvmObject) -> bool;
+    fn take(&self) -> JvmObject;
+    #[rename("poll")]
+    fn poll_item(&self) -> JvmObject;
+    #[rename("isEmpty")]
+    fn is_empty(&self) -> bool;
+    fn clear(&self);
+    fn size(&self) -> i32;
+}
+
+#[mocha_bind("java/util/concurrent/locks/ReentrantLock")]
+pub trait JavaReentrantLock {
+    #[ctor]
+    fn new();
+
+    fn lock(&self);
+    fn unlock(&self);
+
+    #[rename("newCondition")]
+    fn new_condition(&self) -> JavaCondition;
+}
+
+#[mocha_bind(interface = "java/util/concurrent/locks/Condition")]
+pub trait JavaCondition {
+    #[rename("await")]
+    fn await_condition(&self);
+    fn signal(&self);
+
+    #[rename("signalAll")]
+    fn signal_all(&self);
+}
+
+#[mocha_bind("java/lang/Long")]
+pub trait JavaLong {
+    #[rename("valueOf")]
+    fn value_of(value: i64) -> JavaLong;
+
+    #[rename("longValue")]
+    fn long_value(&self) -> i64;
 }
 
 #[mocha_bind("java/lang/Integer")]
@@ -101,6 +288,9 @@ pub trait JavaInteger {
 
     #[rename("intValue")]
     fn int_value(&self) -> i32;
+
+    #[rename("toString")]
+    fn to_string(value: i32) -> JavaString;
 }
 
 #[mocha_bind(interface = "java/util/Map")]
@@ -122,6 +312,10 @@ pub trait JavaMath {
 
     #[rename("floorMod")]
     fn floor_mod(x: i32, y: i32) -> i32;
+
+    fn abs(x: i32) -> i32;
+
+    fn max(x: i32, y: i32) -> i32;
 }
 
 /// Creates a `java.lang.reflect.Proxy` implementing `interface_binary_name`

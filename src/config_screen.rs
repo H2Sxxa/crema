@@ -11,14 +11,19 @@ use std::sync::{Mutex, OnceLock};
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JObject};
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_bind, mocha_class, mocha_native};
+use mocha_jvm::{
+    Array, JvmObject, JvmStatic, NativeContext, NativeError, mocha_bind, mocha_class,
+    mocha_class_impl, mocha_native,
+};
 
-use crate::bindings::jdk;
+use crate::bindings::jdk::{self, JInvocationHandler, JMethod, JavaSystem};
 use crate::bindings::mc_gui::{
-    FABRIC_GUI, GUI_FABRIC_121, GUI_MC26, GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI, UiRect,
+    FABRIC_GUI, FabricDrawContext, FabricScreen, FabricText, GUI_FABRIC_121, GUI_MC26,
+    GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI, Mc26GuiGraphicsExtractor, MojmapComponent,
+    MojmapFont, MojmapGuiGraphics, MojmapScreen, UiRect,
 };
 use crate::config::{CremaConfig, get_module_enabled, reset_config, set_module_enabled};
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::{stats, versions};
 
 mod batch;
@@ -46,22 +51,24 @@ const SCROLL_STEP_PX: i32 = 20;
 // ---------------------------------------------------------------------------
 
 #[mocha_class(pkg!("fabric/CremaFabricConfigScreen"), extends = FabricScreen)]
-pub mod fabric_config_screen {
-    use crate::bindings::mc_gui::{FabricDrawContext, FabricScreen, FabricText};
+pub struct FabricConfigScreen;
 
+#[mocha_class_impl]
+impl FabricConfigScreen {
     #[super_args(1)]
-    pub fn new(_title: FabricText, parent: FabricScreen) {
-        super::register_screen_parent(this, parent);
+    pub fn new(_title: FabricText, parent: FabricScreen) -> Self {
+        crate::config_screen::register_screen_parent(parent);
+        Self
     }
 
     #[rename("method_25426")]
     pub fn init(&self) {
-        super::on_screen_init(self, 0);
+        crate::config_screen::on_screen_init(self, 0);
     }
 
     #[rename("method_25394")]
     pub fn render(&self, graphics: FabricDrawContext, mouse_x: i32, mouse_y: i32, delta: f32) {
-        super::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 0);
+        crate::config_screen::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 0);
     }
 
     #[rename("method_25401")]
@@ -72,30 +79,32 @@ pub mod fabric_config_screen {
         _scroll_x: f64,
         scroll_y: f64,
     ) -> bool {
-        super::on_screen_scroll(scroll_y)
+        crate::config_screen::on_screen_scroll(scroll_y)
     }
 
     #[rename("method_25419")]
     pub fn on_close(&self) {
-        super::on_screen_close(self, 0);
+        crate::config_screen::on_screen_close(self, 0);
     }
 }
 
 #[mocha_class(pkg!("neoforge/CremaMojmapConfigScreen"), extends = MojmapScreen)]
-pub mod mojmap_config_screen {
-    use crate::bindings::mc_gui::{MojmapComponent, MojmapGuiGraphics, MojmapScreen};
+pub struct MojmapConfigScreen;
 
+#[mocha_class_impl]
+impl MojmapConfigScreen {
     #[super_args(1)]
-    pub fn new(_title: MojmapComponent, parent: MojmapScreen) {
-        super::register_screen_parent(this, parent);
+    pub fn new(_title: MojmapComponent, parent: MojmapScreen) -> Self {
+        crate::config_screen::register_screen_parent(parent);
+        Self
     }
 
     pub fn init(&self) {
-        super::on_screen_init(self, 1);
+        crate::config_screen::on_screen_init(self, 1);
     }
 
     pub fn render(&self, graphics: MojmapGuiGraphics, mouse_x: i32, mouse_y: i32, delta: f32) {
-        super::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 1);
+        crate::config_screen::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 1);
     }
 
     #[rename("mouseScrolled")]
@@ -106,26 +115,28 @@ pub mod mojmap_config_screen {
         _scroll_x: f64,
         scroll_y: f64,
     ) -> bool {
-        super::on_screen_scroll(scroll_y)
+        crate::config_screen::on_screen_scroll(scroll_y)
     }
 
     #[rename("onClose")]
     pub fn on_close(&self) {
-        super::on_screen_close(self, 1);
+        crate::config_screen::on_screen_close(self, 1);
     }
 }
 
 #[mocha_class(pkg!("mc26/CremaMc26ConfigScreen"), extends = MojmapScreen)]
-pub mod mc26_config_screen {
-    use crate::bindings::mc_gui::{Mc26GuiGraphicsExtractor, MojmapComponent, MojmapScreen};
+pub struct Mc26ConfigScreen;
 
+#[mocha_class_impl]
+impl Mc26ConfigScreen {
     #[super_args(1)]
-    pub fn new(_title: MojmapComponent, parent: MojmapScreen) {
-        super::register_screen_parent(this, parent);
+    pub fn new(_title: MojmapComponent, parent: MojmapScreen) -> Self {
+        crate::config_screen::register_screen_parent(parent);
+        Self
     }
 
     pub fn init(&self) {
-        super::on_screen_init(self, 2);
+        crate::config_screen::on_screen_init(self, 2);
     }
 
     #[rename("extractRenderState")]
@@ -136,7 +147,7 @@ pub mod mc26_config_screen {
         mouse_y: i32,
         delta: f32,
     ) {
-        super::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 2);
+        crate::config_screen::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 2);
     }
 
     #[rename("mouseScrolled")]
@@ -147,24 +158,26 @@ pub mod mc26_config_screen {
         _scroll_x: f64,
         scroll_y: f64,
     ) -> bool {
-        super::on_screen_scroll(scroll_y)
+        crate::config_screen::on_screen_scroll(scroll_y)
     }
 
     #[rename("onClose")]
     pub fn on_close(&self) {
-        super::on_screen_close(self, 2);
+        crate::config_screen::on_screen_close(self, 2);
     }
 }
 
 #[mocha_class(BUTTON_PROXY_HANDLER, implements = [JInvocationHandler])]
-pub mod button_press_handler {
-    use crate::bindings::jdk::{JInvocationHandler, JMethod};
-    use mocha_jvm::{Array, Object};
+pub struct ButtonPressHandler;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl ButtonPressHandler {
+    pub fn new() -> Self {
+        Self
+    }
 
-    pub fn invoke(&self, _proxy: Object, method: JMethod, args: Array<Object>) -> Object {
-        super::on_button_proxy_invoke(method, args)
+    pub fn invoke(&self, _proxy: JvmObject, method: JMethod, args: Array<JvmObject>) -> JvmObject {
+        crate::config_screen::on_button_proxy_invoke(method, args)
     }
 }
 
@@ -173,49 +186,49 @@ pub mod button_press_handler {
 // ---------------------------------------------------------------------------
 
 #[mocha_class(pkg!("config/CremaHudOverlay"))]
-pub mod hud_overlay {
-    use crate::bindings::jdk::JavaSystem;
-    use crate::bindings::mc_gui::{Mc26GuiGraphicsExtractor as Gui, MojmapComponent, MojmapFont};
+pub struct CremaHudOverlay;
 
+#[mocha_class_impl]
+impl CremaHudOverlay {
     #[rename("nextRefreshMs")]
-    pub static mut NEXT_REFRESH_MS: i64 = 0;
+    pub const NEXT_REFRESH_MS: JvmStatic<i64> = JvmStatic::new();
     #[rename("font")]
-    pub static mut FONT: MojmapFont = null;
+    pub const FONT: JvmStatic<MojmapFont> = JvmStatic::new();
     #[rename("hdr")]
-    pub static mut HDR: MojmapComponent = null;
+    pub const HDR: JvmStatic<MojmapComponent> = JvmStatic::new();
     #[rename("r0")]
-    pub static mut R0: MojmapComponent = null;
+    pub const R0: JvmStatic<MojmapComponent> = JvmStatic::new();
     #[rename("r1")]
-    pub static mut R1: MojmapComponent = null;
+    pub const R1: JvmStatic<MojmapComponent> = JvmStatic::new();
     #[rename("r2")]
-    pub static mut R2: MojmapComponent = null;
+    pub const R2: JvmStatic<MojmapComponent> = JvmStatic::new();
     #[rename("r3")]
-    pub static mut R3: MojmapComponent = null;
+    pub const R3: JvmStatic<MojmapComponent> = JvmStatic::new();
     #[rename("r4")]
-    pub static mut R4: MojmapComponent = null;
+    pub const R4: JvmStatic<MojmapComponent> = JvmStatic::new();
 
-    pub fn render_mc26(graphics: Gui) {
+    pub fn render_mc26(graphics: Mc26GuiGraphicsExtractor) {
         let now: i64 = JavaSystem::current_time_millis();
-        let font_check: MojmapFont = FONT;
-        if font_check == null {
-            super::refresh_hud_state_object(2);
-            NEXT_REFRESH_MS = now + 1000i64;
-        } else if now >= NEXT_REFRESH_MS {
-            super::refresh_hud_state_object(2);
-            NEXT_REFRESH_MS = now + 1000i64;
+        let font_check: MojmapFont = Self::FONT.get();
+        if font_check == JvmObject::null() {
+            crate::config_screen::refresh_hud_state_object(2);
+            Self::NEXT_REFRESH_MS.set(now + 1000i64);
+        } else if now >= Self::NEXT_REFRESH_MS.get() {
+            crate::config_screen::refresh_hud_state_object(2);
+            Self::NEXT_REFRESH_MS.set(now + 1000i64);
         }
-        let font: MojmapFont = FONT;
-        if font == null {
+        let font: MojmapFont = Self::FONT.get();
+        if font == JvmObject::null() {
             return;
         }
-        Gui::fill(graphics, 6, 6, 138, 78, -1005579494);
-        Gui::fill(graphics, 6, 6, 8, 78, -429290);
-        Gui::draw_text(graphics, font, HDR, 12, 10, -1);
-        Gui::draw_text(graphics, font, R0, 12, 25, -3418655);
-        Gui::draw_text(graphics, font, R1, 12, 35, -3418655);
-        Gui::draw_text(graphics, font, R2, 12, 45, -3418655);
-        Gui::draw_text(graphics, font, R3, 12, 55, -3418655);
-        Gui::draw_text(graphics, font, R4, 12, 65, -3418655);
+        Mc26GuiGraphicsExtractor::fill(graphics, 6, 6, 138, 78, -1005579494);
+        Mc26GuiGraphicsExtractor::fill(graphics, 6, 6, 8, 78, -429290);
+        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::HDR.get(), 12, 10, -1);
+        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R0.get(), 12, 25, -3418655);
+        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R1.get(), 12, 35, -3418655);
+        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R2.get(), 12, 45, -3418655);
+        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R3.get(), 12, 55, -3418655);
+        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R4.get(), 12, 65, -3418655);
     }
 }
 
@@ -437,7 +450,6 @@ fn sync_scrolled_buttons(env: &mut JNIEnv<'_>, gui: &GuiMapping, list_top: i32, 
 #[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn register_screen_parent(
     ctx: &mut NativeContext,
-    _screen_obj: JvmObject,
     parent_obj: JvmObject,
 ) -> Result<(), NativeError> {
     let env = ctx.env()?;

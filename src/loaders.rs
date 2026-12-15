@@ -4,15 +4,21 @@
 //! interfaces/annotations (`ModInitializer`, NeoForge `@Mod`, Forge `@Mod`)
 //! are never resolved by other loaders at runtime.
 
-use mocha_jvm::mocha_class;
+use mocha_jvm::{mocha_class, mocha_class_impl};
 
-use crate::package::{pkg, root};
+use crate::bindings::loaders::{
+    FabricConfigScreenFactory, FabricModInitializer, FabricModMenuApi, ForgeMod, NeoForgeMod,
+};
+use crate::package::*;
 
 #[mocha_class(pkg!("fabric/CremaFabricMod"), implements = [FabricModInitializer])]
-pub mod fabric_mod {
-    use crate::bindings::loaders::FabricModInitializer;
+pub struct FabricMod;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl FabricMod {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[rename("onInitialize")]
     pub fn on_initialize(&self) {
@@ -22,10 +28,13 @@ pub mod fabric_mod {
 
 /// Optional Fabric / Quilt Mod Menu entrypoint (loaded only when Mod Menu is present).
 #[mocha_class(pkg!("fabric/CremaModMenu"), implements = [FabricModMenuApi])]
-pub mod fabric_modmenu {
-    use crate::bindings::loaders::{FabricConfigScreenFactory, FabricModMenuApi};
+pub struct CremaModMenu;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl CremaModMenu {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[rename("getModConfigScreenFactory")]
     pub fn get_mod_config_screen_factory(&self) -> FabricConfigScreenFactory {
@@ -35,20 +44,24 @@ pub mod fabric_modmenu {
 
 #[mocha_class(pkg!("neoforge/CremaNeoForgeMod"))]
 #[annotate(NeoForgeMod(crate::package::MOD_ID))]
-pub mod neoforge_mod {
-    use crate::bindings::loaders::NeoForgeMod;
+pub struct CremaNeoForgeMod;
 
-    pub fn new() {
+#[mocha_class_impl]
+impl CremaNeoForgeMod {
+    pub fn new() -> Self {
         crate::on_loader_init("neoforge");
+        Self
     }
 }
 
 #[mocha_class(pkg!("forge/CremaForgeMod"))]
 #[annotate(ForgeMod(crate::package::MOD_ID))]
-pub mod forge_mod {
-    use crate::bindings::loaders::ForgeMod;
+pub struct CremaForgeMod;
 
-    pub fn new() {
+#[mocha_class_impl]
+impl CremaForgeMod {
+    pub fn new() -> Self {
         crate::on_loader_init("forge");
+        Self
     }
 }

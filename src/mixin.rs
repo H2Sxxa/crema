@@ -12,13 +12,14 @@
 use std::sync::OnceLock;
 
 use mocha_jvm::jni::objects::JValue;
-use mocha_jvm::{NativeContext, NativeError, mocha_class, mocha_native};
+use mocha_jvm::{NativeContext, NativeError, mocha_class, mocha_class_impl, mocha_native};
 
+use crate::bindings::mixin::{AsmClassNode, IMixinConfigPlugin, IMixinInfo, JavaList, JavaSet};
 use crate::config::{
     CremaConfig, capture_scheduler_boot_state, default_config_path, load_or_create_config,
     scheduler_boot_enabled,
 };
-use crate::package::{pkg, root};
+use crate::package::*;
 use crate::versions;
 
 const CORE_TRANSFORMER: &str = pkg!("core/CremaTransformer");
@@ -142,24 +143,27 @@ fn namespace_for_mixin_class(mixin_class: &str) -> Option<MixinNamespace> {
 // ---------------------------------------------------------------------------
 
 #[mocha_class(pkg!("core/CremaMixinPlugin"), implements = [IMixinConfigPlugin])]
-pub mod crema_mixin_plugin {
-    use crate::bindings::mixin::{AsmClassNode, IMixinConfigPlugin, IMixinInfo, JavaList, JavaSet};
+pub struct CremaMixinPlugin;
 
-    pub fn new() {}
+#[mocha_class_impl]
+impl CremaMixinPlugin {
+    pub fn new() -> Self {
+        Self
+    }
 
     #[rename("onLoad")]
     pub fn on_load(&self, mixin_package: String) {
-        super::on_mixin_plugin_load(mixin_package);
+        crate::mixin::on_mixin_plugin_load(mixin_package);
     }
 
     #[rename("getRefMapperConfig")]
     pub fn get_ref_mapper_config(&self) -> String {
-        super::null_string()
+        crate::mixin::null_string()
     }
 
     #[rename("shouldApplyMixin")]
     pub fn should_apply_mixin(&self, target_class: String, mixin_class: String) -> bool {
-        super::should_apply_mixin(target_class, mixin_class)
+        crate::mixin::should_apply_mixin(target_class, mixin_class)
     }
 
     #[rename("acceptTargets")]
@@ -167,7 +171,7 @@ pub mod crema_mixin_plugin {
 
     #[rename("getMixins")]
     pub fn get_mixins(&self) -> JavaList {
-        super::null_list()
+        crate::mixin::null_list()
     }
 
     #[rename("preApply")]
