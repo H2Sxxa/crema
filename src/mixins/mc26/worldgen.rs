@@ -6,8 +6,8 @@ use crate::bindings::jdk::{JavaInteger, JavaMath, JavaSystem};
 use crate::bindings::mc::{
     McBlock, McBlockState, McChunkAccess, McClimateSampler, McDensityBuffer, McDensitySampler,
     McDensitySamplerBound, McDensityVolume, McFluidState, McHeightmap, McHeightmapTypes,
-    McInterpolatedSampler, McLevelChunkSection, McMutableBlockPos, McPerlinNoise,
-    McSamplerContext, McScopedDensityBuffer, McSmearedPerlinNoise,
+    McInterpolatedSampler, McLevelChunkSection, McMutableBlockPos, McPerlinNoise, McSamplerContext,
+    McScopedDensityBuffer, McSmearedPerlinNoise,
 };
 use crate::bindings::mc_worldgen::{
     McAquifer, McBlocks, McDensityFunction, McDensitySamplerSet, McHolder,
@@ -373,8 +373,7 @@ impl Mc26DensitySamplerPointMixin {
     ) -> f32 {
         if CremaConfig::master_enabled() {
             if CremaConfig::noise_enabled() {
-                let value: f32 =
-                    density_vm::eval_density_sampler_point(sampler, context, x, y, z);
+                let value: f32 = density_vm::eval_density_sampler_point(sampler, context, x, y, z);
                 if value == value {
                     return value;
                 }

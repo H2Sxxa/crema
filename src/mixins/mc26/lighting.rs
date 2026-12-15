@@ -83,12 +83,10 @@ impl Mc26SkyLightHelper {
                 let sec: McLevelChunkSection = McChunkAccess::get_section(chunk, sec_idx);
                 if sec != JvmObject::null() {
                     if !McLevelChunkSection::has_only_air(sec) {
-                        let states: McPalettedContainer =
-                            McLevelChunkSection::get_states(sec);
+                        let states: McPalettedContainer = McLevelChunkSection::get_states(sec);
                         if states != JvmObject::null() {
                             let pal: McPalette = McPalettedContainer::crema_palette(states);
-                            let storage: McBitStorage =
-                                McPalettedContainer::crema_storage(states);
+                            let storage: McBitStorage = McPalettedContainer::crema_storage(states);
                             if pal != JvmObject::null() {
                                 if storage != JvmObject::null() {
                                     let pal_size: i32 = McPalette::get_size(pal);
@@ -137,10 +135,9 @@ impl Mc26SkyLightHelper {
                                         if bits == 0 {
                                             if pal_size == 1 {
                                                 if (m0 & 1i64) != 0i64 {
-                                                    remaining =
-                                                        lighting::sky_light_fill_solid_raw(
-                                                            base_y + 16,
-                                                        );
+                                                    remaining = lighting::sky_light_fill_solid_raw(
+                                                        base_y + 16,
+                                                    );
                                                 }
                                             }
                                         } else {
@@ -150,8 +147,7 @@ impl Mc26SkyLightHelper {
                                             if McBitStorage::get_size(storage) != 4096 {
                                                 return false;
                                             }
-                                            let raw: Array<i64> =
-                                                McBitStorage::get_raw(storage);
+                                            let raw: Array<i64> = McBitStorage::get_raw(storage);
                                             if raw == JvmObject::null() {
                                                 return false;
                                             }

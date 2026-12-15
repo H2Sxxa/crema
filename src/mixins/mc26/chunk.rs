@@ -8,8 +8,9 @@ use crate::bindings::mc::{
 };
 use crate::bindings::mixin::{
     At, CallbackInfo, CallbackInfoReturnable, Inject, JavaInputStream, JavaList, JavaOutputStream,
-    JavaSet, McCompressionDecoder, McCompressionEncoder, Mixin, MojmapBitStorage, MojmapCountConsumer,
-    MojmapPalette, NettyByteBuf, NettyByteBufAllocator, NettyChannelHandlerContext,
+    JavaSet, McCompressionDecoder, McCompressionEncoder, Mixin, MojmapBitStorage,
+    MojmapCountConsumer, MojmapPalette, NettyByteBuf, NettyByteBufAllocator,
+    NettyChannelHandlerContext,
 };
 use crate::config::CremaConfig;
 use crate::modules::{bitstorage, compression};
@@ -192,8 +193,7 @@ impl Mc26CompressionMixin {
                                 + (NettyByteBuf::reader_index(msg) as i64);
                             let w_idx: i32 = NettyByteBuf::writer_index(out);
                             let out_cap: i32 = NettyByteBuf::writable_bytes(out);
-                            let out_addr: i64 =
-                                NettyByteBuf::memory_address(out) + (w_idx as i64);
+                            let out_addr: i64 = NettyByteBuf::memory_address(out) + (w_idx as i64);
                             let written: i32 = compression::compress_netty_direct_raw(
                                 in_addr, readable, out_addr, out_cap,
                             );
@@ -246,8 +246,7 @@ impl Mc26CompressionDecoderMixin {
                     if NettyByteBuf::has_memory_address(in_buf) {
                         let in_addr: i64 = NettyByteBuf::memory_address(in_buf)
                             + (NettyByteBuf::reader_index(in_buf) as i64);
-                        let packed: i64 =
-                            compression::peek_varint_direct_raw(in_addr, readable);
+                        let packed: i64 = compression::peek_varint_direct_raw(in_addr, readable);
                         if packed >= 0i64 {
                             let ulen: i32 = packed as i32;
                             let vlen: i32 = (packed >> 32) as i32;

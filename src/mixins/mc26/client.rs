@@ -198,13 +198,10 @@ impl Mc26OcclusionHelper {
                             while i < n {
                                 let sec: McRenderSection = JavaList::get(out_sections, i);
                                 nodes[i] = McRenderSection::get_section_node(sec);
-                                let mesh: McSectionMesh =
-                                    McRenderSection::get_section_mesh(sec);
+                                let mesh: McSectionMesh = McRenderSection::get_section_mesh(sec);
                                 let mut solid: i32 = 0;
                                 if McSectionMesh::has_renderable_layers(mesh) {
-                                    if !McSectionMesh::faces_can_see_eachother(
-                                        mesh, up, down,
-                                    ) {
+                                    if !McSectionMesh::faces_can_see_eachother(mesh, up, down) {
                                         if !McSectionMesh::faces_can_see_eachother(
                                             mesh, north, south,
                                         ) {
