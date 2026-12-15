@@ -167,16 +167,13 @@ impl SchedulerGraph {
                     let can_load: bool = McChunkGenerationTask::crema_can_load_without_generation(
                         task_value.java_task,
                     );
+                    task_value.phase = 2;
                     if can_load {
-                        task_value.phase = 2;
                         Self::expand_all_layers_locked(task_value, false);
                     } else {
-                        task_value.phase = 1;
                         Self::schedule_big_empty_locked(task_value);
+                        Self::expand_all_layers_locked(task_value, true);
                     }
-                } else if phase == 1 {
-                    task_value.phase = 2;
-                    Self::expand_all_layers_locked(task_value, true);
                 } else {
                     Self::finish_task_locked(task_value, task_value.failed);
                     running = false;
@@ -211,6 +208,7 @@ impl SchedulerGraph {
         let pos: McChunkPos = McGenerationChunkHolder::get_pos(center_holder);
         let center_x: i32 = McChunkPos::x(pos);
         let center_z: i32 = McChunkPos::z(pos);
+        let task_seq: i64 = SchedulerHost::next_sequence();
         let task_value: SchedulerTask = SchedulerTask::new(
             runtime_value,
             java_task,
@@ -219,6 +217,7 @@ impl SchedulerGraph {
             target_index,
             center_x,
             center_z,
+            task_seq,
         );
         let tasks_list: JavaArrayList = runtime_value.tasks;
         let _added: bool = JavaArrayList::add(tasks_list, task_value);
@@ -395,6 +394,7 @@ impl SchedulerGraph {
             step_value,
             cache,
             sequence,
+            task_value.task_seq,
             feature_rank,
         );
         let _old: JvmObject = JavaArrayList::set(slots, status_index, node_value);
@@ -583,11 +583,11 @@ impl SchedulerGraph {
             task_value.failed = true;
             return;
         }
-        let tasks: JavaArrayList = node_value.tasks;
-        let contains: bool = JavaArrayList::contains_item(tasks, task_value);
-        if contains {
+        if node_value.last_waiter_task == task_value.task_seq {
             return;
         }
+        node_value.last_waiter_task = task_value.task_seq;
+        let tasks: JavaArrayList = node_value.tasks;
         let _added: bool = JavaArrayList::add(tasks, task_value);
         task_value.pending = task_value.pending + 1;
     }

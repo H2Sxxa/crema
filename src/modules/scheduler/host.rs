@@ -62,8 +62,8 @@ impl SchedulerHost {
             if threads < 2 {
                 threads = 2;
             }
-            if threads > 8 {
-                threads = 8;
+            if threads > 64 {
+                threads = 64;
             }
         }
         if threads > 64 {
@@ -120,21 +120,21 @@ impl SchedulerHost {
         if !Self::ensure_started() {
             return;
         }
-        Self::lock();
-        mocha_jvm::try_catch! {
-            try {
-                let runtime_value: SchedulerRuntime =
-                    Self::get_or_create_runtime_locked(chunk_map);
-                let count: i32 = JavaUtilList::size(tasks);
-                let mut index: i32 = 0;
-                while index < count {
-                    let java_task: McChunkGenerationTask = JavaUtilList::get(tasks, index);
+        let count: i32 = JavaUtilList::size(tasks);
+        let mut index: i32 = 0;
+        while index < count {
+            let java_task: McChunkGenerationTask = JavaUtilList::get(tasks, index);
+            Self::lock();
+            mocha_jvm::try_catch! {
+                try {
+                    let runtime_value: SchedulerRuntime =
+                        Self::get_or_create_runtime_locked(chunk_map);
                     SchedulerGraph::submit_task_locked(runtime_value, java_task);
-                    index = index + 1;
+                } finally {
+                    Self::unlock();
                 }
-            } finally {
-                Self::unlock();
             }
+            index = index + 1;
         }
     }
 

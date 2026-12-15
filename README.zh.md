@@ -36,7 +36,7 @@ Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**—�
 
 > 在 `config/crema.toml` 中设置 `trace_enabled = true` 可开启 Crema 的通用 trace/诊断日志（包括 DensityDAG 编译/体积统计与 Biome BVH 编译统计）。默认 `false`；关闭时 trace 计数与日志会完全跳过。
 
-> `scheduler_enabled` 与 `scheduler_threads` 为重启生效配置。`scheduler_threads = 0` 表示取逻辑核心数的一半，并限制在 `2..=8`（显式值上限为 64）。
+> `scheduler_enabled` 与 `scheduler_threads` 为重启生效配置。`scheduler_threads = 0` 表示取逻辑核心数的一半，并限制在 `2..=64`。
 
 ## 通用加载器支持
 

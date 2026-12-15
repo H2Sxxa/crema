@@ -16,6 +16,7 @@ pub struct SchedulerTask {
     pub target_index: i32,
     pub center_x: i32,
     pub center_z: i32,
+    pub task_seq: i64,
     pub phase: i32,
     pub pending: i32,
     pub failed: bool,
@@ -33,6 +34,7 @@ impl SchedulerTask {
         target_index: i32,
         center_x: i32,
         center_z: i32,
+        task_seq: i64,
     ) -> Self {
         Self {
             runtime,
@@ -42,6 +44,7 @@ impl SchedulerTask {
             target_index,
             center_x,
             center_z,
+            task_seq,
             phase: 0,
             pending: 0,
             failed: false,

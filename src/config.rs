@@ -125,7 +125,7 @@ trace_enabled = false
 # Requires restart: optional worldgen DAG scheduler (default false)
 scheduler_enabled = false
 
-# Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)
+# Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=64)
 scheduler_threads = 0
 "#;
 
@@ -300,7 +300,7 @@ worker_threads = {}\n\
 trace_enabled = {}\n\
 # Requires restart: optional worldgen DAG scheduler (default false)\n\
 scheduler_enabled = {}\n\
-# Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)\n\
+# Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=64)\n\
 scheduler_threads = {}\n",
         CremaConfig::master_enabled(),
         CremaConfig::noise_enabled(),

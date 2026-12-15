@@ -36,7 +36,7 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 
 > `trace_enabled = true` in `config/crema.toml` enables verbose trace/diagnostics across Crema, including DensityDAG compile/volume stats and Biome BVH compile stats. It is `false` by default; when disabled, trace counters and logs are skipped entirely.
 
-> `scheduler_enabled` and `scheduler_threads` are restart-scoped. `scheduler_threads = 0` selects half the logical cores, clamped to `2..=8` (explicit values clamp to 64).
+> `scheduler_enabled` and `scheduler_threads` are restart-scoped. `scheduler_threads = 0` selects half the logical cores, clamped to `2..=64`.
 
 ## Universal Loader Support
 

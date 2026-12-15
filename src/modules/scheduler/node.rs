@@ -20,6 +20,8 @@ pub struct SchedulerNode {
     pub failed: bool,
     pub priority: i32,
     pub sequence: i64,
+    pub origin_task: i64,
+    pub last_waiter_task: i64,
     pub dependents: JavaArrayList,
     pub tasks: JavaArrayList,
     pub feature_rank: i64,
@@ -34,6 +36,7 @@ impl SchedulerNode {
         step: McChunkStep,
         cache: McStaticCache2D,
         sequence: i64,
+        origin_task: i64,
         feature_rank: i64,
     ) -> Self {
         let dependents: JavaArrayList = JavaArrayList::new();
@@ -49,6 +52,8 @@ impl SchedulerNode {
             failed: false,
             priority: 0,
             sequence,
+            origin_task,
+            last_waiter_task: -1i64,
             dependents,
             tasks,
             feature_rank,

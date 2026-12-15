@@ -15,6 +15,9 @@ impl SchedulerQueue {
         if a.priority != b.priority {
             return a.priority < b.priority;
         }
+        if a.origin_task != b.origin_task {
+            return a.origin_task < b.origin_task;
+        }
         if a.status_index != b.status_index {
             return a.status_index > b.status_index;
         }
