@@ -32,11 +32,11 @@ Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**—�
 | **区块可见性与网格构建** | `meshing_enabled` | 0-JNI FFM + 64-bit BFS | 位图 `VisGraph` 洪泛填充与空段/埋藏段快速通道 | 原创 |
 | **Hi-Z 遮挡剔除** | `occlusion_enabled` | 0-JNI FFM + AVX2 3 级 Hi-Z | 带帧间缓存的保守软件体素 Hi-Z 视锥剔除（`SectionOcclusionGraphMixin`） | 原创（Hi-Z） |
 | **性能浮层** | `hud_overlay_enabled` | 纯 JVM 字节码（1 Hz 刷新） | 左上角紧凑实时统计卡片（默认关闭） | 原创 |
-| **世界生成阶段调度器**（可选） | `scheduler_enabled` | 专用 JVM 执行器 + 阶段重定向 | 重启生效：仅将 `BIOMES`/`TERRAIN` 卸载到私有工作池，保留原版依赖图、Future 屏障与后续跨区块阶段 | 原创 |
+| **世界生成 DAG 调度器**（可选） | `scheduler_enabled` | 纯 JVM 字节码 DAG + SpongePowered Mixin | 默认关闭、重启生效，覆盖 MC 26.3 全量 chunk-status 管线：共享节点去重、移除每任务层屏障、保持 GEN/LOAD 与 FEATURES 写序，关闭时完全走原版路径 | 原创 |
 
 > 在 `config/crema.toml` 中设置 `trace_enabled = true` 可开启 Crema 的通用 trace/诊断日志（包括 DensityDAG 编译/体积统计与 Biome BVH 编译统计）。默认 `false`；关闭时 trace 计数与日志会完全跳过。
 
-> `scheduler_enabled` 与 `scheduler_threads` 为重启生效配置。`scheduler_threads = 0` 表示取逻辑核心数的一半，并限制在 `2..=8`。
+> `scheduler_enabled` 与 `scheduler_threads` 为重启生效配置。`scheduler_threads = 0` 表示取逻辑核心数的一半，并限制在 `2..=8`（显式值上限为 64）。
 
 ## 通用加载器支持
 
