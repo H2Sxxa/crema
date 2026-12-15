@@ -35,6 +35,7 @@ public final class WorldgenSchedulerSim {
     };
     private static final double LOADING_COST_FACTOR = 0.2;
     private static List<ChunkStatus> STATUSES;
+    private static boolean[] SYNCHRONOUS_STATUS;
 
     private WorldgenSchedulerSim() {
     }
@@ -43,6 +44,11 @@ public final class WorldgenSchedulerSim {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         STATUSES = ChunkStatus.getStatusList();
+        SYNCHRONOUS_STATUS = new boolean[STATUSES.size()];
+        SYNCHRONOUS_STATUS[ChunkStatus.STRUCTURE_STARTS.getIndex()] = true;
+        SYNCHRONOUS_STATUS[ChunkStatus.STRUCTURE_REFERENCES.getIndex()] = true;
+        SYNCHRONOUS_STATUS[ChunkStatus.FEATURES.getIndex()] = true;
+        SYNCHRONOUS_STATUS[ChunkStatus.SPAWN.getIndex()] = true;
 
         List<Scenario> scenarios = new ArrayList<>();
         scenarios.add(singleFull());
@@ -158,7 +164,8 @@ public final class WorldgenSchedulerSim {
         List<GraphNode> nodes = new ArrayList<>();
         List<TaskPlan> plans = new ArrayList<>();
         long sequence = 0L;
-        for (TaskSpec task : orderedTasks) {
+        for (int orderedIndex = 0; orderedIndex < orderedTasks.size(); orderedIndex++) {
+            TaskSpec task = orderedTasks.get(orderedIndex);
             TaskPlan plan = planTask(task, scenario.persisted);
             List<int[]> layerIds = new ArrayList<>();
             Set<Integer> touched = new LinkedHashSet<>();
@@ -189,7 +196,9 @@ public final class WorldgenSchedulerSim {
                                 duration,
                                 writeRadius,
                                 sequence,
-                                featureRank));
+                                featureRank,
+                                SYNCHRONOUS_STATUS[statusIndex],
+                                orderedIndex));
                         idByKey.put(key, id);
                         sequence++;
                     } else {
@@ -564,6 +573,8 @@ public final class WorldgenSchedulerSim {
         final int writeRadius;
         final long sequence;
         final long featureRank;
+        final boolean vanillaSync;
+        final int originTask;
         int[] directDeps = new int[0];
         int[] writeDeps = new int[0];
         int[] allDeps = new int[0];
@@ -581,7 +592,9 @@ public final class WorldgenSchedulerSim {
                 double duration,
                 int writeRadius,
                 long sequence,
-                long featureRank) {
+                long featureRank,
+                boolean vanillaSync,
+                int originTask) {
             this.id = id;
             this.key = key;
             this.x = x;
@@ -593,6 +606,8 @@ public final class WorldgenSchedulerSim {
             this.writeRadius = writeRadius;
             this.sequence = sequence;
             this.featureRank = featureRank;
+            this.vanillaSync = vanillaSync;
+            this.originTask = originTask;
         }
     }
 
@@ -662,10 +677,12 @@ public final class WorldgenSchedulerSim {
     private static final class Completion {
         final double finish;
         final int nodeId;
+        final boolean dispatcher;
 
-        Completion(double finish, int nodeId) {
+        Completion(double finish, int nodeId, boolean dispatcher) {
             this.finish = finish;
             this.nodeId = nodeId;
+            this.dispatcher = dispatcher;
         }
     }
 
@@ -698,6 +715,7 @@ public final class WorldgenSchedulerSim {
         final List<ArrayList<Integer>> waiters;
         final TaskRun[] runs;
         final PriorityQueue<Integer> ready;
+        final PriorityQueue<Integer> dispatcherReady;
         final PriorityQueue<Completion> running;
 
         double now;
@@ -706,6 +724,7 @@ public final class WorldgenSchedulerSim {
         int arrivedUnfinished;
         int completedTasks;
         int nextArrival;
+        boolean dispatcherBusy;
 
         Simulator(ScenarioGraph graph, boolean dag, int workers) {
             this.graph = graph;
@@ -730,8 +749,11 @@ public final class WorldgenSchedulerSim {
                 runs[i] = new TaskRun(graph.tasks.get(i));
             }
             ready = new PriorityQueue<>(Comparator
-                    .comparingInt((Integer id) -> -graph.nodes.get(id).statusIndex)
+                    .comparingInt((Integer id) -> graph.nodes.get(id).originTask)
+                    .thenComparingInt(id -> -graph.nodes.get(id).statusIndex)
                     .thenComparingLong(id -> graph.nodes.get(id).sequence));
+            dispatcherReady = new PriorityQueue<>(
+                    Comparator.comparingLong(id -> graph.nodes.get(id).sequence));
             running = new PriorityQueue<>(Comparator
                     .comparingDouble((Completion completion) -> completion.finish)
                     .thenComparingInt(completion -> completion.nodeId));
@@ -741,7 +763,8 @@ public final class WorldgenSchedulerSim {
             double firstArrival = graph.tasks.isEmpty() ? 0.0 : graph.tasks.get(0).arrival;
             while (completedTasks < graph.tasks.size()
                     || !running.isEmpty()
-                    || !ready.isEmpty()) {
+                    || !ready.isEmpty()
+                    || !dispatcherReady.isEmpty()) {
                 while (nextArrival < graph.tasks.size()
                         && graph.tasks.get(nextArrival).arrival <= now + 1e-9) {
                     TaskRun task = runs[nextArrival];
@@ -756,7 +779,7 @@ public final class WorldgenSchedulerSim {
 
                 dispatch();
 
-                if (running.isEmpty() && ready.isEmpty()) {
+                if (running.isEmpty() && ready.isEmpty() && dispatcherReady.isEmpty()) {
                     if (nextArrival < graph.tasks.size()) {
                         double next = graph.tasks.get(nextArrival).arrival;
                         if (next > now) {
@@ -783,7 +806,10 @@ public final class WorldgenSchedulerSim {
                 if (!Double.isFinite(next)) {
                     throw new IllegalStateException("No next event");
                 }
-                if (arrivedUnfinished > 0 || !running.isEmpty() || !ready.isEmpty()) {
+                if (arrivedUnfinished > 0
+                        || !running.isEmpty()
+                        || !ready.isEmpty()
+                        || !dispatcherReady.isEmpty()) {
                     idleWorkerTime += (workers - running.size()) * Math.max(0.0, next - now);
                 }
                 now = next;
@@ -851,38 +877,71 @@ public final class WorldgenSchedulerSim {
         private void maybeEnqueue(int nodeId) {
             if (requested[nodeId] && remaining[nodeId] == 0 && state[nodeId] == NEW) {
                 state[nodeId] = READY;
-                ready.add(nodeId);
+                if (!dag && graph.nodes.get(nodeId).vanillaSync) {
+                    dispatcherReady.add(nodeId);
+                } else {
+                    ready.add(nodeId);
+                }
             }
         }
 
         private void dispatch() {
-            while (running.size() < workers && !ready.isEmpty()) {
-                int nodeId = ready.poll();
-                if (state[nodeId] != READY) {
-                    continue;
+            if (!dag
+                    && !dispatcherBusy
+                    && running.size() < workers
+                    && !dispatcherReady.isEmpty()) {
+                Integer nodeId = pollRunnable(dispatcherReady);
+                if (nodeId != null) {
+                    startNode(nodeId, true);
                 }
-                if (remaining[nodeId] != 0) {
-                    throw new IllegalStateException(
-                            "Ready node still has dependencies: " + graph.nodes.get(nodeId).key);
-                }
-                GraphNode node = graph.nodes.get(nodeId);
-                for (int dependency : node.directDeps) {
-                    if (state[dependency] != DONE) {
-                        throw new IllegalStateException(
-                                "Node " + node.key + " started before dependency "
-                                        + graph.nodes.get(dependency).key);
-                    }
-                }
-                state[nodeId] = RUNNING;
-                startTime[nodeId] = now;
-                running.add(new Completion(now + node.duration, nodeId));
             }
+            while (running.size() < workers) {
+                Integer nodeId = pollRunnable(ready);
+                if (nodeId == null) {
+                    break;
+                }
+                startNode(nodeId, false);
+            }
+        }
+
+        private Integer pollRunnable(PriorityQueue<Integer> queue) {
+            while (!queue.isEmpty()) {
+                int nodeId = queue.poll();
+                if (state[nodeId] == READY && remaining[nodeId] == 0) {
+                    return nodeId;
+                }
+            }
+            return null;
+        }
+
+        private void startNode(int nodeId, boolean dispatcher) {
+            if (remaining[nodeId] != 0) {
+                throw new IllegalStateException(
+                        "Ready node still has dependencies: " + graph.nodes.get(nodeId).key);
+            }
+            GraphNode node = graph.nodes.get(nodeId);
+            for (int dependency : node.directDeps) {
+                if (state[dependency] != DONE) {
+                    throw new IllegalStateException(
+                            "Node " + node.key + " started before dependency "
+                                    + graph.nodes.get(dependency).key);
+                }
+            }
+            state[nodeId] = RUNNING;
+            startTime[nodeId] = now;
+            if (dispatcher) {
+                dispatcherBusy = true;
+            }
+            running.add(new Completion(now + node.duration, nodeId, dispatcher));
         }
 
         private void completeNode(Completion completion) {
             int nodeId = completion.nodeId;
             if (state[nodeId] != RUNNING) {
                 throw new IllegalStateException("Completing non-running node " + nodeId);
+            }
+            if (completion.dispatcher) {
+                dispatcherBusy = false;
             }
             state[nodeId] = DONE;
             finishTime[nodeId] = now;

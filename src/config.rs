@@ -62,6 +62,7 @@ pub enum CremaModule {
     Occlusion,
     DynamicMixin,
     HudOverlay,
+    Scheduler,
 }
 
 impl CremaModule {
@@ -79,6 +80,7 @@ impl CremaModule {
             Self::Occlusion => CremaConfig::occlusion_enabled(),
             Self::DynamicMixin => CremaConfig::dynamic_mixin_enabled(),
             Self::HudOverlay => CremaConfig::hud_overlay_enabled(),
+            Self::Scheduler => CremaConfig::scheduler_boot_enabled(),
         }
     }
 
@@ -93,6 +95,7 @@ impl CremaModule {
             "occlusion" | "hiz" => Some(Self::Occlusion),
             "dynamic_mixin" | "mixin" => Some(Self::DynamicMixin),
             "hud_overlay" | "overlay" | "hud" => Some(Self::HudOverlay),
+            "scheduler" => Some(Self::Scheduler),
             _ => None,
         }
     }
@@ -371,6 +374,7 @@ pub fn get_module_enabled(module_name: String) -> bool {
             Some(CremaModule::Occlusion) => CremaConfig::occlusion_enabled(),
             Some(CremaModule::DynamicMixin) => CremaConfig::dynamic_mixin_enabled(),
             Some(CremaModule::HudOverlay) => CremaConfig::hud_overlay_enabled(),
+            Some(CremaModule::Scheduler) => CremaConfig::scheduler_enabled(),
             None => false,
         },
     }
@@ -395,6 +399,7 @@ pub fn set_module_enabled(module_name: String, enabled: bool) -> bool {
                 CremaModule::Occlusion => CremaConfig::set_occlusion_enabled(enabled),
                 CremaModule::DynamicMixin => CremaConfig::set_dynamic_mixin_enabled(enabled),
                 CremaModule::HudOverlay => CremaConfig::set_hud_overlay_enabled(enabled),
+                CremaModule::Scheduler => CremaConfig::set_scheduler_enabled(enabled),
             }
         }
     }

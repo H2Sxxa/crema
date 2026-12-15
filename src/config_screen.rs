@@ -283,6 +283,11 @@ const CORE_BUTTONS: &[(&str, &str, &str)] = &[
         "crema.config.module.dynamic_mixin",
         "crema.config.tooltip.dynamic_mixin",
     ),
+    (
+        "scheduler",
+        "crema.config.module.scheduler",
+        "crema.config.tooltip.scheduler",
+    ),
 ];
 
 const MODULE_BUTTONS: &[(&str, &str, &str)] = &[
