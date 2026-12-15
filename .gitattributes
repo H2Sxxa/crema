@@ -1,0 +1,2 @@
+# The Benchmarks directory will produce noise in GitHub's language statistics, so we exclude it from the statistics.
+benches/** linguist-detectable=false
