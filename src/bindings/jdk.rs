@@ -200,6 +200,7 @@ pub trait JavaArrayList {
     fn remove(&self, index: i32) -> JvmObject;
     #[rename("remove")]
     fn remove_item(&self, item: JvmObject) -> bool;
+    fn clear(&self);
 
     #[rename("contains")]
     fn contains_item(&self, item: JvmObject) -> bool;

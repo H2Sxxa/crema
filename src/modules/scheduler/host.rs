@@ -74,6 +74,10 @@ impl SchedulerHost {
         true
     }
 
+    pub fn is_started() -> bool {
+        Self::STARTED.get()
+    }
+
     pub fn lock() {
         let lock_value: JavaReentrantLock = Self::LOCK.get();
         JavaReentrantLock::lock(lock_value);
@@ -125,8 +129,7 @@ impl SchedulerHost {
                 let mut index: i32 = 0;
                 while index < count {
                     let java_task: McChunkGenerationTask = JavaUtilList::get(tasks, index);
-                    let task_seq: i64 = Self::next_sequence();
-                    SchedulerGraph::submit_task_locked(runtime_value, java_task, task_seq);
+                    SchedulerGraph::submit_task_locked(runtime_value, java_task);
                     index = index + 1;
                 }
             } finally {
@@ -238,7 +241,13 @@ impl SchedulerHost {
             }
             if node_value != JvmObject::null() {
                 let node: SchedulerNode = node_value.cast::<SchedulerNode>();
-                SchedulerGraph::execute_node(node);
+                mocha_jvm::try_catch! {
+                    try {
+                        SchedulerGraph::execute_node(node);
+                    } catch (err: JvmObject) {
+                        SchedulerGraph::on_node_future_done(node, JvmObject::null(), err);
+                    }
+                }
             }
         }
     }
@@ -254,16 +263,10 @@ impl SchedulerHost {
             } else {
                 let candidate: SchedulerNode = candidate_obj.cast::<SchedulerNode>();
                 let state: i32 = candidate.state;
-                if state != 1 {
-                    if candidate.queued {
-                        candidate.queued = false;
-                    }
-                } else {
-                    candidate.queued = false;
+                if state == 1 {
                     let runtime_value: SchedulerRuntime = candidate.runtime;
                     if runtime_value.closed {
-                        candidate.state = 4;
-                        runtime_value.active_nodes = runtime_value.active_nodes - 1;
+                        SchedulerGraph::fail_node_locked(candidate);
                     } else {
                         candidate.state = 2;
                         result = candidate_obj;

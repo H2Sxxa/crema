@@ -41,19 +41,14 @@ impl SchedulerGraph {
     }
 
     pub fn complete_node_locked(node: SchedulerNode, success: bool) {
-        let runtime_value: SchedulerRuntime = node.runtime;
-        if runtime_value.closed {
-            runtime_value.active_nodes = runtime_value.active_nodes - 1;
-            if success {
-                node.state = 3;
-            } else {
-                node.state = 4;
-            }
+        let state: i32 = node.state;
+        if state == 3 || state == 4 {
             return;
         }
-        runtime_value.active_nodes = runtime_value.active_nodes - 1;
         if success {
+            let runtime_value: SchedulerRuntime = node.runtime;
             node.state = 3;
+            runtime_value.active_nodes = runtime_value.active_nodes - 1;
             Self::notify_tasks_locked(node, false);
             let dependents: JavaArrayList = node.dependents;
             let count: i32 = JavaArrayList::size(dependents);
@@ -75,6 +70,9 @@ impl SchedulerGraph {
                 }
                 index = index + 1;
             }
+            JavaArrayList::clear(dependents);
+            let tasks: JavaArrayList = node.tasks;
+            JavaArrayList::clear(tasks);
         } else {
             Self::fail_node_locked(node);
         }
@@ -88,6 +86,7 @@ impl SchedulerGraph {
             start.state = 4;
             let runtime_value: SchedulerRuntime = start.runtime;
             runtime_value.active_nodes = runtime_value.active_nodes - 1;
+            Self::remove_slot_locked(start);
             let _added: bool = JavaArrayList::add(stack, start);
         }
         while JavaArrayList::size(stack) > 0 {
@@ -105,9 +104,26 @@ impl SchedulerGraph {
                     dependent.state = 4;
                     let runtime_value: SchedulerRuntime = dependent.runtime;
                     runtime_value.active_nodes = runtime_value.active_nodes - 1;
+                    Self::remove_slot_locked(dependent);
                     let _added: bool = JavaArrayList::add(stack, dependent);
                 }
                 index = index + 1;
+            }
+            JavaArrayList::clear(dependents);
+            let tasks: JavaArrayList = current.tasks;
+            JavaArrayList::clear(tasks);
+        }
+    }
+
+    pub fn remove_slot_locked(node_value: SchedulerNode) {
+        let runtime_value: SchedulerRuntime = node_value.runtime;
+        let slots_map: JavaIdentityHashMap = runtime_value.holder_slots;
+        let slots: JavaArrayList = JavaIdentityHashMap::get(slots_map, node_value.holder);
+        if slots != JvmObject::null() {
+            let index: i32 = node_value.status_index;
+            let current: SchedulerNode = JavaArrayList::get(slots, index);
+            if current == node_value {
+                let _old: JvmObject = JavaArrayList::set(slots, index, JvmObject::null());
             }
         }
     }
@@ -135,9 +151,10 @@ impl SchedulerGraph {
     pub fn advance_task_locked(task_value: SchedulerTask) {
         let mut running: bool = true;
         while running {
+            let runtime_value: SchedulerRuntime = task_value.runtime;
             if task_value.finished {
                 running = false;
-            } else if task_value.cancelled {
+            } else if task_value.failed || task_value.cancelled || runtime_value.closed {
                 if task_value.pending <= 0 {
                     Self::finish_task_locked(task_value, task_value.failed);
                 }
@@ -175,39 +192,43 @@ impl SchedulerGraph {
         task_value.finished = true;
         let runtime_value: SchedulerRuntime = task_value.runtime;
         runtime_value.active_tasks = runtime_value.active_tasks - 1;
-        McChunkGenerationTask::crema_release_claim(task_value.java_task);
         let tasks_list: JavaArrayList = runtime_value.tasks;
         let _removed: bool = JavaArrayList::remove_item(tasks_list, task_value);
         SchedulerHost::unregister_task(task_value.java_task);
+        McChunkGenerationTask::crema_release_claim(task_value.java_task);
+        if runtime_value.active_tasks == 0 && runtime_value.active_nodes == 0 {
+            let slots_map: JavaIdentityHashMap = runtime_value.holder_slots;
+            JavaIdentityHashMap::clear(slots_map);
+            JavaArrayList::clear(tasks_list);
+        }
     }
 
-    pub fn submit_task_locked(
-        runtime_value: SchedulerRuntime,
-        java_task: McChunkGenerationTask,
-        task_seq: i64,
-    ) {
+    pub fn submit_task_locked(runtime_value: SchedulerRuntime, java_task: McChunkGenerationTask) {
         let center_holder: McGenerationChunkHolder = McChunkGenerationTask::get_center(java_task);
         let cache: McStaticCache2D = McChunkGenerationTask::crema_cache(java_task);
         let target_status: McChunkStatus = McChunkGenerationTask::target_status(java_task);
         let target_index: i32 = McChunkStatus::get_index(target_status);
-        let pos: McChunkPos = McChunkGenerationTask::get_pos(java_task);
+        let pos: McChunkPos = McGenerationChunkHolder::get_pos(center_holder);
         let center_x: i32 = McChunkPos::x(pos);
         let center_z: i32 = McChunkPos::z(pos);
         let task_value: SchedulerTask = SchedulerTask::new(
             runtime_value,
             java_task,
-            center_holder,
             cache,
             target_status,
             target_index,
             center_x,
             center_z,
-            task_seq,
         );
         let tasks_list: JavaArrayList = runtime_value.tasks;
         let _added: bool = JavaArrayList::add(tasks_list, task_value);
         runtime_value.active_tasks = runtime_value.active_tasks + 1;
         SchedulerHost::register_task(java_task, task_value);
+        if McChunkGenerationTask::crema_is_marked_for_cancellation(java_task) {
+            task_value.cancelled = true;
+            Self::finish_task_locked(task_value, true);
+            return;
+        }
         Self::schedule_initial_empty_locked(task_value);
         if task_value.pending <= 0 {
             Self::advance_task_locked(task_value);
@@ -223,17 +244,7 @@ impl SchedulerGraph {
         let radius: i32 = McChunkStep::get_accumulated_radius_of(target_step, empty_status);
         let empty_step: McChunkStep = McChunkPyramid::get_step_to(loading_pyramid, empty_status);
         let cache: McStaticCache2D = task_value.cache;
-        Self::schedule_square_locked(
-            runtime_value,
-            task_value,
-            empty_status,
-            0,
-            radius,
-            empty_step,
-            cache,
-            -1i64,
-            false,
-        );
+        Self::schedule_square_locked(runtime_value, task_value, 0, radius, empty_step, cache);
     }
 
     pub fn schedule_big_empty_locked(task_value: SchedulerTask) {
@@ -247,29 +258,16 @@ impl SchedulerGraph {
         let radius: i32 = McChunkStep::get_accumulated_radius_of(target_step, empty_status);
         let empty_step: McChunkStep = McChunkPyramid::get_step_to(loading_pyramid, empty_status);
         let cache: McStaticCache2D = task_value.cache;
-        Self::schedule_square_locked(
-            runtime_value,
-            task_value,
-            empty_status,
-            0,
-            radius,
-            empty_step,
-            cache,
-            -1i64,
-            false,
-        );
+        Self::schedule_square_locked(runtime_value, task_value, 0, radius, empty_step, cache);
     }
 
     pub fn schedule_square_locked(
         runtime_value: SchedulerRuntime,
         task_value: SchedulerTask,
-        status_value: McChunkStatus,
         status_index: i32,
         radius: i32,
         step_value: McChunkStep,
         cache: McStaticCache2D,
-        feature_base: i64,
-        assign_feature_rank: bool,
     ) {
         let center_x: i32 = task_value.center_x;
         let center_z: i32 = task_value.center_z;
@@ -277,26 +275,18 @@ impl SchedulerGraph {
         let max_x: i32 = center_x + radius;
         let min_z: i32 = center_z - radius;
         let max_z: i32 = center_z + radius;
-        let mut local_order: i64 = 0;
         let mut x: i32 = min_x;
         while x <= max_x {
             let mut z: i32 = min_z;
             while z <= max_z {
                 let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
-                let mut rank: i64 = -1i64;
-                if assign_feature_rank {
-                    rank = feature_base + local_order;
-                    local_order = local_order + 1;
-                }
                 let _node_value: SchedulerNode = Self::ensure_node_locked(
                     runtime_value,
                     task_value,
                     holder_value,
-                    status_value,
                     status_index,
                     step_value,
                     cache,
-                    rank,
                 );
                 z = z + 1;
             }
@@ -316,8 +306,6 @@ impl SchedulerGraph {
             runtime_value.loading_pyramid
         };
         let target_step: McChunkStep = McChunkPyramid::get_step_to(source_pyramid, target_status);
-        let task_seq: i64 = task_value.task_seq;
-        let feature_base: i64 = task_seq * 256i64;
         let center_x: i32 = task_value.center_x;
         let center_z: i32 = task_value.center_z;
         let mut status_index: i32 = 1;
@@ -328,7 +316,6 @@ impl SchedulerGraph {
             let max_x: i32 = center_x + radius;
             let min_z: i32 = center_z - radius;
             let max_z: i32 = center_z + radius;
-            let mut local_order: i64 = 0;
             let mut x: i32 = min_x;
             while x <= max_x {
                 let mut z: i32 = min_z;
@@ -346,21 +333,13 @@ impl SchedulerGraph {
                         runtime_value.loading_pyramid
                     };
                     let step_value: McChunkStep = McChunkPyramid::get_step_to(pyramid, status);
-                    let write_radius: i32 = McChunkStep::block_state_write_radius(step_value);
-                    let mut rank: i64 = -1i64;
-                    if write_radius > 0 {
-                        rank = feature_base + local_order;
-                        local_order = local_order + 1;
-                    }
                     let _node_value: SchedulerNode = Self::ensure_node_locked(
                         runtime_value,
                         task_value,
                         holder_value,
-                        status,
                         status_index,
                         step_value,
                         cache,
-                        rank,
                     );
                     z = z + 1;
                 }
@@ -393,11 +372,9 @@ impl SchedulerGraph {
         runtime_value: SchedulerRuntime,
         task_value: SchedulerTask,
         holder_value: McGenerationChunkHolder,
-        status_value: McChunkStatus,
         status_index: i32,
         step_value: McChunkStep,
         cache: McStaticCache2D,
-        feature_rank: i64,
     ) -> SchedulerNode {
         let slots: JavaArrayList = Self::slots_for_holder_locked(runtime_value, holder_value);
         let existing: SchedulerNode = JavaArrayList::get(slots, status_index);
@@ -406,10 +383,14 @@ impl SchedulerGraph {
             return existing;
         }
         let sequence: i64 = SchedulerHost::next_sequence();
+        let write_radius: i32 = McChunkStep::block_state_write_radius(step_value);
+        let mut feature_rank: i64 = -1i64;
+        if write_radius > 0 {
+            feature_rank = sequence;
+        }
         let node_value: SchedulerNode = SchedulerNode::new(
             runtime_value,
             holder_value,
-            status_value,
             status_index,
             step_value,
             cache,
@@ -420,18 +401,14 @@ impl SchedulerGraph {
         runtime_value.active_nodes = runtime_value.active_nodes + 1;
         Self::add_waiter_locked(node_value, task_value);
         Self::expand_node_deps_locked(runtime_value, task_value, node_value, step_value, cache);
-        if !node_value.failed {
-            let write_radius: i32 = McChunkStep::block_state_write_radius(step_value);
-            if write_radius > 0 {
-                Self::register_write_order_locked(
-                    runtime_value,
-                    task_value,
-                    node_value,
-                    holder_value,
-                    cache,
-                    write_radius,
-                );
-            }
+        if !node_value.failed && write_radius > 0 {
+            Self::register_write_order_locked(
+                runtime_value,
+                node_value,
+                holder_value,
+                cache,
+                write_radius,
+            );
         }
         Self::finalize_node_locked(runtime_value, node_value);
         node_value
@@ -476,11 +453,9 @@ impl SchedulerGraph {
                         runtime_value,
                         task_value,
                         dep_holder,
-                        dep_status,
                         dep_index,
                         dep_step,
                         cache,
-                        -1i64,
                     );
                     Self::add_edge_locked(dep_node, node_value);
                 }
@@ -531,19 +506,12 @@ impl SchedulerGraph {
 
     pub fn register_write_order_locked(
         runtime_value: SchedulerRuntime,
-        task_value: SchedulerTask,
         node_value: SchedulerNode,
         holder_value: McGenerationChunkHolder,
         cache: McStaticCache2D,
         write_radius: i32,
     ) {
-        let mut rank: i64 = node_value.feature_rank;
-        if rank < 0i64 {
-            let task_seq: i64 = task_value.task_seq;
-            let sequence: i64 = node_value.sequence;
-            rank = task_seq * 1048576i64 + sequence;
-            node_value.feature_rank = rank;
-        }
+        let rank: i64 = node_value.feature_rank;
         let status_index: i32 = node_value.status_index;
         let pos: McChunkPos = McGenerationChunkHolder::get_pos(holder_value);
         let x: i32 = McChunkPos::x(pos);
@@ -560,16 +528,19 @@ impl SchedulerGraph {
                         Self::slots_for_holder_locked(runtime_value, other_holder);
                     let other_node: SchedulerNode = JavaArrayList::get(slots, status_index);
                     if other_node != JvmObject::null() {
-                        let other_rank: i64 = other_node.feature_rank;
-                        if rank > other_rank {
-                            Self::add_edge_locked(other_node, node_value);
-                        } else if rank < other_rank {
-                            let other_state: i32 = other_node.state;
-                            if other_state == 0 {
-                                let waiting: i32 = other_node.waiting;
-                                other_node.waiting = waiting + 1;
-                                let dependents: JavaArrayList = node_value.dependents;
-                                let _added: bool = JavaArrayList::add(dependents, other_node);
+                        let other_radius: i32 =
+                            McChunkStep::block_state_write_radius(other_node.step);
+                        if other_radius > 0 {
+                            let other_rank: i64 = other_node.feature_rank;
+                            if rank > other_rank {
+                                Self::add_edge_locked(other_node, node_value);
+                            } else if rank < other_rank {
+                                let other_state: i32 = other_node.state;
+                                if other_state == 0 {
+                                    Self::add_edge_locked(node_value, other_node);
+                                } else if other_state != 3 && other_state != 4 {
+                                    node_value.failed = true;
+                                }
                             }
                         }
                     }
@@ -635,7 +606,6 @@ impl SchedulerGraph {
         let level: i32 = McGenerationChunkHolder::get_queue_level(holder);
         node_value.priority = level;
         node_value.state = 1;
-        node_value.queued = true;
         SchedulerHost::push_ready_locked(node_value);
         SchedulerHost::signal_workers_locked();
     }
@@ -655,12 +625,5 @@ impl SchedulerGraph {
 
     pub fn close_runtime_locked(runtime_value: SchedulerRuntime) {
         runtime_value.closed = true;
-        let tasks: JavaArrayList = runtime_value.tasks;
-        let mut index: i32 = JavaArrayList::size(tasks) - 1;
-        while index >= 0 {
-            let task_value: SchedulerTask = JavaArrayList::get(tasks, index);
-            Self::finish_task_locked(task_value, true);
-            index = index - 1;
-        }
     }
 }

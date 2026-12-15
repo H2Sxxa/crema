@@ -2,7 +2,7 @@
 
 use mocha_jvm::{JvmObject, mocha_bind};
 
-use crate::bindings::jdk::JavaCompletableFuture;
+use crate::bindings::jdk::{JavaCompletableFuture, JavaUtilList};
 use crate::bindings::mc::McChunkAccess;
 
 /// `java.lang.Runnable`.
@@ -13,7 +13,10 @@ pub trait JRunnable {
 
 /// `net.minecraft.server.level.ChunkMap`.
 #[mocha_bind("net/minecraft/server/level/ChunkMap")]
-pub trait McChunkMap {}
+pub trait McChunkMap {
+    #[field("pendingGenerationTasks")]
+    fn pending_generation_tasks(&self) -> JavaUtilList;
+}
 
 /// `net.minecraft.server.level.GeneratingChunkMap`.
 #[mocha_bind(interface = "net/minecraft/server/level/GeneratingChunkMap")]
@@ -138,6 +141,14 @@ pub trait McGenerationChunkHolder {
         chunk_map: McGeneratingChunkMap,
         cache: McStaticCache2D,
     ) -> JavaCompletableFuture;
+
+    #[rename("applyStep")]
+    fn original_apply_step(
+        &self,
+        step: McChunkStep,
+        chunk_map: McGeneratingChunkMap,
+        cache: McStaticCache2D,
+    ) -> JavaCompletableFuture;
 }
 
 /// `net.minecraft.server.level.ChunkGenerationTask`.
@@ -149,9 +160,6 @@ pub trait McChunkGenerationTask {
     #[rename("getCenter")]
     fn get_center(&self) -> McGenerationChunkHolder;
 
-    #[rename("getPos")]
-    fn get_pos(&self) -> crate::bindings::mc::McChunkPos;
-
     #[rename("crema$cache")]
     fn crema_cache(&self) -> McStaticCache2D;
 
@@ -161,8 +169,20 @@ pub trait McChunkGenerationTask {
     #[rename("crema$canLoadWithoutGeneration")]
     fn crema_can_load_without_generation(&self) -> bool;
 
-    #[rename("crema$chunkMap")]
-    fn crema_chunk_map(&self) -> McGeneratingChunkMap;
+    #[rename("crema$isMarkedForCancellation")]
+    fn crema_is_marked_for_cancellation(&self) -> bool;
+
+    #[field("cache")]
+    fn original_cache(&self) -> McStaticCache2D;
+
+    #[field("markedForCancellation")]
+    fn original_marked_for_cancellation(&self) -> bool;
+
+    #[rename("releaseClaim")]
+    fn original_release_claim(&self);
+
+    #[rename("canLoadWithoutGeneration")]
+    fn original_can_load_without_generation(&self) -> bool;
 
     #[rename("markForCancellation")]
     fn mark_for_cancellation(&self);

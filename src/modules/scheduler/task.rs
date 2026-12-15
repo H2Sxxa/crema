@@ -2,9 +2,7 @@
 
 use mocha_jvm::{mocha_class, mocha_class_impl};
 
-use crate::bindings::mc_scheduler::{
-    McChunkGenerationTask, McChunkStatus, McGenerationChunkHolder, McStaticCache2D,
-};
+use crate::bindings::mc_scheduler::{McChunkGenerationTask, McChunkStatus, McStaticCache2D};
 use crate::modules::scheduler::runtime::SchedulerRuntime;
 use crate::package::*;
 
@@ -13,7 +11,6 @@ use crate::package::*;
 pub struct SchedulerTask {
     pub runtime: SchedulerRuntime,
     pub java_task: McChunkGenerationTask,
-    pub center: McGenerationChunkHolder,
     pub cache: McStaticCache2D,
     pub target_status: McChunkStatus,
     pub target_index: i32,
@@ -24,7 +21,6 @@ pub struct SchedulerTask {
     pub failed: bool,
     pub cancelled: bool,
     pub finished: bool,
-    pub task_seq: i64,
 }
 
 #[mocha_class_impl]
@@ -32,18 +28,15 @@ impl SchedulerTask {
     pub fn new(
         runtime: SchedulerRuntime,
         java_task: McChunkGenerationTask,
-        center: McGenerationChunkHolder,
         cache: McStaticCache2D,
         target_status: McChunkStatus,
         target_index: i32,
         center_x: i32,
         center_z: i32,
-        task_seq: i64,
     ) -> Self {
         Self {
             runtime,
             java_task,
-            center,
             cache,
             target_status,
             target_index,
@@ -54,7 +47,6 @@ impl SchedulerTask {
             failed: false,
             cancelled: false,
             finished: false,
-            task_seq,
         }
     }
 }
