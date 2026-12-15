@@ -117,16 +117,22 @@ impl SchedulerHost {
             return;
         }
         Self::lock();
-        let runtime_value: SchedulerRuntime = Self::get_or_create_runtime_locked(chunk_map);
-        let count: i32 = JavaUtilList::size(tasks);
-        let mut index: i32 = 0;
-        while index < count {
-            let java_task: McChunkGenerationTask = JavaUtilList::get(tasks, index);
-            let task_seq: i64 = Self::next_sequence();
-            SchedulerGraph::submit_task_locked(runtime_value, java_task, task_seq);
-            index = index + 1;
+        mocha_jvm::try_catch! {
+            try {
+                let runtime_value: SchedulerRuntime =
+                    Self::get_or_create_runtime_locked(chunk_map);
+                let count: i32 = JavaUtilList::size(tasks);
+                let mut index: i32 = 0;
+                while index < count {
+                    let java_task: McChunkGenerationTask = JavaUtilList::get(tasks, index);
+                    let task_seq: i64 = Self::next_sequence();
+                    SchedulerGraph::submit_task_locked(runtime_value, java_task, task_seq);
+                    index = index + 1;
+                }
+            } finally {
+                Self::unlock();
+            }
         }
-        Self::unlock();
     }
 
     pub fn get_or_create_runtime_locked(chunk_map: McGeneratingChunkMap) -> SchedulerRuntime {
@@ -149,17 +155,22 @@ impl SchedulerHost {
             return false;
         }
         Self::lock();
-        let runtimes: JavaIdentityHashMap = Self::RUNTIMES.get();
-        let existing: SchedulerRuntime = JavaIdentityHashMap::get(runtimes, chunk_map);
         let mut result: bool = false;
-        if existing != JvmObject::null() {
-            if !existing.closed {
-                if existing.active_nodes > 0 || existing.active_tasks > 0 {
-                    result = true;
+        mocha_jvm::try_catch! {
+            try {
+                let runtimes: JavaIdentityHashMap = Self::RUNTIMES.get();
+                let existing: SchedulerRuntime = JavaIdentityHashMap::get(runtimes, chunk_map);
+                if existing != JvmObject::null() {
+                    if !existing.closed {
+                        if existing.active_nodes > 0 || existing.active_tasks > 0 {
+                            result = true;
+                        }
+                    }
                 }
+            } finally {
+                Self::unlock();
             }
         }
-        Self::unlock();
         result
     }
 
@@ -168,13 +179,18 @@ impl SchedulerHost {
             return;
         }
         Self::lock();
-        let runtimes: JavaIdentityHashMap = Self::RUNTIMES.get();
-        let existing: SchedulerRuntime = JavaIdentityHashMap::get(runtimes, chunk_map);
-        if existing != JvmObject::null() {
-            SchedulerGraph::close_runtime_locked(existing);
-            let _old: JvmObject = JavaIdentityHashMap::remove(runtimes, chunk_map);
+        mocha_jvm::try_catch! {
+            try {
+                let runtimes: JavaIdentityHashMap = Self::RUNTIMES.get();
+                let existing: SchedulerRuntime = JavaIdentityHashMap::get(runtimes, chunk_map);
+                if existing != JvmObject::null() {
+                    SchedulerGraph::close_runtime_locked(existing);
+                    let _old: JvmObject = JavaIdentityHashMap::remove(runtimes, chunk_map);
+                }
+            } finally {
+                Self::unlock();
+            }
         }
-        Self::unlock();
     }
 
     pub fn on_task_cancel(java_task: McChunkGenerationTask) {
@@ -182,36 +198,47 @@ impl SchedulerHost {
             return;
         }
         Self::lock();
-        let task_map: JavaIdentityHashMap = Self::TASKS_BY_JAVA.get();
-        let existing: SchedulerTask = JavaIdentityHashMap::get(task_map, java_task);
-        if existing != JvmObject::null() {
-            if !existing.finished {
-                existing.cancelled = true;
-                if existing.pending <= 0 {
-                    SchedulerGraph::advance_task_locked(existing);
+        mocha_jvm::try_catch! {
+            try {
+                let task_map: JavaIdentityHashMap = Self::TASKS_BY_JAVA.get();
+                let existing: SchedulerTask = JavaIdentityHashMap::get(task_map, java_task);
+                if existing != JvmObject::null() {
+                    if !existing.finished {
+                        existing.cancelled = true;
+                        if existing.pending <= 0 {
+                            SchedulerGraph::advance_task_locked(existing);
+                        }
+                    }
                 }
+            } finally {
+                Self::unlock();
             }
         }
-        Self::unlock();
     }
 
     pub fn worker_loop() {
-        Self::lock();
         let mut active: bool = true;
         while active {
-            let node_value: JvmObject = Self::pop_ready_locked();
-            if node_value == JvmObject::null() {
-                let waiting: i32 = Self::WAITING_WORKERS.get();
-                Self::WAITING_WORKERS.set(waiting + 1);
-                let condition: JavaCondition = Self::CONDITION.get();
-                JavaCondition::await_condition(condition);
-                let waiting_after: i32 = Self::WAITING_WORKERS.get();
-                Self::WAITING_WORKERS.set(waiting_after - 1);
-            } else {
+            Self::lock();
+            let mut node_value: JvmObject = JvmObject::null();
+            mocha_jvm::try_catch! {
+                try {
+                    node_value = Self::pop_ready_locked();
+                    if node_value == JvmObject::null() {
+                        let waiting: i32 = Self::WAITING_WORKERS.get();
+                        Self::WAITING_WORKERS.set(waiting + 1);
+                        let condition: JavaCondition = Self::CONDITION.get();
+                        JavaCondition::await_condition(condition);
+                        let waiting_after: i32 = Self::WAITING_WORKERS.get();
+                        Self::WAITING_WORKERS.set(waiting_after - 1);
+                    }
+                } finally {
+                    Self::unlock();
+                }
+            }
+            if node_value != JvmObject::null() {
                 let node: SchedulerNode = node_value.cast::<SchedulerNode>();
-                Self::unlock();
                 SchedulerGraph::execute_node(node);
-                Self::lock();
             }
         }
     }

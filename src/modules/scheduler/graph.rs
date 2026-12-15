@@ -31,8 +31,13 @@ impl SchedulerGraph {
             }
         }
         SchedulerHost::lock();
-        Self::complete_node_locked(node, success);
-        SchedulerHost::unlock();
+        mocha_jvm::try_catch! {
+            try {
+                Self::complete_node_locked(node, success);
+            } finally {
+                SchedulerHost::unlock();
+            }
+        }
     }
 
     pub fn complete_node_locked(node: SchedulerNode, success: bool) {
