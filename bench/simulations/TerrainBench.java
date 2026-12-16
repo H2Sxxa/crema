@@ -3,6 +3,7 @@ import io.github.h2sxxa.crema.core.CremaNative;
 import io.github.h2sxxa.crema.engine.BiomeQuartCache;
 import io.github.h2sxxa.crema.engine.JvmAquiferFill;
 import io.github.h2sxxa.crema.engine.NoiseNative;
+import io.github.h2sxxa.crema.engine.SurfaceRuleNative;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -58,6 +59,8 @@ import net.minecraft.world.level.levelgen.densityfunction.DensitySamplerSet;
 import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
 import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.levelgen.material.rule.MaterialRule;
+import net.minecraft.world.level.levelgen.material.MaterialRuleContext;
+import net.minecraft.world.level.levelgen.material.rule.RuleEvaluator;
 
 /**
  * Headless replay of the real {@code TERRAIN} stage:
@@ -74,6 +77,14 @@ public final class TerrainBench {
     private static long volumeNativeHits;
     private static long volumeFallbacks;
     private static long biomePointCalls;
+    private static long productionBiomeCalls;
+    private static long pointBiomeCalls;
+    private static long zoomPrepared;
+    private static long zoomPrepareNanos;
+    private static long zoomHits;
+    private static long zoomFallbacks;
+    private static boolean surfaceEvaluatorEnabled =
+            !Boolean.getBoolean("terrain.noSurfaceEvaluator");
     private static final int SIZE_X = 16;
     private static final int SIZE_Z = 16;
     private static final Field BUFFER_VALUES;
@@ -167,6 +178,12 @@ public final class TerrainBench {
                     options, randomState, settings, fluidPicker, factory, delegateSource,
                     materialRule, plains);
         }
+        if (Boolean.getBoolean("terrain.compareSurface")) {
+            compareSurfaceEvaluator(
+                    options, randomState, settings, fluidPicker, factory, delegateSource,
+                    materialRule);
+            return;
+        }
 
         for (int i = 0; i < options.warmup; i++) {
             if (!options.onlyNative) {
@@ -227,6 +244,13 @@ public final class TerrainBench {
                 "native density: point hits=%d fallbacks=%d, volume hits=%d fallbacks=%d%n",
                 pointNativeHits, pointFallbacks, volumeNativeHits, volumeFallbacks);
         System.out.printf("biome point calls=%d%n", biomePointCalls);
+        System.out.printf(
+                "surface biome calls=%d point=%d%n", productionBiomeCalls, pointBiomeCalls);
+        System.out.printf(
+                "biome zoom: prepared=%d prepareMs=%.4f hits=%d fallbacks=%d%n",
+                zoomPrepared,
+                zoomPrepared == 0 ? 0.0 : zoomPrepareNanos / 1_000_000.0 / zoomPrepared,
+                zoomHits, zoomFallbacks);
     }
 
     private static void verifyParity(
@@ -344,6 +368,63 @@ public final class TerrainBench {
         return totals;
     }
 
+    private static void compareSurfaceEvaluator(
+            Options options,
+            RandomState randomState,
+            NoiseGeneratorSettings settings,
+            Aquifer.FluidPicker fluidPicker,
+            PalettedContainerFactory factory,
+            MultiNoiseBiomeSource delegateSource,
+            MaterialRule materialRule) throws Exception {
+        for (int i = 0; i < options.warmup; i++) {
+            surfaceEvaluatorEnabled = true;
+            runRound(
+                    options, randomState, settings, fluidPicker, factory, delegateSource,
+                    materialRule, -(i + 1), true);
+            surfaceEvaluatorEnabled = false;
+            runRound(
+                    options, randomState, settings, fluidPicker, factory, delegateSource,
+                    materialRule, -(i + 1), true);
+        }
+        double[] on = new double[options.rounds];
+        double[] off = new double[options.rounds];
+        for (int round = 0; round < options.rounds; round++) {
+            if ((round & 1) == 0) {
+                surfaceEvaluatorEnabled = true;
+                on[round] = runRound(
+                        options, randomState, settings, fluidPicker, factory, delegateSource,
+                        materialRule, round, true)[2];
+                surfaceEvaluatorEnabled = false;
+                off[round] = runRound(
+                        options, randomState, settings, fluidPicker, factory, delegateSource,
+                        materialRule, round, true)[2];
+            } else {
+                surfaceEvaluatorEnabled = false;
+                off[round] = runRound(
+                        options, randomState, settings, fluidPicker, factory, delegateSource,
+                        materialRule, round, true)[2];
+                surfaceEvaluatorEnabled = true;
+                on[round] = runRound(
+                        options, randomState, settings, fluidPicker, factory, delegateSource,
+                        materialRule, round, true)[2];
+            }
+        }
+        surfaceEvaluatorEnabled = true;
+        double onMedian = median(on);
+        double offMedian = median(off);
+        double[] ratios = new double[options.rounds];
+        double[] diffs = new double[options.rounds];
+        for (int round = 0; round < options.rounds; round++) {
+            ratios[round] = off[round] / on[round];
+            diffs[round] = off[round] - on[round];
+        }
+        System.out.printf(
+                "surface evaluator: on=%.4f ms off=%.4f ms speedup=%.3fx "
+                        + "pairedSpeedup=%.3fx pairedDelta=%.4f ms%n",
+                onMedian, offMedian, offMedian / onMedian,
+                median(ratios), median(diffs));
+    }
+
     private static double[] runJavaArm(
             ProtoChunk chunk,
             RandomState randomState,
@@ -398,25 +479,16 @@ public final class TerrainBench {
         if (nativeBiome && CREMA_POINT_RESOLVER != null) {
             Climate.Sampler sampler =
                     randomState.createClimateSampler(SamplerContext.EMPTY_UNCACHED);
-            BiomeResolver point = (BiomeResolver) CREMA_POINT_RESOLVER.newInstance(
-                    delegateSource, sampler);
-            int minQx = (pos.getMinBlockX() - 2) >> 2;
-            int minQy = (noiseSettings.minY() - 2) >> 2;
-            int minQz = (pos.getMinBlockZ() - 2) >> 2;
-            int maxQx = ((pos.getMinBlockX() + 15 - 2) >> 2) + 1;
-            int maxQy = ((noiseSettings.minY() + noiseSettings.height() - 1 - 2) >> 2) + 1;
-            int maxQz = ((pos.getMinBlockZ() + 15 - 2) >> 2) + 1;
-            BiomeQuartCache cache = (BiomeQuartCache) BiomeQuartCache.create();
-            cache.prepare_region(
-                    point, minQx, minQy, minQz,
-                    maxQx - minQx + 1, maxQy - minQy + 1, maxQz - minQz + 1);
-            resolver = new ProductionBiomeResolver(point, cache);
+            resolver = new CountingPointBiomeResolver(delegateSource, sampler);
         } else {
             resolver = biomeSource.createUncachedResolver(randomState);
         }
-        BiomeManager biomeManager =
-                new BiomeManager(resolver, BiomeManager.obfuscateSeed(randomState.seed()));
+        BiomeManager biomeManager = createBiomeManagerForProbe(
+                resolver, randomState.seed());
         Set<Holder<Biome>> possibleBiomes = biomeSource.possibleBiomes();
+        MaterialRule effectiveMaterialRule = nativeFill && surfaceEvaluatorEnabled
+                ? new CremaCompiledRule(materialRule)
+                : materialRule;
 
         double[] times = new double[5];
         long totalStart = System.nanoTime();
@@ -446,14 +518,14 @@ public final class TerrainBench {
         start = System.nanoTime();
         BUILD_SURFACE.invoke(
                 generator, chunk, noiseChunk, randomState, biomeManager,
-                possibleBiomes, materialRule);
+                possibleBiomes, effectiveMaterialRule);
         split = System.nanoTime();
         times[2] = (split - start) / 1_000_000.0;
 
         start = System.nanoTime();
         GENERATE_CARVERS.invoke(
                 generator, chunk, Blender.empty(), noiseChunk, randomState,
-                biomeManager, null, materialRule);
+                biomeManager, null, effectiveMaterialRule);
         split = System.nanoTime();
         times[3] = (split - start) / 1_000_000.0;
 
@@ -538,6 +610,117 @@ public final class TerrainBench {
         return Holder.direct(settings);
     }
 
+    private static BiomeManager createBiomeManagerForProbe(
+            BiomeResolver resolver, long seed) {
+        String mode = System.getProperty("terrain.biomeMode", "normal");
+        long zoomSeed = BiomeManager.obfuscateSeed(seed);
+        if (resolver instanceof io.github.h2sxxa.crema.engine.CremaPointBiomeResolver) {
+            if ("normal".equals(mode)) {
+                return new ZoomBiomeManager(resolver, zoomSeed);
+            }
+            if ("quart".equals(mode)) {
+                return new QuartBiomeManager(new QuartRedirectResolver(resolver), zoomSeed);
+            }
+            if ("quantized".equals(mode) || "fixed".equals(mode)) {
+                return new ProbeBiomeManager(
+                        new QuartRedirectResolver(resolver), zoomSeed, mode);
+            }
+        }
+        return new BiomeManager(resolver, zoomSeed);
+    }
+
+    private static final class ZoomBiomeManager extends BiomeManager {
+        private final BiomeResolver resolver;
+        private final long zoomSeed;
+        private BiomeQuartCache cache;
+
+        private ZoomBiomeManager(BiomeResolver resolver, long zoomSeed) {
+            super(resolver, zoomSeed);
+            this.resolver = resolver;
+            this.zoomSeed = zoomSeed;
+        }
+
+        @SuppressWarnings("unchecked")
+        @Override
+        public Holder<Biome> getBiome(int x, int y, int z) {
+            if (cache == null) {
+                cache = (BiomeQuartCache) BiomeQuartCache.create();
+            }
+            if (cache.needs_prepare()) {
+                long prepareStart = System.nanoTime();
+                cache.prepare_region(
+                        resolver, zoomSeed, x >> 4, z >> 4, -32, 6, 128, 6);
+                zoomPrepareNanos += System.nanoTime() - prepareStart;
+                zoomPrepared++;
+            }
+            Holder<Biome> zoomed = (Holder<Biome>) cache.resolve_zoomed(x, y, z);
+            if (zoomed != null) {
+                zoomHits++;
+                return zoomed;
+            }
+            zoomFallbacks++;
+            return super.getBiome(x, y, z);
+        }
+    }
+
+    private static final class QuartBiomeManager extends BiomeManager {
+        private final QuartRedirectResolver redirect;
+        private final long zoomSeed;
+
+        private QuartBiomeManager(QuartRedirectResolver redirect, long zoomSeed) {
+            super(redirect, zoomSeed);
+            this.redirect = redirect;
+            this.zoomSeed = zoomSeed;
+        }
+
+        @Override
+        public Holder<Biome> getBiome(int x, int y, int z) {
+            if (redirect.cache == null) {
+                redirect.cache = (BiomeQuartCache) BiomeQuartCache.create();
+                long prepareStart = System.nanoTime();
+                redirect.cache.prepare_region(
+                        redirect.delegate, zoomSeed, x >> 4, z >> 4, -32, 6, 128, 6);
+                zoomPrepareNanos += System.nanoTime() - prepareStart;
+                zoomPrepared++;
+            }
+            return super.getBiome(x, y, z);
+        }
+    }
+
+    private static final class ProbeBiomeManager extends BiomeManager {
+        private final QuartRedirectResolver redirect;
+        private final long zoomSeed;
+        private final String mode;
+        private Holder<Biome> fixed;
+
+        private ProbeBiomeManager(QuartRedirectResolver redirect, long zoomSeed, String mode) {
+            super(redirect, zoomSeed);
+            this.redirect = redirect;
+            this.zoomSeed = zoomSeed;
+            this.mode = mode;
+        }
+
+        @SuppressWarnings("unchecked")
+        @Override
+        public Holder<Biome> getBiome(int x, int y, int z) {
+            if (redirect.cache == null) {
+                redirect.cache = (BiomeQuartCache) BiomeQuartCache.create();
+                redirect.cache.prepare_region(
+                        redirect.delegate, zoomSeed,
+                        x >> 4, z >> 4, -32, 6, 128, 6);
+                zoomPrepared++;
+            }
+            if ("quantized".equals(mode)) {
+                return (Holder<Biome>) redirect.cache.resolve(
+                        redirect.delegate, (x - 2) >> 2, (y - 2) >> 2, (z - 2) >> 2);
+            }
+            if (fixed == null) {
+                fixed = redirect.delegate.getNoiseBiome(0, 0, 0);
+            }
+            return fixed;
+        }
+    }
+
     private static final class WrappedBiomeSource extends BiomeSource {
         private final MultiNoiseBiomeSource delegate;
         private final boolean nativeBiome;
@@ -574,19 +757,54 @@ public final class TerrainBench {
         }
     }
 
-    private static final class ProductionBiomeResolver implements BiomeResolver {
+    private static final class QuartRedirectResolver implements BiomeResolver {
         private final BiomeResolver delegate;
-        private final BiomeQuartCache cache;
+        private BiomeQuartCache cache;
 
-        private ProductionBiomeResolver(BiomeResolver delegate, BiomeQuartCache cache) {
+        private QuartRedirectResolver(BiomeResolver delegate) {
             this.delegate = delegate;
-            this.cache = cache;
         }
 
         @SuppressWarnings("unchecked")
         @Override
         public Holder<Biome> getNoiseBiome(int x, int y, int z) {
+            productionBiomeCalls++;
             return (Holder<Biome>) cache.resolve(delegate, x, y, z);
+        }
+    }
+
+    private static final class CountingPointBiomeResolver
+            extends io.github.h2sxxa.crema.engine.CremaPointBiomeResolver {
+        private CountingPointBiomeResolver(MultiNoiseBiomeSource source, Climate.Sampler sampler) {
+            super(source, sampler);
+        }
+
+        @Override
+        public Holder<Biome> getNoiseBiome(int x, int y, int z) {
+            pointBiomeCalls++;
+            return super.getNoiseBiome(x, y, z);
+        }
+    }
+
+    private static final class CremaCompiledRule implements MaterialRule {
+        private final MaterialRule delegate;
+
+        private CremaCompiledRule(MaterialRule delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public RuleEvaluator compile(MaterialRuleContext context) {
+            Object compiled = SurfaceRuleNative.compile_surface_rule_object(delegate, context);
+            if (compiled != null) {
+                return (RuleEvaluator) compiled;
+            }
+            return delegate.compile(context);
+        }
+
+        @Override
+        public MapCodec<? extends MaterialRule> codec() {
+            return delegate.codec();
         }
     }
 

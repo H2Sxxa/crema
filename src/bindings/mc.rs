@@ -7,6 +7,7 @@
 
 use mocha_jvm::{Array, JvmObject, mocha_bind};
 
+pub use super::mc_surface::*;
 pub use super::mc_worldgen::*;
 
 // ---------------------------------------------------------------------------
@@ -141,6 +142,9 @@ pub trait McLevelChunkSection {
     #[rename("hasOnlyAir")]
     fn has_only_air(&self) -> bool;
 
+    #[rename("getBlockState")]
+    fn get_block_state(&self, x: i32, y: i32, z: i32) -> McBlockState;
+
     #[rename("setBlockState")]
     fn set_block_state(
         &self,
@@ -180,6 +184,9 @@ pub trait McChunkAccess {
     #[rename("getSectionIndex")]
     fn get_section_index(&self, y: i32) -> i32;
 
+    #[rename("getBlockState")]
+    fn get_block_state(&self, pos: McBlockPos) -> McBlockState;
+
     #[field("chunkPos")]
     fn chunk_pos(&self) -> McChunkPos;
 
@@ -195,6 +202,9 @@ pub trait McChunkAccess {
     #[rename("markPosForPostProcessing")]
     fn mark_pos_for_postprocessing(&self, pos: McBlockPos);
 }
+
+#[mocha_bind("net/minecraft/world/level/chunk/ProtoChunk")]
+pub trait McProtoChunk {}
 
 #[mocha_bind("net/minecraft/world/level/chunk/BlockColumn")]
 pub trait McBlockColumn {
@@ -250,6 +260,18 @@ pub trait JavaComparable {
 pub trait McFluidState {
     #[rename("isEmpty")]
     fn is_empty(&self) -> bool;
+}
+
+#[mocha_bind("net/minecraft/world/level/material/Fluid")]
+pub trait McFluid {
+    #[rename("defaultFluidState")]
+    fn default_fluid_state(&self) -> McFluidState;
+}
+
+#[mocha_bind("net/minecraft/world/level/material/Fluids")]
+pub trait McFluids {
+    #[field("EMPTY", descriptor = "Lnet/minecraft/world/level/material/Fluid;")]
+    fn empty() -> McFluid;
 }
 
 #[mocha_bind("net/minecraft/world/level/block/state/BlockState")]
@@ -698,6 +720,9 @@ pub trait McBiomeResolver {
 pub trait McBiomeManager {
     #[field("noiseBiomeSource")]
     fn noise_biome_source(&self) -> JvmObject;
+
+    #[field("biomeZoomSeed")]
+    fn biome_zoom_seed(&self) -> i64;
 }
 
 #[mocha_bind("net/minecraft/world/level/biome/MultiNoiseBiomeSource")]

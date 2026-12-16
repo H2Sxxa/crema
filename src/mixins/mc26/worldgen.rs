@@ -781,21 +781,27 @@ impl Mc26BiomeManagerMixin {
     #[annotate(Inject {
         method: &["getBiome(III)Lnet/minecraft/core/Holder;"],
         at: vec![At("HEAD")],
-        cancellable: false,
+        cancellable: true,
         require: 0,
     })]
-    pub fn crema_prepare_biome_cache(&self, x: i32, _y: i32, z: i32) {
+    pub fn crema_zoom_biome(&self, x: i32, y: i32, z: i32, cir: CallbackInfoReturnable) {
         if CremaConfig::master_enabled() && CremaConfig::biome_enabled() {
-            if self.biome_cache == JvmObject::null() {
-                self.biome_cache = biome::BiomeQuartCache::create();
+            let resolver: JvmObject = McBiomeManager::noise_biome_source(self);
+            if resolver.is_instance::<biome::PointBiomeResolver>() {
+                if self.biome_cache == JvmObject::null() {
+                    self.biome_cache = biome::BiomeQuartCache::create();
+                }
                 let cache: biome::BiomeQuartCache =
                     self.biome_cache.cast::<biome::BiomeQuartCache>();
-                let resolver: JvmObject = McBiomeManager::noise_biome_source(self);
-                let chunk_min_x: i32 = x >> 4;
-                let chunk_min_z: i32 = z >> 4;
-                let min_qx: i32 = ((chunk_min_x << 4) - 2) >> 2;
-                let min_qz: i32 = ((chunk_min_z << 4) - 2) >> 2;
-                cache.prepare_region(resolver, min_qx, -32, min_qz, 6, 128, 6);
+                if cache.needs_prepare() {
+                    let seed: i64 = McBiomeManager::biome_zoom_seed(self);
+                    cache.prepare_region(resolver, seed, x >> 4, z >> 4, -32, 6, 128, 6);
+                }
+                let holder: McHolder = cache.resolve_zoomed(x, y, z);
+                let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
+                if holder != null_holder {
+                    CallbackInfoReturnable::set_return_value(cir, holder);
+                }
             }
         }
     }

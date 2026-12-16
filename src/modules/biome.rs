@@ -14,15 +14,14 @@ use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JValue};
 use mocha_jvm::{
     Array, CachedClass, IdentityCache, JvmObject, NativeContext, NativeError, mocha_class,
-    mocha_class_impl, mocha_native, with_array_critical,
+    mocha_class_impl, mocha_native, with_array_critical, with_array_critical_mut,
 };
 
 use crate::bindings::jdk::JavaSystem;
 use crate::bindings::mc::{
     McBiomeResolver, McClimateParameter, McClimateParameterList, McClimateRTree,
     McClimateRTreeLeaf, McClimateRTreeNode, McClimateRTreeSubTree, McClimateSampler,
-    McDensityBuffer, McDensitySamplerBound, McDensityVolume, McHolder,
-    McMultiNoiseBiomeSource,
+    McDensityBuffer, McDensitySamplerBound, McDensityVolume, McHolder, McMultiNoiseBiomeSource,
 };
 use crate::config::CremaModule;
 use crate::modules::density_vm::{self, CompiledDag};
@@ -36,6 +35,10 @@ static ENGINE_POINT_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
 const ENGINE_BIOME_QUART_CACHE: &str = pkg!("engine/BiomeQuartCache");
 static ENGINE_BIOME_QUART_CACHE_CLASS: CachedClass = CachedClass::new();
 const BIOME_QUART_CACHE_SIZE: i32 = 4096;
+const BIOME_ZOOM_CACHE_CELLS: i32 = 6 * 128 * 6;
+const BIOME_ZOOM_CACHE_DOUBLES: i32 = BIOME_ZOOM_CACHE_CELLS * 3;
+const BIOME_ZOOM_LCG_MULTIPLIER: i64 = 6_364_136_223_846_793_005;
+const BIOME_ZOOM_LCG_INCREMENT: i64 = 1_442_695_040_888_963_407;
 
 /// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
 /// for O(1) zero-JNI, zero-allocation chunk biome lookup.
@@ -125,24 +128,45 @@ impl PointBiomeResolver {
         )
     }
 
-    #[rename("getNoiseBiome")]
-    pub fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
-        crate::modules::biome::resolve_point_biome_object(
+    #[rename("crema$prepareRegion")]
+    pub fn prepare_region(
+        &self,
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        size_x: i32,
+        size_y: i32,
+        size_z: i32,
+        seed: i64,
+        fiddles: Array<f64>,
+    ) -> JvmObject {
+        crate::modules::biome::prepare_point_biome_region_object(
             self.source,
             self.sampler,
-            x,
-            y,
-            z,
+            min_x,
+            min_y,
+            min_z,
+            size_x,
+            size_y,
+            size_z,
+            seed,
+            fiddles,
         )
+    }
+
+    #[rename("getNoiseBiome")]
+    pub fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
+        crate::modules::biome::resolve_point_biome_object(self.source, self.sampler, x, y, z)
     }
 }
 
-/// Per-thread direct-mapped cache of quart-level biome lookups.
+/// Per-`BiomeManager` biome lookup cache.
 ///
-/// `BiomeManager#getBiome` keeps its vanilla eight-corner weighted selection
-/// untouched; this cache only avoids repeating `BiomeResolver#getNoiseBiome`
-/// for the same quart coordinate while `MaterialSystem#buildSurface` resets
-/// its per-block biome cache.
+/// For Crema's point resolver it eagerly builds one dense chunk-region resolver
+/// and precomputes the vanilla LCG zoom fiddles, so `BiomeManager#getBiome`
+/// replays the exact eight-corner weighted selection in pure JVM bytecode.
+/// Queries outside the prepared region (or non-Crema resolvers) fall back to
+/// the direct-mapped quart cache and the original `BiomeResolver`.
 #[mocha_class(ENGINE_BIOME_QUART_CACHE)]
 pub struct BiomeQuartCache {
     resolver: McBiomeResolver,
@@ -156,13 +180,17 @@ pub struct BiomeQuartCache {
     region_size_z: i32,
     keys: Array<i64>,
     values: Array<McHolder>,
+    fiddles: Array<f64>,
+    zoom_ready: bool,
+    prepared: bool,
 }
 
 #[mocha_class_impl]
 impl BiomeQuartCache {
     pub const CACHE_SIZE: i32 = 4096;
+    const ZOOM_MAX_CELLS: i32 = 4608;
 
-    pub fn new(keys: Array<i64>, values: Array<McHolder>) -> Self {
+    pub fn new(keys: Array<i64>, values: Array<McHolder>, fiddles: Array<f64>) -> Self {
         Self {
             resolver: JvmObject::null().cast::<McBiomeResolver>(),
             region_owner: JvmObject::null().cast::<McBiomeResolver>(),
@@ -175,6 +203,9 @@ impl BiomeQuartCache {
             region_size_z: 0,
             keys,
             values,
+            fiddles,
+            zoom_ready: false,
+            prepared: false,
         }
     }
 
@@ -182,21 +213,50 @@ impl BiomeQuartCache {
         crate::modules::biome::create_biome_quart_cache()
     }
 
+    pub fn needs_prepare(&self) -> bool {
+        !self.prepared
+    }
+
     pub fn prepare_region(
         &self,
         resolver: JvmObject,
-        min_x: i32,
+        seed: i64,
+        chunk_x: i32,
+        chunk_z: i32,
         min_y: i32,
-        min_z: i32,
         size_x: i32,
         size_y: i32,
         size_z: i32,
     ) {
+        let min_x: i32 = ((chunk_x << 4) - 2) >> 2;
+        let min_z: i32 = ((chunk_z << 4) - 2) >> 2;
+        // Mark prepared even on fallback so a non-Crema resolver never retries per block.
+        self.prepared = true;
+        self.zoom_ready = false;
         if resolver.is_instance::<PointBiomeResolver>() {
             let point: PointBiomeResolver = resolver.cast::<PointBiomeResolver>();
-            let region: JvmObject = PointBiomeResolver::create_region_resolver(
-                point, min_x, min_y, min_z, size_x, size_y, size_z,
-            );
+            let cells: i32 = size_x * size_y * size_z;
+            let mut region: JvmObject = JvmObject::null();
+            if cells > 0 && cells <= Self::ZOOM_MAX_CELLS {
+                region = PointBiomeResolver::prepare_region(
+                    point,
+                    min_x,
+                    min_y,
+                    min_z,
+                    size_x,
+                    size_y,
+                    size_z,
+                    seed,
+                    self.fiddles,
+                );
+                if region != JvmObject::null() {
+                    self.zoom_ready = true;
+                }
+            } else {
+                region = PointBiomeResolver::create_region_resolver(
+                    point, min_x, min_y, min_z, size_x, size_y, size_z,
+                );
+            }
             if region != JvmObject::null() {
                 let resolver_bound: McBiomeResolver = resolver.cast::<McBiomeResolver>();
                 self.resolver = resolver_bound;
@@ -216,6 +276,84 @@ impl BiomeQuartCache {
         self.region_size_x = 0;
         self.region_size_y = 0;
         self.region_size_z = 0;
+        self.zoom_ready = false;
+    }
+
+    /// Replays vanilla `BiomeManager#getBiome` eight-corner weighted selection
+    /// using precomputed fiddles and the dense region resolver.
+    pub fn resolve_zoomed(&self, x: i32, y: i32, z: i32) -> McHolder {
+        let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
+        if !self.zoom_ready || self.region_resolver == JvmObject::null() {
+            return null_holder;
+        }
+        let jx: i32 = x - 2;
+        let jy: i32 = y - 2;
+        let jz: i32 = z - 2;
+        let qx: i32 = jx >> 2;
+        let qy: i32 = jy >> 2;
+        let qz: i32 = jz >> 2;
+        if qx < self.region_min_x
+            || qx + 1 >= self.region_min_x + self.region_size_x
+            || qy < self.region_min_y
+            || qy + 1 >= self.region_min_y + self.region_size_y
+            || qz < self.region_min_z
+            || qz + 1 >= self.region_min_z + self.region_size_z
+        {
+            return null_holder;
+        }
+        let fx: f64 = (jx & 3) as f64 / 4.0;
+        let fy: f64 = (jy & 3) as f64 / 4.0;
+        let fz: f64 = (jz & 3) as f64 / 4.0;
+        let fxm1: f64 = fx - 1.0;
+        let fym1: f64 = fy - 1.0;
+        let fzm1: f64 = fz - 1.0;
+        let size_x: i32 = self.region_size_x;
+        let size_y: i32 = self.region_size_y;
+        let stride_y: i32 = 3;
+        let stride_x: i32 = size_y * 3;
+        let stride_z: i32 = size_x * size_y * 3;
+        let base: i32 = ((qz - self.region_min_z) * size_x + (qx - self.region_min_x)) * size_y
+            + (qy - self.region_min_y);
+        let fiddles_base: i32 = base * 3;
+        let fiddles: Array<f64> = self.fiddles;
+        let mut best: i32 = 0;
+        let mut best_distance: f64 = 64.0;
+        let mut i: i32 = 0;
+        while i < 8 {
+            let mut dx: f64 = fx;
+            let mut dy: f64 = fy;
+            let mut dz: f64 = fz;
+            let mut offset: i32 = fiddles_base;
+            if (i & 4) != 0 {
+                dx = fxm1;
+                offset = offset + stride_x;
+            }
+            if (i & 2) != 0 {
+                dy = fym1;
+                offset = offset + stride_y;
+            }
+            if (i & 1) != 0 {
+                dz = fzm1;
+                offset = offset + stride_z;
+            }
+            let f1: f64 = fiddles[offset];
+            let f2: f64 = fiddles[offset + 1];
+            let f3: f64 = fiddles[offset + 2];
+            let dz_term: f64 = dz + f3;
+            let dy_term: f64 = dy + f2;
+            let dx_term: f64 = dx + f1;
+            let distance: f64 = dz_term * dz_term + dy_term * dy_term + dx_term * dx_term;
+            if distance < best_distance {
+                best_distance = distance;
+                best = i;
+            }
+            i = i + 1;
+        }
+        let chosen_x: i32 = qx + ((best >> 2) & 1);
+        let chosen_y: i32 = qy + ((best >> 1) & 1);
+        let chosen_z: i32 = qz + (best & 1);
+        let region: ChunkBiomeResolver = self.region_resolver.cast::<ChunkBiomeResolver>();
+        region.get_noise_biome(chosen_x, chosen_y, chosen_z)
     }
 
     pub fn resolve(&self, resolver: McBiomeResolver, qx: i32, qy: i32, qz: i32) -> McHolder {
@@ -228,8 +366,7 @@ impl BiomeQuartCache {
             && qz >= self.region_min_z
             && qz < self.region_min_z + self.region_size_z
         {
-            let region: ChunkBiomeResolver =
-                self.region_resolver.cast::<ChunkBiomeResolver>();
+            let region: ChunkBiomeResolver = self.region_resolver.cast::<ChunkBiomeResolver>();
             return region.get_noise_biome(qx, qy, qz);
         }
 
@@ -880,12 +1017,16 @@ pub fn create_biome_quart_cache(ctx: &mut NativeContext) -> Result<JvmObject, Na
     let cache_cls = ENGINE_BIOME_QUART_CACHE_CLASS.get(&mut env, ENGINE_BIOME_QUART_CACHE)?;
     let keys = env.new_long_array(BIOME_QUART_CACHE_SIZE)?;
     let holder_cls = env.find_class("net/minecraft/core/Holder")?;
-    let values =
-        env.new_object_array(BIOME_QUART_CACHE_SIZE, holder_cls, JObject::null())?;
+    let values = env.new_object_array(BIOME_QUART_CACHE_SIZE, holder_cls, JObject::null())?;
+    let fiddles = env.new_double_array(BIOME_ZOOM_CACHE_DOUBLES)?;
     let cache = env.new_object(
         cache_cls,
-        "([J[Lnet/minecraft/core/Holder;)V",
-        &[JValue::Object(&keys), JValue::Object(&values)],
+        "([J[Lnet/minecraft/core/Holder;[D)V",
+        &[
+            JValue::Object(&keys),
+            JValue::Object(&values),
+            JValue::Object(&fiddles),
+        ],
     )?;
     Ok(JvmObject::from_local(cache))
 }
@@ -1023,6 +1164,186 @@ pub fn resolve_point_biome_object(
     }
 }
 
+fn create_chunk_biome_resolver_native<'local>(
+    env: &mut JNIEnv<'local>,
+    source: &JObject<'_>,
+    sampler: &JObject<'_>,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+) -> Result<Option<JObject<'local>>, NativeError> {
+    let total = (size_x as usize)
+        .saturating_mul(size_y as usize)
+        .saturating_mul(size_z as usize);
+    let param_list = McMultiNoiseBiomeSource::parameters(env, source)?;
+    if param_list.is_null() {
+        return Ok(None);
+    }
+    let Some((bvh, palette_arr_ref)) = get_or_compile_biome_bvh(env, &param_list)? else {
+        return Ok(None);
+    };
+
+    // Build `DensityVolume(sizeX, sizeY, sizeZ, minX*4, minY*4, minZ*4, 4, 4, 4)`.
+    let volume = McDensityVolume::new(
+        env,
+        size_x,
+        size_y,
+        size_z,
+        min_x << 2,
+        min_y << 2,
+        min_z << 2,
+        4,
+        4,
+        4,
+    )?;
+
+    let buf_t = McDensityBuffer::create_unpooled(env, total as i32)?;
+    let buf_h = McDensityBuffer::create_unpooled(env, total as i32)?;
+    let buf_c = McDensityBuffer::create_unpooled(env, total as i32)?;
+    let buf_e = McDensityBuffer::create_unpooled(env, total as i32)?;
+    let buf_d = McDensityBuffer::create_unpooled(env, total as i32)?;
+    let buf_w = McDensityBuffer::create_unpooled(env, total as i32)?;
+
+    let s_t = McClimateSampler::temperature(env, sampler)?;
+    let s_h = McClimateSampler::humidity(env, sampler)?;
+    let s_c = McClimateSampler::continentalness(env, sampler)?;
+    let s_e = McClimateSampler::erosion(env, sampler)?;
+    let s_d = McClimateSampler::depth(env, sampler)?;
+    let s_w = McClimateSampler::weirdness(env, sampler)?;
+
+    McDensitySamplerBound::sample_volume(env, &s_t, &buf_t, &volume)?;
+    McDensitySamplerBound::sample_volume(env, &s_h, &buf_h, &volume)?;
+    McDensitySamplerBound::sample_volume(env, &s_c, &buf_c, &volume)?;
+    McDensitySamplerBound::sample_volume(env, &s_e, &buf_e, &volume)?;
+    McDensitySamplerBound::sample_volume(env, &s_d, &buf_d, &volume)?;
+    McDensitySamplerBound::sample_volume(env, &s_w, &buf_w, &volume)?;
+
+    let arr_t = McDensityBuffer::values(env, &buf_t)?;
+    let arr_h = McDensityBuffer::values(env, &buf_h)?;
+    let arr_c = McDensityBuffer::values(env, &buf_c)?;
+    let arr_e = McDensityBuffer::values(env, &buf_e)?;
+    let arr_d = McDensityBuffer::values(env, &buf_d)?;
+    let arr_w = McDensityBuffer::values(env, &buf_w)?;
+
+    // Reuse thread-local scratch buffers (zero Rust heap allocations per chunk)
+    // and solve all 6D biome lookups in one AVX2 flat-BVH batch.
+    let j_indices: JIntArray<'_> =
+        BIOME_SCRATCH.with(|cell| -> Result<JIntArray<'_>, NativeError> {
+            let mut sc = cell.borrow_mut();
+            sc.resize(total);
+            let BiomeBatchScratch {
+                t,
+                h,
+                c,
+                e,
+                d,
+                w,
+                indices,
+            } = &mut *sc;
+            for (arr, dst) in [
+                (&arr_t, t.as_mut_slice()),
+                (&arr_h, h.as_mut_slice()),
+                (&arr_c, c.as_mut_slice()),
+                (&arr_e, e.as_mut_slice()),
+                (&arr_d, d.as_mut_slice()),
+                (&arr_w, w.as_mut_slice()),
+            ] {
+                with_array_critical::<f32, _>(env, arr, |src| {
+                    let n = total.min(src.len());
+                    dst[..n].copy_from_slice(&src[..n]);
+                })?;
+            }
+            bvh.resolve_batch(
+                &ClimateBatch::new(
+                    &t[..total],
+                    &h[..total],
+                    &c[..total],
+                    &e[..total],
+                    &d[..total],
+                    &w[..total],
+                ),
+                &mut indices[..total],
+            );
+            let arr: JIntArray<'_> = env.new_int_array(total as i32)?;
+            env.set_int_array_region(&arr, 0, &indices[..total])?;
+            Ok(arr)
+        })?;
+
+    let resolver_cls = ENGINE_BIOME_RESOLVER_CLASS.get(env, ENGINE_BIOME_RESOLVER)?;
+    let resolver = env.new_object(
+        resolver_cls,
+        "(IIIII[Lnet/minecraft/core/Holder;[I)V",
+        &[
+            JValue::Int(min_x),
+            JValue::Int(min_y),
+            JValue::Int(min_z),
+            JValue::Int(size_x),
+            JValue::Int(size_y),
+            JValue::Object(palette_arr_ref.as_obj()),
+            JValue::Object(&j_indices),
+        ],
+    )?;
+
+    stats::record_noise();
+    Ok(Some(resolver))
+}
+
+fn fill_zoom_fiddles_native(
+    fiddles: &mut [f64],
+    seed: i64,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+) {
+    let next = |state: i64, value: i64| {
+        state
+            .wrapping_mul(
+                state
+                    .wrapping_mul(BIOME_ZOOM_LCG_MULTIPLIER)
+                    .wrapping_add(BIOME_ZOOM_LCG_INCREMENT),
+            )
+            .wrapping_add(value)
+    };
+    let fiddle = |state: i64| {
+        let index = (((state >> 24) & 1023) as i32) as f64;
+        (index / 1024.0 - 0.5) * 0.9
+    };
+    let sx = size_x as usize;
+    let sy = size_y as usize;
+    let sz = size_z as usize;
+    for zi in 0..sz {
+        let cz = (min_z + zi as i32) as i64;
+        for xi in 0..sx {
+            let cx = (min_x + xi as i32) as i64;
+            for yi in 0..sy {
+                let cy = (min_y + yi as i32) as i64;
+                let mut state = seed;
+                state = next(state, cx);
+                state = next(state, cy);
+                state = next(state, cz);
+                state = next(state, cx);
+                state = next(state, cy);
+                state = next(state, cz);
+                let f1 = fiddle(state);
+                state = next(state, seed);
+                let f2 = fiddle(state);
+                state = next(state, seed);
+                let f3 = fiddle(state);
+                let base = ((zi * sx + xi) * sy + yi) * 3;
+                fiddles[base] = f1;
+                fiddles[base + 1] = f2;
+                fiddles[base + 2] = f3;
+            }
+        }
+    }
+}
+
 /// Coarse-boundary MC 26.3 Mixin entrypoint for `MultiNoiseBiomeSource#createResolverForChunk`.
 ///
 /// Evaluates the 6 climate `DensityBuffer`s (using MC's `sampleVolume`, accelerated by Crema's
@@ -1055,126 +1376,87 @@ pub fn create_chunk_biome_resolver_object(
     let res = source_obj.with_jobject(|source| {
         sampler_obj.with_jobject(|sampler| {
             if source.is_null() || sampler.is_null() {
-                return Ok::<_, NativeError>(JObject::null());
+                return Ok::<_, NativeError>(None);
             }
-            let param_list = McMultiNoiseBiomeSource::parameters(&mut env, source)?;
-            if param_list.is_null() {
-                return Ok(JObject::null());
-            }
-            let Some((bvh, palette_arr_ref)) = get_or_compile_biome_bvh(&mut env, &param_list)?
-            else {
-                return Ok(JObject::null());
-            };
-
-            // Build `DensityVolume(sizeX, sizeY, sizeZ, minX*4, minY*4, minZ*4, 4, 4, 4)`.
-            let volume = McDensityVolume::new(
-                &mut env,
-                size_x,
-                size_y,
-                size_z,
-                min_x << 2,
-                min_y << 2,
-                min_z << 2,
-                4,
-                4,
-                4,
-            )?;
-
-            let buf_t = McDensityBuffer::create_unpooled(&mut env, total as i32)?;
-            let buf_h = McDensityBuffer::create_unpooled(&mut env, total as i32)?;
-            let buf_c = McDensityBuffer::create_unpooled(&mut env, total as i32)?;
-            let buf_e = McDensityBuffer::create_unpooled(&mut env, total as i32)?;
-            let buf_d = McDensityBuffer::create_unpooled(&mut env, total as i32)?;
-            let buf_w = McDensityBuffer::create_unpooled(&mut env, total as i32)?;
-
-            let s_t = McClimateSampler::temperature(&mut env, sampler)?;
-            let s_h = McClimateSampler::humidity(&mut env, sampler)?;
-            let s_c = McClimateSampler::continentalness(&mut env, sampler)?;
-            let s_e = McClimateSampler::erosion(&mut env, sampler)?;
-            let s_d = McClimateSampler::depth(&mut env, sampler)?;
-            let s_w = McClimateSampler::weirdness(&mut env, sampler)?;
-
-            McDensitySamplerBound::sample_volume(&mut env, &s_t, &buf_t, &volume)?;
-            McDensitySamplerBound::sample_volume(&mut env, &s_h, &buf_h, &volume)?;
-            McDensitySamplerBound::sample_volume(&mut env, &s_c, &buf_c, &volume)?;
-            McDensitySamplerBound::sample_volume(&mut env, &s_e, &buf_e, &volume)?;
-            McDensitySamplerBound::sample_volume(&mut env, &s_d, &buf_d, &volume)?;
-            McDensitySamplerBound::sample_volume(&mut env, &s_w, &buf_w, &volume)?;
-
-            let arr_t = McDensityBuffer::values(&mut env, &buf_t)?;
-            let arr_h = McDensityBuffer::values(&mut env, &buf_h)?;
-            let arr_c = McDensityBuffer::values(&mut env, &buf_c)?;
-            let arr_e = McDensityBuffer::values(&mut env, &buf_e)?;
-            let arr_d = McDensityBuffer::values(&mut env, &buf_d)?;
-            let arr_w = McDensityBuffer::values(&mut env, &buf_w)?;
-
-            // Reuse thread-local scratch buffers (zero Rust heap allocations per chunk)
-            // and solve all 1,536 6D biome lookups in one AVX2 flat-BVH batch.
-            let j_indices: JIntArray<'_> =
-                BIOME_SCRATCH.with(|cell| -> Result<JIntArray<'_>, NativeError> {
-                    let mut sc = cell.borrow_mut();
-                    sc.resize(total);
-                    let BiomeBatchScratch {
-                        t,
-                        h,
-                        c,
-                        e,
-                        d,
-                        w,
-                        indices,
-                    } = &mut *sc;
-                    for (arr, dst) in [
-                        (&arr_t, t.as_mut_slice()),
-                        (&arr_h, h.as_mut_slice()),
-                        (&arr_c, c.as_mut_slice()),
-                        (&arr_e, e.as_mut_slice()),
-                        (&arr_d, d.as_mut_slice()),
-                        (&arr_w, w.as_mut_slice()),
-                    ] {
-                        with_array_critical::<f32, _>(&mut env, arr, |src| {
-                            let n = total.min(src.len());
-                            dst[..n].copy_from_slice(&src[..n]);
-                        })?;
-                    }
-                    bvh.resolve_batch(
-                        &ClimateBatch::new(
-                            &t[..total],
-                            &h[..total],
-                            &c[..total],
-                            &e[..total],
-                            &d[..total],
-                            &w[..total],
-                        ),
-                        &mut indices[..total],
-                    );
-                    let arr: JIntArray<'_> = env.new_int_array(total as i32)?;
-                    env.set_int_array_region(&arr, 0, &indices[..total])?;
-                    Ok(arr)
-                })?;
-
-            let resolver_cls = ENGINE_BIOME_RESOLVER_CLASS.get(&mut env, ENGINE_BIOME_RESOLVER)?;
-            let resolver = env.new_object(
-                resolver_cls,
-                "(IIIII[Lnet/minecraft/core/Holder;[I)V",
-                &[
-                    JValue::Int(min_x),
-                    JValue::Int(min_y),
-                    JValue::Int(min_z),
-                    JValue::Int(size_x),
-                    JValue::Int(size_y),
-                    JValue::Object(palette_arr_ref.as_obj()),
-                    JValue::Object(&j_indices),
-                ],
-            )?;
-
-            stats::record_noise();
-            Ok(resolver)
+            create_chunk_biome_resolver_native(
+                &mut env, source, sampler, min_x, min_y, min_z, size_x, size_y, size_z,
+            )
         })
     });
 
     match res {
-        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
-        Ok(_) => Ok(JvmObject::null()),
+        Ok(Some(obj)) => Ok(JvmObject::from_local(obj)),
+        Ok(None) => Ok(JvmObject::null()),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Ok(JvmObject::null())
+        }
+    }
+}
+
+/// Builds the dense biome region resolver and precomputes the vanilla zoom fiddles
+/// into `fiddles_obj` in one native call.
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = pkg!("engine/BiomeNative"))]
+pub fn prepare_point_biome_region_object(
+    ctx: &mut NativeContext,
+    source_obj: JvmObject,
+    sampler_obj: JvmObject,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    zoom_seed: i64,
+    fiddles_obj: JvmObject,
+) -> Result<JvmObject, NativeError> {
+    if !CremaModule::Biome.is_enabled() || size_x <= 0 || size_y <= 0 || size_z <= 0 {
+        return Ok(JvmObject::null());
+    }
+    let total = (size_x as usize)
+        .saturating_mul(size_y as usize)
+        .saturating_mul(size_z as usize);
+    if total == 0 || total > 65_536 {
+        return Ok(JvmObject::null());
+    }
+
+    let mut env = ctx.env()?;
+    let res = source_obj.with_jobject(|source| {
+        sampler_obj.with_jobject(|sampler| {
+            if source.is_null() || sampler.is_null() {
+                return Ok::<_, NativeError>(None);
+            }
+            let Some(region) = create_chunk_biome_resolver_native(
+                &mut env, source, sampler, min_x, min_y, min_z, size_x, size_y, size_z,
+            )?
+            else {
+                return Ok(None);
+            };
+            let mut filled = false;
+            let fill = fiddles_obj.with_jobject(|fiddles| {
+                with_array_critical_mut::<f64, _>(&mut env, fiddles, |slice| {
+                    if slice.len() >= total * 3 {
+                        fill_zoom_fiddles_native(
+                            slice, zoom_seed, min_x, min_y, min_z, size_x, size_y, size_z,
+                        );
+                        filled = true;
+                    }
+                })
+            });
+            match fill {
+                Ok(()) if filled => Ok(Some(region)),
+                Ok(()) => Ok(None),
+                Err(err) => Err(err),
+            }
+        })
+    });
+
+    match res {
+        Ok(Some(obj)) => Ok(JvmObject::from_local(obj)),
+        Ok(None) => Ok(JvmObject::null()),
         Err(_) => {
             if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
