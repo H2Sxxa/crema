@@ -9,9 +9,11 @@ It is written in Rust 100%.
 1. Using SIMD/AVX2 to speed up the code.
 2. When the file is too large(~800-1000L), split it into a responsibility-clear module.
 3. Dont changes the vanilla behaviors and make sure the compatibility with other mods is well.
-4. Always finding a better algorithm to improve the performance instead of just rewriting in rust from vanilla or other performance mods.
+4. Always finding a better algorithm to improve the performance instead of just rewriting it in rust from vanilla or other performance mods.
 5. Never use `allow(xxx)` when there is a equivalent(no performance drop but make code clear) alternative.
 6. Write `#[mocha_bind]` yourself instead of using bindgen.
+7. When you make an optimization and it's possible, please comments the code and explain how it works.
+8. Dont Leak the LOCAL information to any documentation, please use `bash` for a reproducible command.
 
 ## Testing & Benchmark
 
