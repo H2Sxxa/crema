@@ -718,7 +718,10 @@ pub trait McBiomeResolver {
 
 #[mocha_bind("net/minecraft/world/level/biome/BiomeManager")]
 pub trait McBiomeManager {
-    #[field("noiseBiomeSource")]
+    #[field(
+        "noiseBiomeSource",
+        descriptor = "Lnet/minecraft/world/level/biome/BiomeResolver;"
+    )]
     fn noise_biome_source(&self) -> JvmObject;
 
     #[field("biomeZoomSeed")]
