@@ -47,6 +47,7 @@ impl SchedulerDeps {
         let dep0_meta: SchedulerStatusMeta = metas[dep0_index].cast::<SchedulerStatusMeta>();
         let dep0_generation_step: McChunkStep = dep0_meta.gen_step;
         let mut dep0_is_generation: bool = false;
+        let mut dep0_origin_task: i64 = -1i64;
         let mut uniform_dep: i32 = node_meta.load_uniform_dep;
         if node_is_generation {
             uniform_dep = node_meta.gen_uniform_dep;
@@ -107,6 +108,7 @@ impl SchedulerDeps {
                         );
                         SchedulerGraph::add_edge_locked(dep_node, node_value);
                         dep0_is_generation = dep_node.step == dep0_generation_step;
+                        dep0_origin_task = dep_node.origin_task;
                     } else {
                         // Generation steps expand structure-aware layers with a
                         // structure_starts halo. When the same-position parent
@@ -116,6 +118,7 @@ impl SchedulerDeps {
                         // duplicate direct halo only bloats the graph.
                         let skip_structure_halo: bool = node_is_generation
                             && dep0_is_generation
+                            && dep0_origin_task == task_value.task_seq
                             && dep0_index != 1
                             && dep_index == 1;
                         if skip_structure_halo {
@@ -200,9 +203,13 @@ impl SchedulerDeps {
                     Self::dependency_node_locked(runtime_value, task_value, x, z, dep_index, cache);
                 SchedulerGraph::add_edge_locked(dep_node, node_value);
                 dep0_is_generation = dep_node.step == dep0_generation_step;
+                dep0_origin_task = dep_node.origin_task;
             } else {
-                let skip_structure_halo: bool =
-                    node_is_generation && dep0_is_generation && dep0_index != 1 && dep_index == 1;
+                let skip_structure_halo: bool = node_is_generation
+                    && dep0_is_generation
+                    && dep0_origin_task == task_value.task_seq
+                    && dep0_index != 1
+                    && dep_index == 1;
                 if skip_structure_halo {
                     distance = distance + 1;
                     continue;
@@ -266,25 +273,30 @@ impl SchedulerDeps {
         grid_index: i32,
         cache: McStaticCache2D,
     ) -> SchedulerNode {
-        let grid: Array<JvmObject> = runtime_value.slot_grid;
-        let existing: SchedulerNode = grid[grid_index].cast::<SchedulerNode>();
+        let dep_holder: McGenerationChunkHolder = McStaticCache2D::get(cache, dep_x, dep_z);
+        let existing: SchedulerNode = SchedulerLayout::find_holder_node_locked(
+            runtime_value,
+            dep_holder,
+            dep_index,
+            grid_index,
+        );
         if existing != JvmObject::null() {
             if existing.status_index >= task_value.waiter_floor {
                 SchedulerGraph::touch_waiter_locked(existing, task_value);
             }
             return existing;
         }
-        let dep_holder: McGenerationChunkHolder = McStaticCache2D::get(cache, dep_x, dep_z);
         let dep_step: McChunkStep =
             SchedulerLayout::step_for_holder_locked(runtime_value, dep_holder, dep_index);
-        SchedulerLayout::create_node_locked(
+        SchedulerLayout::create_or_fallback_node_locked(
             runtime_value,
             task_value,
             dep_holder,
+            dep_x,
+            dep_z,
             dep_index,
-            JvmObject::null().cast::<SchedulerSlots>(),
-            grid_index,
             dep_step,
+            grid_index,
             cache,
         )
     }
@@ -310,18 +322,19 @@ impl SchedulerDeps {
                 cache,
             );
         }
-        let dep_holder: McGenerationChunkHolder = McStaticCache2D::get(cache, dep_x, dep_z);
-        let slots: SchedulerSlots =
-            SchedulerLayout::slots_for_holder_locked(runtime_value, dep_holder);
-        let existing: SchedulerNode = SchedulerSlots::get(slots, dep_index);
+        let existing: SchedulerNode =
+            SchedulerLayout::find_node_locked(runtime_value, cache, dep_x, dep_z, dep_index);
         if existing != JvmObject::null() {
             if existing.status_index >= task_value.waiter_floor {
                 SchedulerGraph::touch_waiter_locked(existing, task_value);
             }
             return existing;
         }
+        let dep_holder: McGenerationChunkHolder = McStaticCache2D::get(cache, dep_x, dep_z);
         let dep_step: McChunkStep =
             SchedulerLayout::step_for_holder_locked(runtime_value, dep_holder, dep_index);
+        let slots: SchedulerSlots =
+            SchedulerLayout::slots_for_holder_locked(runtime_value, dep_holder);
         SchedulerLayout::create_node_locked(
             runtime_value,
             task_value,
@@ -357,17 +370,18 @@ impl SchedulerDeps {
                 && cell_z >= range
                 && cell_z + range < grid_size
             {
-                let grid: Array<JvmObject> = runtime_value.slot_grid;
-                let center_index: i32 = node_grid_index;
                 let mut dz: i32 = -range;
                 while dz <= range {
-                    let row_base: i32 = center_index + dz * grid_size;
                     let mut dx: i32 = -range;
                     while dx <= range {
-                        let other_index: i32 = row_base + dx;
-                        if other_index != center_index {
-                            let other_node: SchedulerNode =
-                                grid[other_index].cast::<SchedulerNode>();
+                        if dx != 0 || dz != 0 {
+                            let other_node: SchedulerNode = SchedulerLayout::find_node_locked(
+                                runtime_value,
+                                cache,
+                                x + dx,
+                                z + dz,
+                                status_index,
+                            );
                             Self::link_write_order_locked(node_value, other_node);
                         }
                         dx = dx + 1;
@@ -384,29 +398,13 @@ impl SchedulerDeps {
                 if dx != 0 || dz != 0 {
                     let other_x: i32 = x + dx;
                     let other_z: i32 = z + dz;
-                    let other_index: i32 = SchedulerLayout::grid_index_locked(
+                    let other_node: SchedulerNode = SchedulerLayout::find_node_locked(
                         runtime_value,
+                        cache,
                         other_x,
                         other_z,
                         status_index,
                     );
-                    let mut other_node: SchedulerNode = JvmObject::null().cast::<SchedulerNode>();
-                    if other_index >= 0 {
-                        let grid: Array<JvmObject> = runtime_value.slot_grid;
-                        other_node = grid[other_index].cast::<SchedulerNode>();
-                    } else {
-                        let other_holder: McGenerationChunkHolder =
-                            McStaticCache2D::get(cache, other_x, other_z);
-                        let slots: SchedulerSlots = SchedulerLayout::find_slots_for_holder_locked(
-                            runtime_value,
-                            other_holder,
-                        );
-                        if slots == JvmObject::null() {
-                            other_node = JvmObject::null().cast::<SchedulerNode>();
-                        } else {
-                            other_node = SchedulerSlots::get(slots, status_index);
-                        }
-                    }
                     if other_node != JvmObject::null() {
                         Self::link_write_order_locked(node_value, other_node);
                     }

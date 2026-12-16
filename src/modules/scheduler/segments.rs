@@ -101,7 +101,12 @@ impl SchedulerSegments {
         let existing_obj: JvmObject = cells[table_index];
         if existing_obj != JvmObject::null() {
             let existing: SchedulerNode = existing_obj.cast::<SchedulerNode>();
-            if existing.state != 4 {
+            // A completed barrier may have covered a previous holder object at
+            // the same coordinate. Holders are replaced when chunks unload and
+            // reload, so a completed barrier is not proof for the current
+            // holder. Rebuild it from the current cache; still-pending
+            // barriers remain shared across dependents.
+            if existing.state != 3 && existing.state != 4 {
                 return existing;
             }
         }

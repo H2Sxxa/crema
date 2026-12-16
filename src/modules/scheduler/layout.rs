@@ -70,7 +70,6 @@ impl SchedulerLayout {
                 && min_z >= grid_min_z
                 && max_z < grid_min_z + grid_size
             {
-                let grid: Array<JvmObject> = runtime_value.slot_grid;
                 let base: i32 = status_index * (grid_size * grid_size)
                     + (min_z - grid_min_z) * grid_size
                     + (min_x - grid_min_x);
@@ -79,15 +78,23 @@ impl SchedulerLayout {
                     let mut index: i32 = base + (x - min_x);
                     let mut z: i32 = min_z;
                     while z <= max_z {
-                        let existing: SchedulerNode = grid[index].cast::<SchedulerNode>();
+                        let holder_value: McGenerationChunkHolder =
+                            McStaticCache2D::get(cache, x, z);
+                        let existing: SchedulerNode = Self::find_holder_node_locked(
+                            runtime_value,
+                            holder_value,
+                            status_index,
+                            index,
+                        );
                         if existing != JvmObject::null() {
                             if track_waiters {
                                 SchedulerGraph::touch_waiter_locked(existing, task_value);
                             }
                         } else {
-                            let _created: SchedulerNode = Self::create_grid_node_locked(
+                            let _created: SchedulerNode = Self::create_or_fallback_node_locked(
                                 runtime_value,
                                 task_value,
+                                holder_value,
                                 x,
                                 z,
                                 status_index,
@@ -157,7 +164,6 @@ impl SchedulerLayout {
                     && min_z >= grid_min_z
                     && max_z < grid_min_z + grid_size
                 {
-                    let grid: Array<JvmObject> = runtime_value.slot_grid;
                     let base: i32 = status_index * (grid_size * grid_size)
                         + (min_z - grid_min_z) * grid_size
                         + (min_x - grid_min_x);
@@ -166,18 +172,32 @@ impl SchedulerLayout {
                         let mut index: i32 = base + (x - min_x);
                         let mut z: i32 = min_z;
                         while z <= max_z {
-                            let existing: SchedulerNode = grid[index].cast::<SchedulerNode>();
+                            let holder_value: McGenerationChunkHolder =
+                                McStaticCache2D::get(cache, x, z);
+                            let existing: SchedulerNode = Self::find_holder_node_locked(
+                                runtime_value,
+                                holder_value,
+                                status_index,
+                                index,
+                            );
                             if existing != JvmObject::null() {
                                 if track_waiters {
                                     SchedulerGraph::touch_waiter_locked(existing, task_value);
                                 }
                             } else {
-                                let _created: SchedulerNode = Self::create_grid_status_node_locked(
+                                let step_value: McChunkStep = Self::step_for_holder_locked(
+                                    runtime_value,
+                                    holder_value,
+                                    status_index,
+                                );
+                                let _created: SchedulerNode = Self::create_or_fallback_node_locked(
                                     runtime_value,
                                     task_value,
+                                    holder_value,
                                     x,
                                     z,
                                     status_index,
+                                    step_value,
                                     index,
                                     cache,
                                 );
@@ -285,39 +305,22 @@ impl SchedulerLayout {
         cache: McStaticCache2D,
     ) -> SchedulerNode {
         let grid_index: i32 = Self::grid_index_locked(runtime_value, x, z, status_index);
-        if grid_index >= 0 {
-            let grid: Array<JvmObject> = runtime_value.slot_grid;
-            let existing: SchedulerNode = grid[grid_index].cast::<SchedulerNode>();
-            if existing != JvmObject::null() {
-                SchedulerGraph::touch_waiter_locked(existing, task_value);
-                return existing;
-            }
-            return Self::create_grid_node_locked(
-                runtime_value,
-                task_value,
-                x,
-                z,
-                status_index,
-                step_value,
-                grid_index,
-                cache,
-            );
-        }
         let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
-        let slots: SchedulerSlots = Self::slots_for_holder_locked(runtime_value, holder_value);
-        let existing: SchedulerNode = SchedulerSlots::get(slots, status_index);
+        let existing: SchedulerNode =
+            Self::find_holder_node_locked(runtime_value, holder_value, status_index, grid_index);
         if existing != JvmObject::null() {
             SchedulerGraph::touch_waiter_locked(existing, task_value);
             return existing;
         }
-        Self::create_node_locked(
+        Self::create_or_fallback_node_locked(
             runtime_value,
             task_value,
             holder_value,
+            x,
+            z,
             status_index,
-            slots,
-            -1,
             step_value,
+            grid_index,
             cache,
         )
     }
@@ -331,47 +334,91 @@ impl SchedulerLayout {
         cache: McStaticCache2D,
     ) -> SchedulerNode {
         let grid_index: i32 = Self::grid_index_locked(runtime_value, x, z, status_index);
-        if grid_index >= 0 {
-            let grid: Array<JvmObject> = runtime_value.slot_grid;
-            let existing: SchedulerNode = grid[grid_index].cast::<SchedulerNode>();
-            if existing != JvmObject::null() {
-                SchedulerGraph::touch_waiter_locked(existing, task_value);
-                return existing;
-            }
-            return Self::create_grid_status_node_locked(
-                runtime_value,
-                task_value,
-                x,
-                z,
-                status_index,
-                grid_index,
-                cache,
-            );
-        }
         let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
-        let slots: SchedulerSlots = Self::slots_for_holder_locked(runtime_value, holder_value);
-        let existing: SchedulerNode = SchedulerSlots::get(slots, status_index);
+        let existing: SchedulerNode =
+            Self::find_holder_node_locked(runtime_value, holder_value, status_index, grid_index);
         if existing != JvmObject::null() {
             SchedulerGraph::touch_waiter_locked(existing, task_value);
             return existing;
         }
         let step_value: McChunkStep =
             Self::step_for_holder_locked(runtime_value, holder_value, status_index);
-        Self::create_node_locked(
+        Self::create_or_fallback_node_locked(
             runtime_value,
             task_value,
             holder_value,
+            x,
+            z,
             status_index,
-            slots,
-            -1,
             step_value,
+            grid_index,
             cache,
         )
     }
 
-    pub fn create_grid_node_locked(
+    pub fn find_holder_node_locked(
+        runtime_value: SchedulerRuntime,
+        holder_value: McGenerationChunkHolder,
+        status_index: i32,
+        grid_index: i32,
+    ) -> SchedulerNode {
+        if holder_value == JvmObject::null() {
+            return JvmObject::null().cast::<SchedulerNode>();
+        }
+        if grid_index >= 0 {
+            let grid: Array<JvmObject> = runtime_value.slot_grid;
+            let grid_node: SchedulerNode = grid[grid_index].cast::<SchedulerNode>();
+            if grid_node != JvmObject::null()
+                && grid_node.holder == holder_value
+                && Self::node_matches_holder_status_locked(holder_value, grid_node)
+            {
+                return grid_node;
+            }
+        }
+        let slots: SchedulerSlots = Self::find_slots_for_holder_locked(runtime_value, holder_value);
+        if slots == JvmObject::null() {
+            return JvmObject::null().cast::<SchedulerNode>();
+        }
+        let slot_node: SchedulerNode = SchedulerSlots::get(slots, status_index);
+        if slot_node == JvmObject::null()
+            || !Self::node_matches_holder_status_locked(holder_value, slot_node)
+        {
+            return JvmObject::null().cast::<SchedulerNode>();
+        }
+        slot_node
+    }
+
+    pub fn node_matches_holder_status_locked(
+        holder_value: McGenerationChunkHolder,
+        node_value: SchedulerNode,
+    ) -> bool {
+        if node_value.state != 3 && node_value.state != 4 {
+            return true;
+        }
+        let persisted: McChunkStatus = McGenerationChunkHolder::get_persisted_status(holder_value);
+        if persisted == JvmObject::null() {
+            return false;
+        }
+        node_value.status_index <= 0
+            || McChunkStatus::get_index(persisted) >= node_value.status_index
+    }
+
+    pub fn find_node_locked(
+        runtime_value: SchedulerRuntime,
+        cache: McStaticCache2D,
+        x: i32,
+        z: i32,
+        status_index: i32,
+    ) -> SchedulerNode {
+        let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
+        let grid_index: i32 = Self::grid_index_locked(runtime_value, x, z, status_index);
+        Self::find_holder_node_locked(runtime_value, holder_value, status_index, grid_index)
+    }
+
+    pub fn create_or_fallback_node_locked(
         runtime_value: SchedulerRuntime,
         task_value: SchedulerTask,
+        holder_value: McGenerationChunkHolder,
         x: i32,
         z: i32,
         status_index: i32,
@@ -379,38 +426,30 @@ impl SchedulerLayout {
         grid_index: i32,
         cache: McStaticCache2D,
     ) -> SchedulerNode {
-        let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
+        if grid_index >= 0 {
+            let grid: Array<JvmObject> = runtime_value.slot_grid;
+            let occupant: SchedulerNode = grid[grid_index].cast::<SchedulerNode>();
+            if occupant == JvmObject::null() || occupant.state == 3 || occupant.state == 4 {
+                return Self::create_node_locked(
+                    runtime_value,
+                    task_value,
+                    holder_value,
+                    status_index,
+                    JvmObject::null().cast::<SchedulerSlots>(),
+                    grid_index,
+                    step_value,
+                    cache,
+                );
+            }
+        }
+        let slots: SchedulerSlots = Self::slots_for_holder_locked(runtime_value, holder_value);
         Self::create_node_locked(
             runtime_value,
             task_value,
             holder_value,
             status_index,
-            JvmObject::null().cast::<SchedulerSlots>(),
-            grid_index,
-            step_value,
-            cache,
-        )
-    }
-
-    pub fn create_grid_status_node_locked(
-        runtime_value: SchedulerRuntime,
-        task_value: SchedulerTask,
-        x: i32,
-        z: i32,
-        status_index: i32,
-        grid_index: i32,
-        cache: McStaticCache2D,
-    ) -> SchedulerNode {
-        let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
-        let step_value: McChunkStep =
-            Self::step_for_holder_locked(runtime_value, holder_value, status_index);
-        Self::create_node_locked(
-            runtime_value,
-            task_value,
-            holder_value,
-            status_index,
-            JvmObject::null().cast::<SchedulerSlots>(),
-            grid_index,
+            slots,
+            -1,
             step_value,
             cache,
         )

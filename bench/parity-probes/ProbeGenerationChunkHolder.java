@@ -53,6 +53,14 @@ public final class ProbeGenerationChunkHolder extends GenerationChunkHolder {
         this.failStatus = failStatus;
     }
 
+    public void reset() {
+        persistedStatus = null;
+        for (int index = 0; index < completed.length; index++) {
+            completed[index] = false;
+            appliedSteps[index] = null;
+        }
+    }
+
     @Override
     public int getTicketLevel() {
         return 0;

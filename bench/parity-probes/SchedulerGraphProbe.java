@@ -50,6 +50,7 @@ import net.minecraft.world.level.chunk.status.ChunkStep;
  *   <li>scheduler node sets equal vanilla layer expansion;</li>
  *   <li>direct dependency edges are closed and acyclic;</li>
  *   <li>FEATURES write-surface conflicts are ordered by deterministic rank.</li>
+ *   <li>replaced chunk holders are not hidden by stale grid nodes.</li>
  * </ul>
  */
 public final class SchedulerGraphProbe {
@@ -151,6 +152,8 @@ public final class SchedulerGraphProbe {
         verifySingleTaskScenarios();
         verifyOverlappingTaskGraph();
         verifyFarCoordinateFallback();
+        verifyHolderReplacement();
+        verifyHolderReset();
         verifyCancelledTask();
         verifyCancelledAfterSubmit();
         verifyFailureAndClose();
@@ -388,6 +391,98 @@ public final class SchedulerGraphProbe {
             check(entry.getValue() == 1, "far claim count for task " + entry.getKey());
         }
         runActualScheduler(tasks, persisted, model);
+    }
+
+    private static void verifyHolderReplacement() {
+        initHost();
+        SchedulerProbeHooks.reset();
+        ProbeChunkMap chunkMap = new ProbeChunkMap(new PersistedMap());
+        SchedulerRuntime runtime = newRuntime(chunkMap);
+        ChunkGenerationTask first = ChunkGenerationTask.create(
+                chunkMap, ChunkStatus.FULL, new ChunkPos(0, 0));
+        SchedulerGraph.submit_task_locked(runtime, first);
+
+        ProbeGenerationChunkHolder original = (ProbeGenerationChunkHolder)
+                chunkMap.acquireGeneration(ChunkPos.pack(5, 5));
+        int guard = 0;
+        while (!original.isCompleted(ChunkStatus.STRUCTURE_STARTS)) {
+            SchedulerHost.lock();
+            Object popped = SchedulerHost.pop_ready_locked();
+            SchedulerHost.unlock();
+            check(popped != null, "holder replacement setup stalled before STARTS");
+            SchedulerGraph.execute_node((SchedulerNode) popped);
+            guard++;
+            check(guard < 1_000_000, "holder replacement setup exceeded guard");
+        }
+        check(runtime.active_nodes > 0 || runtime.active_tasks > 0,
+                "holder replacement setup finished before replacement");
+
+        ProbeGenerationChunkHolder replacement = chunkMap.replaceHolder(5, 5);
+        ChunkGenerationTask second = ChunkGenerationTask.create(
+                chunkMap, ChunkStatus.FULL, new ChunkPos(5, 5));
+        SchedulerGraph.submit_task_locked(runtime, second);
+        driveActual(5_000_000);
+
+        check(replacement.isCompleted(ChunkStatus.STRUCTURE_STARTS),
+                "replacement holder STARTS must execute");
+        check(replacement.isCompleted(ChunkStatus.FULL),
+                "replacement holder FULL must complete");
+        check(original.isCompleted(ChunkStatus.STRUCTURE_STARTS),
+                "original holder STARTS remains completed");
+        check(SchedulerProbeHooks.RELEASES.getOrDefault(first, 0) == 1,
+                "first holder-replacement task releases claim once");
+        check(SchedulerProbeHooks.RELEASES.getOrDefault(second, 0) == 1,
+                "second holder-replacement task releases claim once");
+        check(runtime.active_nodes == 0 && runtime.active_tasks == 0,
+                "holder replacement runtime idle");
+    }
+
+    private static void verifyHolderReset() {
+        initHost();
+        SchedulerProbeHooks.reset();
+        ProbeChunkMap chunkMap = new ProbeChunkMap(new PersistedMap());
+        SchedulerRuntime runtime = newRuntime(chunkMap);
+        ChunkGenerationTask first = ChunkGenerationTask.create(
+                chunkMap, ChunkStatus.TERRAIN, new ChunkPos(0, 0));
+        ChunkGenerationTask keepAlive = ChunkGenerationTask.create(
+                chunkMap, ChunkStatus.FULL, new ChunkPos(20, 0));
+        SchedulerGraph.submit_task_locked(runtime, first);
+        SchedulerGraph.submit_task_locked(runtime, keepAlive);
+
+        int guard = 0;
+        while (!SchedulerProbeHooks.RELEASES.containsKey(first)) {
+            SchedulerHost.lock();
+            Object popped = SchedulerHost.pop_ready_locked();
+            SchedulerHost.unlock();
+            check(popped != null, "holder reset setup stalled before first task release");
+            SchedulerGraph.execute_node((SchedulerNode) popped);
+            guard++;
+            check(guard < 2_000_000, "holder reset setup exceeded guard");
+        }
+        check(runtime.active_tasks > 0, "holder reset runtime became idle before reset");
+
+        ProbeGenerationChunkHolder reused = (ProbeGenerationChunkHolder)
+                chunkMap.acquireGeneration(ChunkPos.pack(5, 5));
+        check(reused.isCompleted(ChunkStatus.STRUCTURE_STARTS),
+                "holder reset setup missing STARTS");
+        reused.reset();
+        ChunkGenerationTask third = ChunkGenerationTask.create(
+                chunkMap, ChunkStatus.FULL, new ChunkPos(5, 5));
+        SchedulerGraph.submit_task_locked(runtime, third);
+        driveActual(5_000_000);
+
+        check(reused.isCompleted(ChunkStatus.STRUCTURE_STARTS),
+                "reused holder STARTS must execute after reset");
+        check(reused.isCompleted(ChunkStatus.FULL),
+                "reused holder FULL must complete after reset");
+        check(SchedulerProbeHooks.RELEASES.getOrDefault(first, 0) == 1,
+                "first holder-reset task releases claim once");
+        check(SchedulerProbeHooks.RELEASES.getOrDefault(keepAlive, 0) == 1,
+                "keep-alive holder-reset task releases claim once");
+        check(SchedulerProbeHooks.RELEASES.getOrDefault(third, 0) == 1,
+                "third holder-reset task releases claim once");
+        check(runtime.active_nodes == 0 && runtime.active_tasks == 0,
+                "holder reset runtime idle");
     }
 
     private static void verifyCancelledTask() {
@@ -926,6 +1021,13 @@ public final class SchedulerGraphProbe {
 
         ProbeChunkMap(PersistedMap initialPersisted) {
             this.initialPersisted = initialPersisted;
+        }
+
+        ProbeGenerationChunkHolder replaceHolder(int x, int z) {
+            ProbeGenerationChunkHolder replacement = new ProbeGenerationChunkHolder(
+                    new ChunkPos(x, z), initialPersisted.get(x, z), 0);
+            holders.put(ChunkPos.pack(x, z), replacement);
+            return replacement;
         }
 
         @Override

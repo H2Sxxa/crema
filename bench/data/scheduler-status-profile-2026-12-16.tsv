@@ -1,0 +1,23 @@
+# Scheduler node wall-time profile, radius 128, 289 fresh chunks, 8 workers.
+# Values are microseconds from end-to-end node start to Future completion.
+status_index	status	mode	count	mean_us	p50_us	p90_us	p99_us
+0	EMPTY	generation	0	0	0	0	0
+0	EMPTY	loading	3739	17703.1	250	53250	118250
+1	STRUCTURE_STARTS	generation	1763	590.1	250	500	1250
+1	STRUCTURE_STARTS	loading	1921	0.9	250	250	250
+2	STRUCTURE_REFERENCES	generation	522	503.2	250	750	3000
+2	STRUCTURE_REFERENCES	loading	360	1.2	250	250	250
+3	BIOMES	generation	529	18551.1	2500	58250	256000
+3	BIOMES	loading	361	0.7	250	250	250
+4	TERRAIN	generation	440	126924.1	47000	256000	256000
+4	TERRAIN	loading	225	0.9	250	250	250
+5	FEATURES	generation	361	7878.7	6500	14250	45250
+5	FEATURES	loading	105	1.0	250	250	250
+6	INITIALIZE_LIGHT	generation	361	12759.7	9250	28500	48500
+6	INITIALIZE_LIGHT	loading	105	1.4	250	250	250
+7	LIGHT	generation	289	8935.2	7750	19250	51250
+7	LIGHT	loading	0	0	0	0	0
+8	SPAWN	generation	277	410.4	250	500	4500
+8	SPAWN	loading	0	0	0	0	0
+9	FULL	generation	289	1730.4	750	4750	15250
+9	FULL	loading	0	0	0	0	0

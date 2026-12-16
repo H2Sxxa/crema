@@ -1,3 +1,6 @@
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -24,16 +27,17 @@ import net.minecraft.world.level.chunk.status.ChunkStep;
  *
  * <p>The graph is built from Minecraft 26.3's real {@link ChunkPyramid},
  * {@link ChunkStep}, {@link ChunkDependencies}, and {@link ChunkStatus} tables.
- * Per-status durations are synthetic relative cost units (not measured
- * timings); the simulation isolates scheduling efficiency, barrier stalls,
- * and worker utilization.
+ * By default, per-status durations are synthetic relative cost units; pass
+ * {@code --status-profile <tsv> --status-metric mean|median|p90|p99} to replace
+ * them with measured gameplay timings.
  */
 public final class WorldgenSchedulerSim {
     private static final int[] WORKER_COUNTS = {1, 2, 4, 8, 16, 32};
-    private static final double[] STATUS_COST = {
+    private static final double[] SYNTHETIC_GENERATION_COST = {
         0.3, 0.2, 0.8, 2.0, 12.0, 5.0, 0.4, 1.5, 0.2, 0.2
     };
-    private static final double LOADING_COST_FACTOR = 0.2;
+    private static final double[] GENERATION_COST = new double[SYNTHETIC_GENERATION_COST.length];
+    private static final double[] LOADING_COST = new double[SYNTHETIC_GENERATION_COST.length];
     private static List<ChunkStatus> STATUSES;
     private static boolean[] SYNCHRONOUS_STATUS;
 
@@ -41,6 +45,27 @@ public final class WorldgenSchedulerSim {
     }
 
     public static void main(String[] args) {
+        resetSyntheticCosts();
+        String profilePath = null;
+        String metric = "median";
+        for (int index = 0; index < args.length; index++) {
+            switch (args[index]) {
+                case "--status-profile" -> {
+                    if (index + 1 >= args.length) {
+                        throw new IllegalArgumentException("--status-profile requires a TSV path");
+                    }
+                    profilePath = args[++index];
+                }
+                case "--status-metric" -> {
+                    if (index + 1 >= args.length) {
+                        throw new IllegalArgumentException("--status-metric requires a value");
+                    }
+                    metric = args[++index];
+                }
+                default -> throw new IllegalArgumentException("Unknown argument: " + args[index]);
+            }
+        }
+
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         STATUSES = ChunkStatus.getStatusList();
@@ -50,9 +75,21 @@ public final class WorldgenSchedulerSim {
         SYNCHRONOUS_STATUS[ChunkStatus.FEATURES.getIndex()] = true;
         SYNCHRONOUS_STATUS[ChunkStatus.SPAWN.getIndex()] = true;
 
+        if (profilePath != null) {
+            try {
+                loadStatusProfile(Path.of(profilePath), metric);
+            } catch (IOException exception) {
+                throw new IllegalStateException("Failed to read status profile " + profilePath, exception);
+            }
+            System.out.printf("Status profile: %s (metric=%s)%n", profilePath, metric);
+        } else {
+            System.out.println("Status profile: synthetic");
+        }
+
         List<Scenario> scenarios = new ArrayList<>();
         scenarios.add(singleFull());
         scenarios.add(pureGeneration());
+        scenarios.add(profileWindow());
         scenarios.add(mixedPersisted());
         scenarios.add(overlappingWaves());
 
@@ -101,6 +138,16 @@ public final class WorldgenSchedulerSim {
             }
         }
         return new Scenario("pure-generation-8x8", tasks, new PersistedMap());
+    }
+
+    private static Scenario profileWindow() {
+        List<TaskSpec> tasks = new ArrayList<>();
+        for (int z = -8; z <= 8; z++) {
+            for (int x = -8; x <= 8; x++) {
+                tasks.add(new TaskSpec(x, z, ChunkStatus.FULL, 0.0));
+            }
+        }
+        return new Scenario("profile-window-17x17", tasks, new PersistedMap());
     }
 
     private static Scenario mixedPersisted() {
@@ -180,8 +227,9 @@ public final class WorldgenSchedulerSim {
                         ChunkStep step = req.generationStep
                                 ? ChunkPyramid.GENERATION_PYRAMID.getStepTo(req.status)
                                 : ChunkPyramid.LOADING_PYRAMID.getStepTo(req.status);
-                        double duration = STATUS_COST[statusIndex]
-                                * (req.generationStep ? 1.0 : LOADING_COST_FACTOR);
+                        double duration = req.generationStep
+                                ? GENERATION_COST[statusIndex]
+                                : LOADING_COST[statusIndex];
                         int writeRadius = step.blockStateWriteRadius();
                         long featureRank = writeRadius > 0 ? sequence : -1L;
                         id = nodes.size();
@@ -343,6 +391,61 @@ public final class WorldgenSchedulerSim {
             result[index++] = value;
         }
         return result;
+    }
+
+    private static void resetSyntheticCosts() {
+        for (int status = 0; status < SYNTHETIC_GENERATION_COST.length; status++) {
+            GENERATION_COST[status] = SYNTHETIC_GENERATION_COST[status];
+            LOADING_COST[status] = SYNTHETIC_GENERATION_COST[status] * 0.2;
+        }
+    }
+
+    private static void loadStatusProfile(Path path, String metric) throws IOException {
+        if (!metric.equals("mean") && !metric.equals("median") && !metric.equals("p90")
+                && !metric.equals("p99")) {
+            throw new IllegalArgumentException("Unsupported --status-metric: " + metric);
+        }
+        resetSyntheticCosts();
+        List<String> lines = Files.readAllLines(path);
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            String[] parts = trimmed.split("\\t");
+            if (parts[0].equals("status_index")) {
+                continue;
+            }
+            if (parts.length < 8) {
+                throw new IllegalArgumentException("Malformed status profile row: " + line);
+            }
+            int statusIndex = Integer.parseInt(parts[0]);
+            if (statusIndex < 0 || statusIndex >= SYNTHETIC_GENERATION_COST.length) {
+                throw new IllegalArgumentException("Invalid status index: " + statusIndex);
+            }
+            String mode = parts[2];
+            long sampleCount = Long.parseLong(parts[3]);
+            if (sampleCount <= 0L) {
+                continue;
+            }
+            double meanUs = Double.parseDouble(parts[4]);
+            double medianUs = Double.parseDouble(parts[5]);
+            double p90Us = Double.parseDouble(parts[6]);
+            double p99Us = Double.parseDouble(parts[7]);
+            double costMs = switch (metric) {
+                case "mean" -> meanUs / 1_000.0;
+                case "median" -> medianUs / 1_000.0;
+                case "p90" -> p90Us / 1_000.0;
+                default -> p99Us / 1_000.0;
+            };
+            if (mode.equals("generation")) {
+                GENERATION_COST[statusIndex] = costMs;
+            } else if (mode.equals("loading")) {
+                LOADING_COST[statusIndex] = costMs;
+            } else {
+                throw new IllegalArgumentException("Invalid status mode: " + mode);
+            }
+        }
     }
 
     private static boolean overlaps(GraphNode a, GraphNode b) {

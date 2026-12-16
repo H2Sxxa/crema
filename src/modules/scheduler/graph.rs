@@ -597,35 +597,17 @@ impl SchedulerGraph {
         let runtime_value: SchedulerRuntime = task_value.runtime;
         let x: i32 = task_value.center_x + dx;
         let z: i32 = task_value.center_z + dz;
-        let grid_size: i32 = runtime_value.grid_size;
-        let mut checked_grid: bool = false;
-        if grid_size > 0 {
-            let cell_x: i32 = x - runtime_value.grid_min_x;
-            let cell_z: i32 = z - runtime_value.grid_min_z;
-            if cell_x >= 0 && cell_x < grid_size && cell_z >= 0 && cell_z < grid_size {
-                checked_grid = true;
-                let area: i32 = grid_size * grid_size;
-                let grid: Array<JvmObject> = runtime_value.slot_grid;
-                let node_obj: JvmObject = grid[status_index * area + cell_z * grid_size + cell_x];
-                if node_obj != JvmObject::null() {
-                    let node_value: SchedulerNode = node_obj.cast::<SchedulerNode>();
-                    return node_value.step == generation_step;
-                }
-            }
-        }
         let cache: McStaticCache2D = task_value.cache;
+        let node_value: SchedulerNode =
+            SchedulerLayout::find_node_locked(runtime_value, cache, x, z, status_index);
+        if node_value != JvmObject::null() {
+            if node_value.origin_task != task_value.task_seq {
+                return false;
+            }
+            return node_value.step == generation_step;
+        }
         let holder_obj: JvmObject = McStaticCache2D::get(cache, x, z);
         let holder_value: McGenerationChunkHolder = holder_obj.cast::<McGenerationChunkHolder>();
-        if !checked_grid {
-            let slots: SchedulerSlots =
-                SchedulerLayout::find_slots_for_holder_locked(runtime_value, holder_value);
-            if slots != JvmObject::null() {
-                let node_value: SchedulerNode = SchedulerSlots::get(slots, status_index);
-                if node_value != JvmObject::null() {
-                    return node_value.step == generation_step;
-                }
-            }
-        }
         let persisted: McChunkStatus = McGenerationChunkHolder::get_persisted_status(holder_value);
         if persisted == JvmObject::null() {
             return true;
