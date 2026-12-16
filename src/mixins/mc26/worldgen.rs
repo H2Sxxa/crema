@@ -103,6 +103,7 @@ impl JvmAquiferFill {
             !McFluidState::is_empty(McBlockState::get_fluid_state(default_block));
         let water_has_fluid: bool = !McFluidState::is_empty(McBlockState::get_fluid_state(water));
         let lava_has_fluid: bool = !McFluidState::is_empty(McBlockState::get_fluid_state(lava));
+        let min_section_y: i32 = McChunkAccess::get_min_section_y(chunk);
         let mut pos: McMutableBlockPos = McMutableBlockPos::new();
         let mut iz: i32 = 0;
         while iz < size_z {
@@ -139,7 +140,7 @@ impl JvmAquiferFill {
                             if section_y != cached_section_y {
                                 section = McChunkAccess::get_section(
                                     chunk,
-                                    McChunkAccess::get_section_index(chunk, y),
+                                    section_y - min_section_y,
                                 );
                                 cached_section_y = section_y;
                             }
