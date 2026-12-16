@@ -25,17 +25,21 @@ impl SchedulerQueue {
     }
 
     pub fn push(items: JavaArrayList, value: SchedulerNode) {
-        let mut index: i32 = JavaArrayList::size(items);
+        let appended: i32 = JavaArrayList::size(items);
+        let mut index: i32 = appended;
         let _added: bool = JavaArrayList::add(items, value);
+        // Bubble the hole upward and write the value once at its final index.
         while index > 0 {
             let parent: i32 = (index - 1) / 2;
             let parent_value: SchedulerNode = JavaArrayList::get(items, parent);
             if !less(value, parent_value) {
                 break;
             }
-            JavaArrayList::set(items, index, parent_value);
-            JavaArrayList::set(items, parent, value);
+            let _moved: JvmObject = JavaArrayList::set(items, index, parent_value);
             index = parent;
+        }
+        if index != appended {
+            let _stored: JvmObject = JavaArrayList::set(items, index, value);
         }
     }
 
@@ -45,40 +49,38 @@ impl SchedulerQueue {
             return JvmObject::null();
         }
         let top: JvmObject = JavaArrayList::get(items, 0);
-        let last: JvmObject = JavaArrayList::remove(items, size - 1);
+        let last_obj: JvmObject = JavaArrayList::remove(items, size - 1);
         if size == 1 {
             return top;
         }
-        JavaArrayList::set(items, 0, last);
+        let last: SchedulerNode = last_obj.cast::<SchedulerNode>();
+        let remaining: i32 = size - 1;
         let mut index: i32 = 0;
+        // Standard hole sift-down: move the smaller child up and only write the
+        // removed tail element when its final position is known.
         loop {
             let left: i32 = index * 2 + 1;
-            let right: i32 = left + 1;
-            let mut smallest: i32 = index;
-            let current_size: i32 = JavaArrayList::size(items);
-            if left < current_size {
-                let current_value: SchedulerNode = JavaArrayList::get(items, smallest);
-                let left_value: SchedulerNode = JavaArrayList::get(items, left);
-                if less(left_value, current_value) {
-                    smallest = left;
-                }
-            }
-            if right < current_size {
-                let current_value: SchedulerNode = JavaArrayList::get(items, smallest);
-                let right_value: SchedulerNode = JavaArrayList::get(items, right);
-                if less(right_value, current_value) {
-                    smallest = right;
-                }
-            }
-            if smallest == index {
+            if left >= remaining {
                 break;
             }
-            let a: JvmObject = JavaArrayList::get(items, index);
-            let b: JvmObject = JavaArrayList::get(items, smallest);
-            JavaArrayList::set(items, index, b);
-            JavaArrayList::set(items, smallest, a);
+            let right: i32 = left + 1;
+            let left_value: SchedulerNode = JavaArrayList::get(items, left);
+            let mut smallest: i32 = left;
+            let mut smallest_value: SchedulerNode = left_value;
+            if right < remaining {
+                let right_value: SchedulerNode = JavaArrayList::get(items, right);
+                if less(right_value, left_value) {
+                    smallest = right;
+                    smallest_value = right_value;
+                }
+            }
+            if !less(smallest_value, last) {
+                break;
+            }
+            let _moved: JvmObject = JavaArrayList::set(items, index, smallest_value);
             index = smallest;
         }
+        let _stored: JvmObject = JavaArrayList::set(items, index, last);
         top
     }
 }

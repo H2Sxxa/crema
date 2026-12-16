@@ -97,7 +97,9 @@ impl SchedulerHost {
     pub fn signal_workers_locked() {
         if Self::WAITING_WORKERS.get() > 0 {
             let condition: JavaCondition = Self::CONDITION.get();
-            JavaCondition::signal_all(condition);
+            // One signal per ready node is enough; workers re-check the queue
+            // before waiting, so no wakeup can be lost while holding the lock.
+            JavaCondition::signal(condition);
         }
     }
 

@@ -1,9 +1,9 @@
 //! DAG expansion, dependency edges, task phase machine, and callbacks.
 
-use mocha_jvm::{JvmObject, mocha_class, mocha_class_impl};
+use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
 use crate::bindings::jdk::{
-    JavaArrayList, JavaCompletableFuture, JavaIdentityHashMap, JavaMath, JavaUtilList,
+    JavaArrayList, JavaCollections, JavaCompletableFuture, JavaIdentityHashMap, JavaUtilList,
 };
 use crate::bindings::mc::McChunkPos;
 use crate::bindings::mc_scheduler::{
@@ -14,6 +14,7 @@ use crate::modules::scheduler::callbacks::SchedulerNodeDone;
 use crate::modules::scheduler::host::SchedulerHost;
 use crate::modules::scheduler::node::SchedulerNode;
 use crate::modules::scheduler::runtime::SchedulerRuntime;
+use crate::modules::scheduler::slots::SchedulerSlots;
 use crate::modules::scheduler::task::SchedulerTask;
 use crate::package::*;
 
@@ -50,11 +51,10 @@ impl SchedulerGraph {
             node.state = 3;
             runtime_value.active_nodes = runtime_value.active_nodes - 1;
             Self::notify_tasks_locked(node, false);
-            let dependents: JavaArrayList = node.dependents;
-            let count: i32 = JavaArrayList::size(dependents);
+            let count: i32 = SchedulerNode::dependent_count(node);
             let mut index: i32 = 0;
             while index < count {
-                let dependent: SchedulerNode = JavaArrayList::get(dependents, index);
+                let dependent: SchedulerNode = SchedulerNode::take_dependent(node, index);
                 let state: i32 = dependent.state;
                 if state == 0 {
                     let waiting: i32 = dependent.waiting;
@@ -70,9 +70,7 @@ impl SchedulerGraph {
                 }
                 index = index + 1;
             }
-            JavaArrayList::clear(dependents);
-            let tasks: JavaArrayList = node.tasks;
-            JavaArrayList::clear(tasks);
+            SchedulerNode::finish_dependents(node);
         } else {
             Self::fail_node_locked(node);
         }
@@ -93,11 +91,10 @@ impl SchedulerGraph {
             let current_index: i32 = JavaArrayList::size(stack) - 1;
             let current: SchedulerNode = JavaArrayList::remove(stack, current_index);
             Self::notify_tasks_locked(current, true);
-            let dependents: JavaArrayList = current.dependents;
-            let count: i32 = JavaArrayList::size(dependents);
+            let count: i32 = SchedulerNode::dependent_count(current);
             let mut index: i32 = 0;
             while index < count {
-                let dependent: SchedulerNode = JavaArrayList::get(dependents, index);
+                let dependent: SchedulerNode = SchedulerNode::take_dependent(current, index);
                 let state: i32 = dependent.state;
                 if state != 3 && state != 4 {
                     dependent.failed = true;
@@ -109,31 +106,28 @@ impl SchedulerGraph {
                 }
                 index = index + 1;
             }
-            JavaArrayList::clear(dependents);
-            let tasks: JavaArrayList = current.tasks;
-            JavaArrayList::clear(tasks);
+            SchedulerNode::finish_dependents(current);
         }
     }
 
     pub fn remove_slot_locked(node_value: SchedulerNode) {
         let runtime_value: SchedulerRuntime = node_value.runtime;
         let slots_map: JavaIdentityHashMap = runtime_value.holder_slots;
-        let slots: JavaArrayList = JavaIdentityHashMap::get(slots_map, node_value.holder);
+        let slots: SchedulerSlots = JavaIdentityHashMap::get(slots_map, node_value.holder);
         if slots != JvmObject::null() {
             let index: i32 = node_value.status_index;
-            let current: SchedulerNode = JavaArrayList::get(slots, index);
+            let current: SchedulerNode = SchedulerSlots::get(slots, index);
             if current == node_value {
-                let _old: JvmObject = JavaArrayList::set(slots, index, JvmObject::null());
+                SchedulerSlots::clear(slots, index);
             }
         }
     }
 
     pub fn notify_tasks_locked(node: SchedulerNode, failed: bool) {
-        let tasks: JavaArrayList = node.tasks;
-        let count: i32 = JavaArrayList::size(tasks);
+        let count: i32 = SchedulerNode::task_count(node);
         let mut index: i32 = 0;
         while index < count {
-            let task_value: SchedulerTask = JavaArrayList::get(tasks, index);
+            let task_value: SchedulerTask = SchedulerNode::take_task(node, index);
             if !task_value.finished {
                 if failed {
                     task_value.failed = true;
@@ -146,6 +140,7 @@ impl SchedulerGraph {
             }
             index = index + 1;
         }
+        SchedulerNode::finish_tasks(node);
     }
 
     pub fn advance_task_locked(task_value: SchedulerTask) {
@@ -196,6 +191,8 @@ impl SchedulerGraph {
         if runtime_value.active_tasks == 0 && runtime_value.active_nodes == 0 {
             let slots_map: JavaIdentityHashMap = runtime_value.holder_slots;
             JavaIdentityHashMap::clear(slots_map);
+            runtime_value.grid_size = 0;
+            runtime_value.slot_grid = Self::empty_grid();
             JavaArrayList::clear(tasks_list);
         }
     }
@@ -228,6 +225,7 @@ impl SchedulerGraph {
             Self::finish_task_locked(task_value, true);
             return;
         }
+        Self::ensure_grid_locked(runtime_value, task_value);
         Self::schedule_initial_empty_locked(task_value);
         if task_value.pending <= 0 {
             Self::advance_task_locked(task_value);
@@ -283,6 +281,8 @@ impl SchedulerGraph {
                     runtime_value,
                     task_value,
                     holder_value,
+                    x,
+                    z,
                     status_index,
                     step_value,
                     cache,
@@ -336,6 +336,8 @@ impl SchedulerGraph {
                         runtime_value,
                         task_value,
                         holder_value,
+                        x,
+                        z,
                         status_index,
                         step_value,
                         cache,
@@ -348,21 +350,120 @@ impl SchedulerGraph {
         }
     }
 
+    pub fn ensure_grid_locked(runtime_value: SchedulerRuntime, task_value: SchedulerTask) {
+        if runtime_value.grid_size > 0 {
+            return;
+        }
+        // One grid per active batch. Normal chunk batches stay inside this
+        // 64x64 window; anything outside is still handled by `holder_slots`.
+        let size: i32 = 64;
+        let total: i32 = size * size;
+        let grid: Array<JvmObject> =
+            JavaUtilList::to_array(JavaCollections::n_copies(total, JvmObject::null()));
+        runtime_value.slot_grid = grid;
+        let half_size: i32 = size / 2;
+        runtime_value.grid_min_x = task_value.center_x - half_size;
+        runtime_value.grid_min_z = task_value.center_z - half_size;
+        runtime_value.grid_size = size;
+    }
+
+    pub fn empty_grid() -> Array<JvmObject> {
+        JavaUtilList::to_array(JavaCollections::n_copies(0, JvmObject::null()))
+    }
+
+    pub fn grid_slots_locked(runtime_value: SchedulerRuntime, x: i32, z: i32) -> JvmObject {
+        let size: i32 = runtime_value.grid_size;
+        if size <= 0 {
+            return JvmObject::null();
+        }
+        let grid_x: i32 = x - runtime_value.grid_min_x;
+        let grid_z: i32 = z - runtime_value.grid_min_z;
+        if grid_x < 0 || grid_x >= size || grid_z < 0 || grid_z >= size {
+            return JvmObject::null();
+        }
+        let grid: Array<JvmObject> = runtime_value.slot_grid;
+        grid[grid_z * size + grid_x]
+    }
+
+    pub fn store_grid_slots_locked(
+        runtime_value: SchedulerRuntime,
+        x: i32,
+        z: i32,
+        slots: SchedulerSlots,
+    ) {
+        let size: i32 = runtime_value.grid_size;
+        if size <= 0 {
+            return;
+        }
+        let grid_x: i32 = x - runtime_value.grid_min_x;
+        let grid_z: i32 = z - runtime_value.grid_min_z;
+        if grid_x < 0 || grid_x >= size || grid_z < 0 || grid_z >= size {
+            return;
+        }
+        let mut grid: Array<JvmObject> = runtime_value.slot_grid;
+        grid[grid_z * size + grid_x] = slots;
+    }
+
+    pub fn slots_for_position_locked(
+        runtime_value: SchedulerRuntime,
+        holder_value: McGenerationChunkHolder,
+        x: i32,
+        z: i32,
+    ) -> SchedulerSlots {
+        // The grid hit avoids both the identity-map probe and holder lookup.
+        let cached: JvmObject = Self::grid_slots_locked(runtime_value, x, z);
+        if cached != JvmObject::null() {
+            return cached.cast::<SchedulerSlots>();
+        }
+        Self::load_slots_for_position_locked(runtime_value, holder_value, x, z)
+    }
+
+    pub fn load_slots_for_position_locked(
+        runtime_value: SchedulerRuntime,
+        holder_value: McGenerationChunkHolder,
+        x: i32,
+        z: i32,
+    ) -> SchedulerSlots {
+        let slots: SchedulerSlots = Self::slots_for_holder_locked(runtime_value, holder_value);
+        Self::store_grid_slots_locked(runtime_value, x, z, slots);
+        slots
+    }
+
+    pub fn slots_for_dependency_locked(
+        runtime_value: SchedulerRuntime,
+        x: i32,
+        z: i32,
+        cache: McStaticCache2D,
+    ) -> SchedulerSlots {
+        let cached: JvmObject = Self::grid_slots_locked(runtime_value, x, z);
+        if cached != JvmObject::null() {
+            return cached.cast::<SchedulerSlots>();
+        }
+        Self::load_slots_for_dependency_locked(runtime_value, x, z, cache)
+    }
+
+    pub fn load_slots_for_dependency_locked(
+        runtime_value: SchedulerRuntime,
+        x: i32,
+        z: i32,
+        cache: McStaticCache2D,
+    ) -> SchedulerSlots {
+        let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
+        let slots: SchedulerSlots = Self::slots_for_holder_locked(runtime_value, holder_value);
+        Self::store_grid_slots_locked(runtime_value, x, z, slots);
+        slots
+    }
+
     pub fn slots_for_holder_locked(
         runtime_value: SchedulerRuntime,
         holder_value: McGenerationChunkHolder,
-    ) -> JavaArrayList {
+    ) -> SchedulerSlots {
         let slots_map: JavaIdentityHashMap = runtime_value.holder_slots;
-        let existing: JavaArrayList = JavaIdentityHashMap::get(slots_map, holder_value);
+        let existing: SchedulerSlots = JavaIdentityHashMap::get(slots_map, holder_value);
         if existing != JvmObject::null() {
             return existing;
         }
-        let slots: JavaArrayList = JavaArrayList::new();
-        let mut index: i32 = 0;
-        while index < 10 {
-            let _added: bool = JavaArrayList::add(slots, JvmObject::null());
-            index = index + 1;
-        }
+        let slots: SchedulerSlots = SchedulerSlots::new();
         let _old: JvmObject = JavaIdentityHashMap::put(slots_map, holder_value, slots);
         slots
     }
@@ -371,16 +472,39 @@ impl SchedulerGraph {
         runtime_value: SchedulerRuntime,
         task_value: SchedulerTask,
         holder_value: McGenerationChunkHolder,
+        x: i32,
+        z: i32,
         status_index: i32,
         step_value: McChunkStep,
         cache: McStaticCache2D,
     ) -> SchedulerNode {
-        let slots: JavaArrayList = Self::slots_for_holder_locked(runtime_value, holder_value);
-        let existing: SchedulerNode = JavaArrayList::get(slots, status_index);
+        let slots: SchedulerSlots =
+            Self::slots_for_position_locked(runtime_value, holder_value, x, z);
+        let existing: SchedulerNode = SchedulerSlots::get(slots, status_index);
         if existing != JvmObject::null() {
             Self::add_waiter_locked(existing, task_value);
             return existing;
         }
+        Self::create_node_locked(
+            runtime_value,
+            task_value,
+            holder_value,
+            status_index,
+            slots,
+            step_value,
+            cache,
+        )
+    }
+
+    pub fn create_node_locked(
+        runtime_value: SchedulerRuntime,
+        task_value: SchedulerTask,
+        holder_value: McGenerationChunkHolder,
+        status_index: i32,
+        slots: SchedulerSlots,
+        step_value: McChunkStep,
+        cache: McStaticCache2D,
+    ) -> SchedulerNode {
         let sequence: i64 = SchedulerHost::next_sequence();
         let write_radius: i32 = McChunkStep::block_state_write_radius(step_value);
         let mut feature_rank: i64 = -1i64;
@@ -397,7 +521,7 @@ impl SchedulerGraph {
             task_value.task_seq,
             feature_rank,
         );
-        let _old: JvmObject = JavaArrayList::set(slots, status_index, node_value);
+        SchedulerSlots::set(slots, status_index, node_value);
         runtime_value.active_nodes = runtime_value.active_nodes + 1;
         Self::add_waiter_locked(node_value, task_value);
         Self::expand_node_deps_locked(runtime_value, task_value, node_value, step_value, cache);
@@ -426,43 +550,135 @@ impl SchedulerGraph {
         if size <= 0 {
             return;
         }
-        let max_radius: i32 = size - 1;
         let holder_value: McGenerationChunkHolder = node_value.holder;
         let pos: McChunkPos = McGenerationChunkHolder::get_pos(holder_value);
         let x: i32 = McChunkPos::x(pos);
         let z: i32 = McChunkPos::z(pos);
-        let mut dx: i32 = -max_radius;
-        while dx <= max_radius {
-            let mut dz: i32 = -max_radius;
-            while dz <= max_radius {
-                let abs_x: i32 = JavaMath::abs(dx);
-                let abs_z: i32 = JavaMath::abs(dz);
-                let distance: i32 = JavaMath::max(abs_x, abs_z);
-                if distance < size {
-                    let dep_status: McChunkStatus = McChunkDependencies::get(deps, distance);
-                    let dep_index: i32 = McChunkStatus::get_index(dep_status);
-                    let dep_holder: McGenerationChunkHolder =
-                        McStaticCache2D::get(cache, x + dx, z + dz);
-                    let dep_step: McChunkStep = Self::step_for_holder_locked(
-                        runtime_value,
-                        dep_holder,
-                        dep_status,
-                        dep_index,
-                    );
-                    let dep_node: SchedulerNode = Self::ensure_node_locked(
+        // Walk Chebyshev rings so each distance looks up its dependency status
+        // once. This visits exactly the same square as the old row-major scan,
+        // but avoids per-cell abs/max and repeated status lookups.
+        let mut distance: i32 = 0;
+        while distance < size {
+            let dep_status: McChunkStatus = McChunkDependencies::get(deps, distance);
+            let dep_index: i32 = McChunkStatus::get_index(dep_status);
+            if distance == 0 {
+                let dep_node: SchedulerNode = Self::dependency_node_locked(
+                    runtime_value,
+                    task_value,
+                    x,
+                    z,
+                    dep_status,
+                    dep_index,
+                    cache,
+                );
+                Self::add_edge_locked(dep_node, node_value);
+            } else {
+                let mut dx: i32 = -distance;
+                while dx <= distance {
+                    let dep_node: SchedulerNode = Self::dependency_node_locked(
                         runtime_value,
                         task_value,
-                        dep_holder,
+                        x + dx,
+                        z - distance,
+                        dep_status,
                         dep_index,
-                        dep_step,
                         cache,
                     );
                     Self::add_edge_locked(dep_node, node_value);
+                    let dep_node: SchedulerNode = Self::dependency_node_locked(
+                        runtime_value,
+                        task_value,
+                        x + dx,
+                        z + distance,
+                        dep_status,
+                        dep_index,
+                        cache,
+                    );
+                    Self::add_edge_locked(dep_node, node_value);
+                    dx = dx + 1;
                 }
-                dz = dz + 1;
+                let inner: i32 = distance - 1;
+                let mut dz: i32 = -inner;
+                while dz <= inner {
+                    let dep_node: SchedulerNode = Self::dependency_node_locked(
+                        runtime_value,
+                        task_value,
+                        x - distance,
+                        z + dz,
+                        dep_status,
+                        dep_index,
+                        cache,
+                    );
+                    Self::add_edge_locked(dep_node, node_value);
+                    let dep_node: SchedulerNode = Self::dependency_node_locked(
+                        runtime_value,
+                        task_value,
+                        x + distance,
+                        z + dz,
+                        dep_status,
+                        dep_index,
+                        cache,
+                    );
+                    Self::add_edge_locked(dep_node, node_value);
+                    dz = dz + 1;
+                }
             }
-            dx = dx + 1;
+            distance = distance + 1;
         }
+    }
+
+    pub fn dependency_node_locked(
+        runtime_value: SchedulerRuntime,
+        task_value: SchedulerTask,
+        dep_x: i32,
+        dep_z: i32,
+        dep_status: McChunkStatus,
+        dep_index: i32,
+        cache: McStaticCache2D,
+    ) -> SchedulerNode {
+        let slots: SchedulerSlots =
+            Self::slots_for_dependency_locked(runtime_value, dep_x, dep_z, cache);
+        let existing: SchedulerNode = SchedulerSlots::get(slots, dep_index);
+        if existing != JvmObject::null() {
+            if existing.last_waiter_task != task_value.task_seq {
+                Self::add_waiter_locked(existing, task_value);
+            }
+            return existing;
+        }
+        Self::create_dependency_node_locked(
+            runtime_value,
+            task_value,
+            dep_x,
+            dep_z,
+            dep_status,
+            dep_index,
+            slots,
+            cache,
+        )
+    }
+
+    pub fn create_dependency_node_locked(
+        runtime_value: SchedulerRuntime,
+        task_value: SchedulerTask,
+        dep_x: i32,
+        dep_z: i32,
+        dep_status: McChunkStatus,
+        dep_index: i32,
+        slots: SchedulerSlots,
+        cache: McStaticCache2D,
+    ) -> SchedulerNode {
+        let dep_holder: McGenerationChunkHolder = McStaticCache2D::get(cache, dep_x, dep_z);
+        let dep_step: McChunkStep =
+            Self::step_for_holder_locked(runtime_value, dep_holder, dep_status, dep_index);
+        Self::create_node_locked(
+            runtime_value,
+            task_value,
+            dep_holder,
+            dep_index,
+            slots,
+            dep_step,
+            cache,
+        )
     }
 
     pub fn step_for_holder_locked(
@@ -500,8 +716,7 @@ impl SchedulerGraph {
             return;
         }
         dependent.waiting = dependent.waiting + 1;
-        let dependents: JavaArrayList = dependency.dependents;
-        let _added: bool = JavaArrayList::add(dependents, dependent);
+        SchedulerNode::add_dependent(dependency, dependent);
     }
 
     pub fn register_write_order_locked(
@@ -524,9 +739,13 @@ impl SchedulerGraph {
                 if dx != 0 || dz != 0 {
                     let other_holder: McGenerationChunkHolder =
                         McStaticCache2D::get(cache, x + dx, z + dz);
-                    let slots: JavaArrayList =
-                        Self::slots_for_holder_locked(runtime_value, other_holder);
-                    let other_node: SchedulerNode = JavaArrayList::get(slots, status_index);
+                    let slots: SchedulerSlots = Self::slots_for_position_locked(
+                        runtime_value,
+                        other_holder,
+                        x + dx,
+                        z + dz,
+                    );
+                    let other_node: SchedulerNode = SchedulerSlots::get(slots, status_index);
                     if other_node != JvmObject::null() {
                         let other_radius: i32 =
                             McChunkStep::block_state_write_radius(other_node.step);
@@ -587,8 +806,7 @@ impl SchedulerGraph {
             return;
         }
         node_value.last_waiter_task = task_value.task_seq;
-        let tasks: JavaArrayList = node_value.tasks;
-        let _added: bool = JavaArrayList::add(tasks, task_value);
+        SchedulerNode::add_task(node_value, task_value);
         task_value.pending = task_value.pending + 1;
     }
 

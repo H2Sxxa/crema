@@ -105,7 +105,7 @@ public final class SchedulerGraphProbe {
         }
     }
 
-    private static void runProbe(String[] args) {
+    private static void runProbe(String[] args) throws Exception {
         ClassLoader previousLoader = Thread.currentThread().getContextClassLoader();
         Thread.currentThread().setContextClassLoader(
                 SchedulerGraphProbe.class.getClassLoader());
@@ -117,6 +117,20 @@ public final class SchedulerGraphProbe {
         }
         STATUSES = ChunkStatus.getStatusList();
         FEATURE_INDEX = ChunkStatus.FEATURES.getIndex();
+        for (String arg : args) {
+            if ("--bench-overhead".equals(arg)) {
+                SchedulerOverheadBench.run(STATUSES);
+                return;
+            }
+            if ("--profile-overhead".equals(arg)) {
+                SchedulerOverheadBench.profile(STATUSES);
+                return;
+            }
+            if ("--bench-core".equals(arg)) {
+                SchedulerOverheadBench.runCore(STATUSES);
+                return;
+            }
+        }
         if (Boolean.getBoolean("crema.dump.radii")) {
             dumpRadii();
         }
@@ -769,7 +783,6 @@ public final class SchedulerGraphProbe {
                 }
             }
         }
-
         List<GraphNode> features = new ArrayList<>();
         for (GraphNode node : model.nodes.values()) {
             if (stepHasWriteSurface(node.step)) {

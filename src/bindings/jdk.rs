@@ -185,6 +185,21 @@ pub trait JavaUtilList {
     fn clear(&self);
     #[rename("contains")]
     fn contains_item(&self, item: JvmObject) -> bool;
+    #[rename("toArray")]
+    fn to_array(&self) -> Array<JvmObject>;
+}
+
+#[mocha_bind("java/util/Collections")]
+pub trait JavaCollections {
+    // `nCopies` is declared as returning `List`, not `Collection`.
+    #[rename("nCopies")]
+    fn n_copies(count: i32, element: JvmObject) -> JavaUtilList;
+}
+
+#[mocha_bind("java/util/Arrays")]
+pub trait JavaArrays {
+    #[rename("copyOf")]
+    fn copy_of_objects(array: Array<JvmObject>, new_length: i32) -> Array<JvmObject>;
 }
 
 /// `java.util.ArrayList`.
