@@ -72,7 +72,9 @@ pub trait McMaterialRule {
     fn compile(&self, context: McMaterialRuleContext) -> McRuleEvaluator;
 }
 
-#[mocha_bind("net/minecraft/world/level/levelgen/material/condition/MaterialCondition")]
+#[mocha_bind(
+    interface = "net/minecraft/world/level/levelgen/material/condition/MaterialCondition"
+)]
 pub trait McMaterialCondition {
     fn compile(&self, context: McMaterialRuleContext) -> McConditionEvaluator;
 }
@@ -209,7 +211,7 @@ pub trait McResourceKey {}
 #[mocha_bind("net/minecraft/resources/Identifier")]
 pub trait McIdentifier {}
 
-#[mocha_bind("net/minecraft/world/level/levelgen/VerticalAnchor")]
+#[mocha_bind(interface = "net/minecraft/world/level/levelgen/VerticalAnchor")]
 pub trait McVerticalAnchor {}
 
 #[mocha_bind(interface = "java/util/function/DoubleSupplier")]

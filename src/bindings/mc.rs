@@ -159,7 +159,7 @@ pub trait McLevelChunkSection {
     fn recalc_block_counts(&self);
 }
 
-#[mocha_bind("net/minecraft/util/BitStorage")]
+#[mocha_bind(interface = "net/minecraft/util/BitStorage")]
 pub trait McBitStorageSet {
     fn set(&self, index: i32, value: i32);
 }
@@ -169,11 +169,8 @@ pub trait McSingleValuePalette {}
 
 #[mocha_bind("net/minecraft/world/level/chunk/ChunkAccess")]
 pub trait McChunkAccess {
-    #[field(
-        "sections",
-        descriptor = "[Lnet/minecraft/world/level/chunk/LevelChunkSection;"
-    )]
-    fn sections(&self) -> Array<JvmObject>;
+    #[rename("getSections")]
+    fn sections(&self) -> Array<McLevelChunkSection>;
 
     #[rename("getSection")]
     fn get_section(&self, index: i32) -> McLevelChunkSection;
@@ -206,7 +203,7 @@ pub trait McChunkAccess {
 #[mocha_bind("net/minecraft/world/level/chunk/ProtoChunk")]
 pub trait McProtoChunk {}
 
-#[mocha_bind("net/minecraft/world/level/chunk/BlockColumn")]
+#[mocha_bind(interface = "net/minecraft/world/level/chunk/BlockColumn")]
 pub trait McBlockColumn {
     #[rename("getBlock")]
     fn get_block(&self, y: i32) -> McBlockState;

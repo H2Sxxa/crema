@@ -37,7 +37,7 @@ pub trait MojmapComponent {}
 #[mocha_bind("net/minecraft/client/gui/GuiGraphics")]
 pub trait MojmapGuiGraphics {}
 
-#[mocha_bind("net/minecraft/client/DeltaTracker")]
+#[mocha_bind(interface = "net/minecraft/client/DeltaTracker")]
 pub trait MojmapDeltaTracker {}
 
 #[mocha_bind("net/minecraft/client/gui/Font")]
