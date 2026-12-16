@@ -12,6 +12,25 @@
 
 mod random;
 mod sampler;
+mod fill;
+
+#[mocha_native(class = pkg!("engine/AquiferFillNative"))]
+pub fn fill_blocks_native(
+    ctx: &mut NativeContext,
+    chunk_obj: JvmObject,
+    values_obj: JvmObject,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    default_obj: JvmObject,
+) -> Result<bool, NativeError> {
+    fill::fill_blocks_impl(
+        ctx, chunk_obj, values_obj, min_x, min_y, min_z, size_x, size_y, size_z, default_obj,
+    )
+}
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::JObject;

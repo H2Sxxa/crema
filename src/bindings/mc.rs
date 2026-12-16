@@ -40,6 +40,8 @@ pub trait McVisibilitySet {
 
 #[mocha_bind(interface = "net/minecraft/util/BitStorage")]
 pub trait McBitStorage {
+    fn set(&self, index: i32, value: i32);
+
     #[rename("getRaw")]
     fn get_raw(&self) -> Array<i64>;
 
@@ -192,6 +194,12 @@ pub trait McChunkAccess {
 
     #[rename("markPosForPostProcessing")]
     fn mark_pos_for_postprocessing(&self, pos: McBlockPos);
+}
+
+#[mocha_bind("net/minecraft/world/level/chunk/BlockColumn")]
+pub trait McBlockColumn {
+    #[rename("getBlock")]
+    fn get_block(&self, y: i32) -> McBlockState;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/Heightmap$Types")]
@@ -681,7 +689,16 @@ pub trait McClimateSampler {
 pub trait McClimateTargetPoint {}
 
 #[mocha_bind(interface = "net/minecraft/world/level/biome/BiomeResolver")]
-pub trait McBiomeResolver {}
+pub trait McBiomeResolver {
+    #[rename("getNoiseBiome")]
+    fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder;
+}
+
+#[mocha_bind("net/minecraft/world/level/biome/BiomeManager")]
+pub trait McBiomeManager {
+    #[field("noiseBiomeSource")]
+    fn noise_biome_source(&self) -> JvmObject;
+}
 
 #[mocha_bind("net/minecraft/world/level/biome/MultiNoiseBiomeSource")]
 pub trait McMultiNoiseBiomeSource {

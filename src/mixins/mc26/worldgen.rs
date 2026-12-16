@@ -4,10 +4,10 @@ use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
 use crate::bindings::jdk::{JavaInteger, JavaMath, JavaSystem};
 use crate::bindings::mc::{
-    McBlock, McBlockState, McChunkAccess, McClimateSampler, McDensityBuffer, McDensitySampler,
-    McDensitySamplerBound, McDensityVolume, McFluidState, McHeightmap, McHeightmapTypes,
-    McInterpolatedSampler, McLevelChunkSection, McMutableBlockPos, McPerlinNoise, McSamplerContext,
-    McScopedDensityBuffer, McSmearedPerlinNoise,
+    McBiomeManager, McBiomeResolver, McBlock, McBlockState, McChunkAccess, McClimateSampler,
+    McDensityBuffer, McDensitySampler, McDensitySamplerBound, McDensityVolume, McFluidState,
+    McHeightmap, McHeightmapTypes, McInterpolatedSampler, McMutableBlockPos, McPerlinNoise,
+    McSamplerContext, McScopedDensityBuffer, McSmearedPerlinNoise,
 };
 use crate::bindings::mc_worldgen::{
     McAquifer, McBlocks, McDensityFunction, McDensitySamplerSet, McHolder,
@@ -16,7 +16,7 @@ use crate::bindings::mc_worldgen::{
 };
 use crate::bindings::mixin::{
     At, AtTarget, CallbackInfo, CallbackInfoReturnable, Inject, Mc26DensityBuffer,
-    Mc26DensityVolume, Mc26SamplerContext, Mixin, Redirect,
+    Mc26DensityVolume, Mc26SamplerContext, Mixin, Redirect, Unique,
 };
 use crate::config::CremaConfig;
 use crate::modules::{aquifer, beardifier, biome, density_vm, noise};
@@ -66,10 +66,10 @@ impl JvmAquiferFill {
     /// Replays the vanilla `doFill` write loop from a buffer of substance codes.
     ///
     /// Code layout: low two bits select `defaultBlock`/`air`/`water`/`lava`,
-    /// bit 2 carries `shouldScheduleFluidUpdate`. Runs entirely in JVM
-    /// bytecode. Block state properties are resolved once per fill, sections
-    /// are fetched lazily per 16-block Y span, and heightmap updates are pruned
-    /// with the same `y <= height - 2` early-exit threshold vanilla uses.
+    /// bit 2 carries `shouldScheduleFluidUpdate`. Palette IDs are resolved once
+    /// per section, then every block is written directly to `BitStorage`;
+    /// section counts are recomputed once per touched section. Heightmap and
+    /// post-processing updates keep the vanilla column-major top-down order.
     pub fn fill(
         chunk: McChunkAccess,
         values: Array<f32>,
@@ -103,7 +103,21 @@ impl JvmAquiferFill {
             !McFluidState::is_empty(McBlockState::get_fluid_state(default_block));
         let water_has_fluid: bool = !McFluidState::is_empty(McBlockState::get_fluid_state(water));
         let lava_has_fluid: bool = !McFluidState::is_empty(McBlockState::get_fluid_state(lava));
-        let min_section_y: i32 = McChunkAccess::get_min_section_y(chunk);
+        let filled: bool = aquifer::fill_blocks_native(
+            chunk,
+            values,
+            min_x,
+            min_y,
+            min_z,
+            size_x,
+            size_y,
+            size_z,
+            default_block,
+        );
+        if !filled {
+            return false;
+        }
+
         let mut pos: McMutableBlockPos = McMutableBlockPos::new();
         let mut iz: i32 = 0;
         while iz < size_z {
@@ -114,8 +128,6 @@ impl JvmAquiferFill {
                 let x: i32 = min_x + ix;
                 let local_x: i32 = x & 15;
                 let column_base: i32 = (iz * size_x + ix) * size_y;
-                let mut cached_section_y: i32 = 2147483647;
-                let mut section: JvmObject = JvmObject::null();
                 let mut limits_ready: bool = false;
                 let mut ocean_limit: i32 = 0;
                 let mut surface_limit: i32 = 0;
@@ -136,22 +148,6 @@ impl JvmAquiferFill {
                             has_fluid = lava_has_fluid;
                         }
                         if !(kind == 0 && default_is_air) {
-                            let section_y: i32 = y >> 4;
-                            if section_y != cached_section_y {
-                                section = McChunkAccess::get_section(
-                                    chunk,
-                                    section_y - min_section_y,
-                                );
-                                cached_section_y = section_y;
-                            }
-                            McLevelChunkSection::set_block_state(
-                                section,
-                                local_x,
-                                y & 15,
-                                local_z,
-                                state,
-                                false,
-                            );
                             if !limits_ready {
                                 ocean_limit =
                                     McHeightmap::get_first_available(ocean, local_x, local_z) - 2;
@@ -761,5 +757,71 @@ impl Mc26BiomeSourceMixin {
                 }
             }
         }
+    }
+}
+
+#[mocha_class(pkg!("mixin/mc26/BiomeManagerMixin"))]
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.biome.BiomeManager"]
+})]
+pub struct Mc26BiomeManagerMixin {
+    #[annotate(Unique)]
+    #[rename("crema$biomeCache")]
+    biome_cache: JvmObject,
+}
+
+#[mocha_class_impl]
+impl Mc26BiomeManagerMixin {
+    pub fn new() -> Self {
+        Self {
+            biome_cache: JvmObject::null(),
+        }
+    }
+
+    #[annotate(Inject {
+        method: &["getBiome(III)Lnet/minecraft/core/Holder;"],
+        at: vec![At("HEAD")],
+        cancellable: false,
+        require: 0,
+    })]
+    pub fn crema_prepare_biome_cache(&self, x: i32, _y: i32, z: i32) {
+        if CremaConfig::master_enabled() && CremaConfig::biome_enabled() {
+            if self.biome_cache == JvmObject::null() {
+                self.biome_cache = biome::BiomeQuartCache::create();
+                let cache: biome::BiomeQuartCache =
+                    self.biome_cache.cast::<biome::BiomeQuartCache>();
+                let resolver: JvmObject = McBiomeManager::noise_biome_source(self);
+                let chunk_min_x: i32 = x >> 4;
+                let chunk_min_z: i32 = z >> 4;
+                let min_qx: i32 = ((chunk_min_x << 4) - 2) >> 2;
+                let min_qz: i32 = ((chunk_min_z << 4) - 2) >> 2;
+                cache.prepare_region(resolver, min_qx, -32, min_qz, 6, 128, 6);
+            }
+        }
+    }
+
+    #[annotate(Redirect {
+        method: &["getBiome(III)Lnet/minecraft/core/Holder;"],
+        at: vec![AtTarget {
+            value: "INVOKE",
+            target: "Lnet/minecraft/world/level/biome/BiomeResolver;getNoiseBiome(III)Lnet/minecraft/core/Holder;",
+        }],
+        require: 0,
+    })]
+    pub fn crema_get_noise_biome(
+        &self,
+        resolver: McBiomeResolver,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> McHolder {
+        if CremaConfig::master_enabled() && CremaConfig::biome_enabled() {
+            if self.biome_cache != JvmObject::null() {
+                let cache: biome::BiomeQuartCache =
+                    self.biome_cache.cast::<biome::BiomeQuartCache>();
+                return cache.resolve(resolver, x, y, z);
+            }
+        }
+        McBiomeResolver::get_noise_biome(resolver, x, y, z)
     }
 }

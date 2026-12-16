@@ -4,9 +4,11 @@ pub mod chunk;
 pub mod client;
 pub mod lighting;
 pub mod scheduler;
+pub mod surface;
 pub mod worldgen;
 
 pub use chunk::*;
 pub use client::*;
 pub use lighting::*;
+pub use surface::*;
 pub use worldgen::*;

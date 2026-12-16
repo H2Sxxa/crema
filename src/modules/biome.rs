@@ -8,12 +8,12 @@
 //! (zero `TargetPoint` allocations, zero `RTree` pointer chasing, zero per-query JNI).
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JValue};
 use mocha_jvm::{
-    CachedClass, IdentityCache, JvmObject, NativeContext, NativeError, mocha_class,
+    Array, CachedClass, IdentityCache, JvmObject, NativeContext, NativeError, mocha_class,
     mocha_class_impl, mocha_native, with_array_critical,
 };
 
@@ -33,6 +33,9 @@ const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
 static ENGINE_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
 const ENGINE_POINT_BIOME_RESOLVER: &str = pkg!("engine/CremaPointBiomeResolver");
 static ENGINE_POINT_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
+const ENGINE_BIOME_QUART_CACHE: &str = pkg!("engine/BiomeQuartCache");
+static ENGINE_BIOME_QUART_CACHE_CLASS: CachedClass = CachedClass::new();
+const BIOME_QUART_CACHE_SIZE: i32 = 4096;
 
 /// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
 /// for O(1) zero-JNI, zero-allocation chunk biome lookup.
@@ -100,6 +103,28 @@ impl PointBiomeResolver {
         Self { source, sampler }
     }
 
+    #[rename("crema$createRegionResolver")]
+    pub fn create_region_resolver(
+        &self,
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        size_x: i32,
+        size_y: i32,
+        size_z: i32,
+    ) -> JvmObject {
+        crate::modules::biome::create_chunk_biome_resolver_object(
+            self.source,
+            self.sampler,
+            min_x,
+            min_y,
+            min_z,
+            size_x,
+            size_y,
+            size_z,
+        )
+    }
+
     #[rename("getNoiseBiome")]
     pub fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
         crate::modules::biome::resolve_point_biome_object(
@@ -109,6 +134,131 @@ impl PointBiomeResolver {
             y,
             z,
         )
+    }
+}
+
+/// Per-thread direct-mapped cache of quart-level biome lookups.
+///
+/// `BiomeManager#getBiome` keeps its vanilla eight-corner weighted selection
+/// untouched; this cache only avoids repeating `BiomeResolver#getNoiseBiome`
+/// for the same quart coordinate while `MaterialSystem#buildSurface` resets
+/// its per-block biome cache.
+#[mocha_class(ENGINE_BIOME_QUART_CACHE)]
+pub struct BiomeQuartCache {
+    resolver: McBiomeResolver,
+    region_owner: McBiomeResolver,
+    region_resolver: JvmObject,
+    region_min_x: i32,
+    region_min_y: i32,
+    region_min_z: i32,
+    region_size_x: i32,
+    region_size_y: i32,
+    region_size_z: i32,
+    keys: Array<i64>,
+    values: Array<McHolder>,
+}
+
+#[mocha_class_impl]
+impl BiomeQuartCache {
+    pub const CACHE_SIZE: i32 = 4096;
+
+    pub fn new(keys: Array<i64>, values: Array<McHolder>) -> Self {
+        Self {
+            resolver: JvmObject::null().cast::<McBiomeResolver>(),
+            region_owner: JvmObject::null().cast::<McBiomeResolver>(),
+            region_resolver: JvmObject::null(),
+            region_min_x: 0,
+            region_min_y: 0,
+            region_min_z: 0,
+            region_size_x: 0,
+            region_size_y: 0,
+            region_size_z: 0,
+            keys,
+            values,
+        }
+    }
+
+    pub fn create() -> JvmObject {
+        crate::modules::biome::create_biome_quart_cache()
+    }
+
+    pub fn prepare_region(
+        &self,
+        resolver: JvmObject,
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        size_x: i32,
+        size_y: i32,
+        size_z: i32,
+    ) {
+        if resolver.is_instance::<PointBiomeResolver>() {
+            let point: PointBiomeResolver = resolver.cast::<PointBiomeResolver>();
+            let region: JvmObject = PointBiomeResolver::create_region_resolver(
+                point, min_x, min_y, min_z, size_x, size_y, size_z,
+            );
+            if region != JvmObject::null() {
+                let resolver_bound: McBiomeResolver = resolver.cast::<McBiomeResolver>();
+                self.resolver = resolver_bound;
+                self.region_owner = resolver_bound;
+                self.region_resolver = region;
+                self.region_min_x = min_x;
+                self.region_min_y = min_y;
+                self.region_min_z = min_z;
+                self.region_size_x = size_x;
+                self.region_size_y = size_y;
+                self.region_size_z = size_z;
+                return;
+            }
+        }
+        self.region_owner = JvmObject::null().cast::<McBiomeResolver>();
+        self.region_resolver = JvmObject::null();
+        self.region_size_x = 0;
+        self.region_size_y = 0;
+        self.region_size_z = 0;
+    }
+
+    pub fn resolve(&self, resolver: McBiomeResolver, qx: i32, qy: i32, qz: i32) -> McHolder {
+        if self.region_resolver != JvmObject::null()
+            && self.region_owner == resolver
+            && qx >= self.region_min_x
+            && qx < self.region_min_x + self.region_size_x
+            && qy >= self.region_min_y
+            && qy < self.region_min_y + self.region_size_y
+            && qz >= self.region_min_z
+            && qz < self.region_min_z + self.region_size_z
+        {
+            let region: ChunkBiomeResolver =
+                self.region_resolver.cast::<ChunkBiomeResolver>();
+            return region.get_noise_biome(qx, qy, qz);
+        }
+
+        if self.resolver != resolver {
+            self.resolver = resolver;
+            let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
+            let mut index: i32 = 0;
+            while index < Self::CACHE_SIZE {
+                self.values[index] = null_holder;
+                index = index + 1;
+            }
+        }
+
+        let key: i64 = ((qx as i64 & 16777215i64) << 40)
+            | ((qz as i64 & 16777215i64) << 16)
+            | (qy as i64 & 65535i64);
+        let index: i32 = ((key as i32) ^ ((key >> 32) as i32)) & (Self::CACHE_SIZE - 1);
+        if self.keys[index] == key {
+            let cached: McHolder = self.values[index];
+            let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
+            if cached != null_holder {
+                return cached;
+            }
+        }
+
+        let value: McHolder = McBiomeResolver::get_noise_biome(resolver, qx, qy, qz);
+        self.keys[index] = key;
+        self.values[index] = value;
+        value
     }
 }
 
@@ -123,6 +273,15 @@ struct PointClimatePlan {
 thread_local! {
     static POINT_CLIMATE_PLAN: RefCell<Option<Arc<PointClimatePlan>>> = const { RefCell::new(None) };
 }
+
+static POINT_CLIMATE_FALLBACK: [Once; 6] = [
+    Once::new(),
+    Once::new(),
+    Once::new(),
+    Once::new(),
+    Once::new(),
+    Once::new(),
+];
 
 fn build_point_climate_plan(
     env: &mut JNIEnv<'_>,
@@ -146,10 +305,15 @@ fn build_point_climate_plan(
         McClimateSampler::weirdness(env, sampler)?,
     ];
     let mut dims = Vec::with_capacity(6);
-    for bound in &bounds {
+    for (index, bound) in bounds.iter().enumerate() {
         let bound_sampler = McDensitySamplerBound::sampler(env, bound)?;
         let context = McDensitySamplerBound::context(env, bound)?;
         let Some(dag) = density_vm::compile_point_kernel(env, &bound_sampler, &context)? else {
+            if crate::trace::enabled() {
+                POINT_CLIMATE_FALLBACK[index].call_once(|| {
+                    eprintln!("[crema] biome point climate dim {index} unavailable");
+                });
+            }
             return Ok(None);
         };
         dims.push(dag);
@@ -179,6 +343,9 @@ fn get_point_climate_plan(
         {
             return Ok(Some(plan));
         }
+    }
+    if crate::trace::enabled() {
+        eprintln!("[crema] biome point climate plan rebuild");
     }
 
     let Some(plan) = build_point_climate_plan(env, source, sampler)? else {
@@ -708,6 +875,22 @@ fn get_or_compile_biome_bvh(
 }
 
 #[mocha_native(class = pkg!("engine/BiomeNative"))]
+pub fn create_biome_quart_cache(ctx: &mut NativeContext) -> Result<JvmObject, NativeError> {
+    let mut env = ctx.env()?;
+    let cache_cls = ENGINE_BIOME_QUART_CACHE_CLASS.get(&mut env, ENGINE_BIOME_QUART_CACHE)?;
+    let keys = env.new_long_array(BIOME_QUART_CACHE_SIZE)?;
+    let holder_cls = env.find_class("net/minecraft/core/Holder")?;
+    let values =
+        env.new_object_array(BIOME_QUART_CACHE_SIZE, holder_cls, JObject::null())?;
+    let cache = env.new_object(
+        cache_cls,
+        "([J[Lnet/minecraft/core/Holder;)V",
+        &[JValue::Object(&keys), JValue::Object(&values)],
+    )?;
+    Ok(JvmObject::from_local(cache))
+}
+
+#[mocha_native(class = pkg!("engine/BiomeNative"))]
 pub fn create_point_biome_resolver_object(
     ctx: &mut NativeContext,
     source_obj: JvmObject,
@@ -766,6 +949,11 @@ fn resolve_point_biome_native<'local>(
     let mut values = [0.0f32; 6];
     for (index, dag) in plan.dims.iter().enumerate() {
         let Some(value) = density_vm::eval_compiled_point(dag, block_x, block_y, block_z) else {
+            if crate::trace::enabled() {
+                POINT_CLIMATE_FALLBACK[index].call_once(|| {
+                    eprintln!("[crema] biome point climate dim {index} eval fallback");
+                });
+            }
             return Ok(None);
         };
         values[index] = value;
