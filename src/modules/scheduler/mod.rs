@@ -1,11 +1,15 @@
 //! Optional pure-JVM worldgen DAG scheduler.
 
 pub mod callbacks;
+pub mod deps;
 pub mod graph;
 pub mod host;
+pub mod layout;
+pub mod meta;
 pub mod node;
 pub mod queue;
 pub mod runtime;
+pub mod segments;
 pub mod slots;
 pub mod task;
 pub mod thread_factory;
@@ -23,6 +27,12 @@ mod pack_checks {
         crate::modules::scheduler::callbacks::SchedulerWorker::build_bytes().expect("worker");
         crate::modules::scheduler::thread_factory::SchedulerThreadFactory::build_bytes()
             .expect("thread_factory");
+        crate::modules::scheduler::deps::SchedulerDeps::build_bytes().expect("deps");
+        crate::modules::scheduler::layout::SchedulerLayout::build_bytes().expect("layout");
+        crate::modules::scheduler::meta::SchedulerStatusMeta::build_bytes().expect("meta");
+        crate::modules::scheduler::segments::SchedulerSegmentTable::build_bytes()
+            .expect("segment_table");
+        crate::modules::scheduler::segments::SchedulerSegments::build_bytes().expect("segments");
         crate::modules::scheduler::graph::SchedulerGraph::build_bytes().expect("graph");
         crate::modules::scheduler::host::SchedulerHost::build_bytes().expect("host");
     }

@@ -1,10 +1,9 @@
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -13,6 +12,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import io.github.h2sxxa.crema.scheduler.SchedulerGraph;
 import io.github.h2sxxa.crema.scheduler.SchedulerHost;
 import io.github.h2sxxa.crema.scheduler.SchedulerNode;
+import io.github.h2sxxa.crema.scheduler.SchedulerQueue;
 import io.github.h2sxxa.crema.scheduler.SchedulerRuntime;
 import net.minecraft.server.level.ChunkGenerationTask;
 import net.minecraft.server.level.GeneratingChunkMap;
@@ -115,19 +115,42 @@ final class SchedulerOverheadBench {
         System.out.println("SchedulerOverheadBench: profile pass complete");
     }
 
+    static void profileContention(List<ChunkStatus> statuses) throws Exception {
+        for (int workers : new int[] {8, 16}) {
+            for (int i = 0; i < 20; i++) {
+                RoundResult ignored = runRound(statuses, 12, workers);
+            }
+            for (int i = 0; i < 120; i++) {
+                RoundResult ignored = runRound(statuses, 12, workers);
+            }
+            System.out.println(
+                    "SchedulerOverheadBench: contention profile pass complete for "
+                            + workers + " workers");
+        }
+    }
+
     static void runCore(List<ChunkStatus> statuses) throws Exception {
+        runCore(statuses, false);
+    }
+
+    static void runMixedCore(List<ChunkStatus> statuses) throws Exception {
+        runCore(statuses, true);
+    }
+
+    private static void runCore(List<ChunkStatus> statuses, boolean mixed) throws Exception {
         for (int i = 0; i < 20; i++) {
-            RoundResult ignored = runRound(statuses, 12, 1);
+            RoundResult ignored = runRound(statuses, 12, 1, mixed);
         }
         double[] walls = new double[CORE_ROUNDS];
         for (int i = 0; i < CORE_ROUNDS; i++) {
-            RoundResult result = runRound(statuses, 12, 1);
+            RoundResult result = runRound(statuses, 12, 1, mixed);
             walls[i] = result.millis;
         }
         Arrays.sort(walls);
         System.out.printf(
-                "SchedulerOverheadBench core 12x12 1 worker:"
+                "SchedulerOverheadBench core 12x12 1 worker (%s):"
                         + " min %.3f ms, p10 %.3f ms, median %.3f ms%n",
+                mixed ? "mixed" : "fresh",
                 walls[0],
                 walls[CORE_ROUNDS / 10],
                 walls[CORE_ROUNDS / 2]);
@@ -136,7 +159,7 @@ final class SchedulerOverheadBench {
     private static BuildResult runBuildOnly(List<ChunkStatus> statuses, int grid) {
         initHost();
         SchedulerProbeHooks.reset();
-        BenchChunkMap chunkMap = new BenchChunkMap();
+        BenchChunkMap chunkMap = new BenchChunkMap(false);
         SchedulerRuntime runtime = new SchedulerRuntime(
                 chunkMap,
                 statuses,
@@ -144,10 +167,13 @@ final class SchedulerOverheadBench {
                 ChunkPyramid.LOADING_PYRAMID);
         List<ChunkGenerationTask> tasks = createTasks(chunkMap, grid);
         long startNanos = System.nanoTime();
-        for (ChunkGenerationTask task : tasks) {
+        for (int base = 0; base < tasks.size(); base += 16) {
+            int end = Math.min(base + 16, tasks.size());
             SchedulerHost.lock();
             try {
-                SchedulerGraph.submit_task_locked(runtime, task);
+                for (int i = base; i < end; i++) {
+                    SchedulerGraph.submit_task_locked(runtime, tasks.get(i));
+                }
             } finally {
                 SchedulerHost.unlock();
             }
@@ -158,9 +184,15 @@ final class SchedulerOverheadBench {
 
     private static RoundResult runRound(
             List<ChunkStatus> statuses, int grid, int workers) throws Exception {
+        return runRound(statuses, grid, workers, false);
+    }
+
+    private static RoundResult runRound(
+            List<ChunkStatus> statuses, int grid, int workers, boolean mixed) throws Exception {
         initHost();
+        SchedulerHost.WORKER_COUNT = workers;
         SchedulerProbeHooks.reset();
-        BenchChunkMap chunkMap = new BenchChunkMap();
+        BenchChunkMap chunkMap = new BenchChunkMap(mixed);
         SchedulerRuntime runtime = new SchedulerRuntime(
                 chunkMap,
                 statuses,
@@ -190,10 +222,13 @@ final class SchedulerOverheadBench {
         }
         ready.await();
         long startNanos = System.nanoTime();
-        for (ChunkGenerationTask task : tasks) {
+        for (int base = 0; base < tasks.size(); base += 16) {
+            int end = Math.min(base + 16, tasks.size());
             SchedulerHost.lock();
             try {
-                SchedulerGraph.submit_task_locked(runtime, task);
+                for (int i = base; i < end; i++) {
+                    SchedulerGraph.submit_task_locked(runtime, tasks.get(i));
+                }
             } finally {
                 SchedulerHost.unlock();
             }
@@ -221,7 +256,7 @@ final class SchedulerOverheadBench {
                             + " active_tasks=" + runtime.active_tasks);
         }
         int nodes = 0;
-        for (ProbeGenerationChunkHolder holder : chunkMap.holders.values()) {
+        for (ProbeGenerationChunkHolder holder : chunkMap.holderValues()) {
             for (ChunkStatus status : statuses) {
                 if (holder.isCompleted(status)) {
                     nodes++;
@@ -248,44 +283,62 @@ final class SchedulerOverheadBench {
 
     private static void runWorker(
             SchedulerRuntime runtime, AtomicBoolean submitted) throws InterruptedException {
-        SchedulerHost.lock();
+        ArrayList<SchedulerNode> batch = new ArrayList<>();
+        SchedulerHost.begin_worker_thread();
         try {
             while (true) {
-                Object popped = SchedulerHost.pop_ready_locked();
-                if (popped != null) {
-                    SchedulerHost.unlock();
-                    try {
-                        SchedulerGraph.execute_node((SchedulerNode) popped);
-                    } finally {
-                        SchedulerHost.lock();
+                batch.clear();
+                int count = 0;
+                boolean finished = false;
+                SchedulerHost.lock();
+                try {
+                    SchedulerHost.flush_local_completions_locked();
+                    count = SchedulerHost.pop_ready_batch_locked(batch, 8);
+                    if (count == 0) {
+                        if (submitted.get()
+                                && runtime.active_nodes == 0
+                                && runtime.active_tasks == 0) {
+                            SchedulerHost.CONDITION.signalAll();
+                            finished = true;
+                        } else {
+                            SchedulerHost.WAITING_WORKERS =
+                                    SchedulerHost.WAITING_WORKERS + 1;
+                            try {
+                                SchedulerHost.CONDITION.await();
+                            } finally {
+                                SchedulerHost.WAITING_WORKERS =
+                                        SchedulerHost.WAITING_WORKERS - 1;
+                            }
+                        }
                     }
-                    continue;
+                } finally {
+                    SchedulerHost.unlock();
                 }
-                if (submitted.get() && runtime.active_nodes == 0 && runtime.active_tasks == 0) {
-                    SchedulerHost.CONDITION.signalAll();
+                if (finished) {
                     return;
                 }
-                SchedulerHost.WAITING_WORKERS = SchedulerHost.WAITING_WORKERS + 1;
-                try {
-                    SchedulerHost.CONDITION.await();
-                } finally {
-                    SchedulerHost.WAITING_WORKERS = SchedulerHost.WAITING_WORKERS - 1;
+                if (count > 0) {
+                    SchedulerHost.execute_nodes(batch, count);
                 }
             }
         } finally {
-            SchedulerHost.unlock();
+            SchedulerHost.end_worker_thread();
         }
     }
 
     private static void initHost() {
         SchedulerHost.LOCK = new ReentrantLock();
         SchedulerHost.CONDITION = SchedulerHost.LOCK.newCondition();
-        SchedulerHost.READY = new ArrayList<>();
+        SchedulerHost.READY = new SchedulerQueue();
+        SchedulerHost.COMPLETIONS = new ConcurrentLinkedQueue<>();
         SchedulerHost.RUNTIMES = new IdentityHashMap<>();
         SchedulerHost.TASKS_BY_JAVA = new IdentityHashMap<>();
         SchedulerHost.NEXT_SEQ = 0L;
         SchedulerHost.STARTED = true;
         SchedulerHost.WAITING_WORKERS = 0;
+        SchedulerHost.PENDING_SIGNAL = false;
+        SchedulerHost.BATCH_COMPLETIONS = new ThreadLocal<>();
+        SchedulerHost.WORKER_COUNT = 1;
     }
 
     private static final class RoundResult {
@@ -311,15 +364,30 @@ final class SchedulerOverheadBench {
     }
 
     private static final class BenchChunkMap implements GeneratingChunkMap {
-        final Map<Long, ProbeGenerationChunkHolder> holders = new LinkedHashMap<>();
+        private final LongHolderMap holders = new LongHolderMap(4096);
+        private final boolean mixed;
+
+        BenchChunkMap(boolean mixed) {
+            this.mixed = mixed;
+        }
 
         @Override
         public GenerationChunkHolder acquireGeneration(long packed) {
-            return holders.computeIfAbsent(packed, key -> {
-                int x = ChunkPos.getX(key);
-                int z = ChunkPos.getZ(key);
-                return new ProbeGenerationChunkHolder(new ChunkPos(x, z), null, 0);
-            });
+            ProbeGenerationChunkHolder holder = holders.get(packed);
+            if (holder == null) {
+                holder = new ProbeGenerationChunkHolder(
+                        new ChunkPos(ChunkPos.getX(packed), ChunkPos.getZ(packed)),
+                        mixed && (((ChunkPos.getX(packed) + ChunkPos.getZ(packed)) & 1) == 0)
+                                ? ChunkStatus.BIOMES
+                                : null,
+                        0);
+                holders.put(packed, holder);
+            }
+            return holder;
+        }
+
+        List<ProbeGenerationChunkHolder> holderValues() {
+            return holders.values();
         }
 
         @Override
@@ -343,6 +411,88 @@ final class SchedulerOverheadBench {
         @Override
         public void runGenerationTasks() {
             throw new UnsupportedOperationException();
+        }
+    }
+
+    /**
+     * Primitive open-addressing map keyed by packed chunk coordinates. The
+     * benchmark probe's holder lookup runs on every dependency edge, so boxing
+     * keys into a general-purpose HashMap would dominate the measurement.
+     */
+    private static final class LongHolderMap {
+        private long[] keys;
+        private ProbeGenerationChunkHolder[] values;
+        private int mask;
+        private int size;
+
+        LongHolderMap(int capacity) {
+            int rounded = Integer.highestOneBit(Math.max(16, capacity - 1)) << 1;
+            keys = new long[rounded];
+            values = new ProbeGenerationChunkHolder[rounded];
+            mask = rounded - 1;
+        }
+
+        ProbeGenerationChunkHolder get(long key) {
+            int index = mix(key) & mask;
+            while (true) {
+                ProbeGenerationChunkHolder value = values[index];
+                if (value == null) {
+                    return null;
+                }
+                if (keys[index] == key) {
+                    return value;
+                }
+                index = (index + 1) & mask;
+            }
+        }
+
+        void put(long key, ProbeGenerationChunkHolder value) {
+            if ((size + 1) * 2 > values.length) {
+                grow();
+            }
+            int index = mix(key) & mask;
+            while (values[index] != null) {
+                if (keys[index] == key) {
+                    values[index] = value;
+                    return;
+                }
+                index = (index + 1) & mask;
+            }
+            keys[index] = key;
+            values[index] = value;
+            size++;
+        }
+
+        List<ProbeGenerationChunkHolder> values() {
+            List<ProbeGenerationChunkHolder> result = new ArrayList<>(size);
+            for (ProbeGenerationChunkHolder value : values) {
+                if (value != null) {
+                    result.add(value);
+                }
+            }
+            return result;
+        }
+
+        private void grow() {
+            long[] oldKeys = keys;
+            ProbeGenerationChunkHolder[] oldValues = values;
+            int nextSize = oldValues.length << 1;
+            keys = new long[nextSize];
+            values = new ProbeGenerationChunkHolder[nextSize];
+            mask = nextSize - 1;
+            size = 0;
+            for (int i = 0; i < oldValues.length; i++) {
+                if (oldValues[i] != null) {
+                    put(oldKeys[i], oldValues[i]);
+                }
+            }
+        }
+
+        private static int mix(long key) {
+            long value = key ^ (key >>> 33);
+            value *= 0xff51afd7ed558ccdL;
+            value ^= value >>> 33;
+            return (int) value;
         }
     }
 }

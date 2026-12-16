@@ -1,17 +1,17 @@
-//! DAG expansion, dependency edges, task phase machine, and callbacks.
+//! Scheduler DAG lifecycle and task progress.
 
 use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
-use crate::bindings::jdk::{
-    JavaArrayList, JavaCollections, JavaCompletableFuture, JavaIdentityHashMap, JavaUtilList,
-};
+use crate::bindings::jdk::{JavaArrayList, JavaCompletableFuture, JavaIdentityHashMap};
 use crate::bindings::mc::McChunkPos;
 use crate::bindings::mc_scheduler::{
-    McChunkDependencies, McChunkGenerationTask, McChunkPyramid, McChunkResult, McChunkStatus,
-    McChunkStep, McGenerationChunkHolder, McStaticCache2D,
+    McChunkGenerationTask, McChunkResult, McChunkStatus, McChunkStep, McGenerationChunkHolder,
+    McStaticCache2D,
 };
 use crate::modules::scheduler::callbacks::SchedulerNodeDone;
 use crate::modules::scheduler::host::SchedulerHost;
+use crate::modules::scheduler::layout::SchedulerLayout;
+use crate::modules::scheduler::meta::SchedulerStatusMeta;
 use crate::modules::scheduler::node::SchedulerNode;
 use crate::modules::scheduler::runtime::SchedulerRuntime;
 use crate::modules::scheduler::slots::SchedulerSlots;
@@ -31,14 +31,7 @@ impl SchedulerGraph {
                 success = McChunkResult::is_success(result);
             }
         }
-        SchedulerHost::lock();
-        mocha_jvm::try_catch! {
-            try {
-                Self::complete_node_locked(node, success);
-            } finally {
-                SchedulerHost::unlock();
-            }
-        }
+        SchedulerHost::complete_node_async(node, success);
     }
 
     pub fn complete_node_locked(node: SchedulerNode, success: bool) {
@@ -50,7 +43,9 @@ impl SchedulerGraph {
             let runtime_value: SchedulerRuntime = node.runtime;
             node.state = 3;
             runtime_value.active_nodes = runtime_value.active_nodes - 1;
-            Self::notify_tasks_locked(node, false);
+            if SchedulerNode::task_count(node) > 0 {
+                Self::notify_tasks_locked(node, false);
+            }
             let count: i32 = SchedulerNode::dependent_count(node);
             let mut index: i32 = 0;
             while index < count {
@@ -63,6 +58,8 @@ impl SchedulerGraph {
                     if next_waiting <= 0 {
                         if dependent.failed {
                             Self::fail_node_locked(dependent);
+                        } else if dependent.is_barrier {
+                            Self::complete_node_locked(dependent, true);
                         } else {
                             Self::enqueue_node_locked(dependent);
                         }
@@ -111,7 +108,19 @@ impl SchedulerGraph {
     }
 
     pub fn remove_slot_locked(node_value: SchedulerNode) {
+        if node_value.is_barrier {
+            return;
+        }
         let runtime_value: SchedulerRuntime = node_value.runtime;
+        let grid_index: i32 = node_value.grid_index;
+        if grid_index >= 0 {
+            let mut grid: Array<JvmObject> = runtime_value.slot_grid;
+            let current: SchedulerNode = grid[grid_index].cast::<SchedulerNode>();
+            if current == node_value {
+                grid[grid_index] = JvmObject::null();
+            }
+            return;
+        }
         let slots_map: JavaIdentityHashMap = runtime_value.holder_slots;
         let slots: SchedulerSlots = JavaIdentityHashMap::get(slots_map, node_value.holder);
         if slots != JvmObject::null() {
@@ -144,36 +153,69 @@ impl SchedulerGraph {
     }
 
     pub fn advance_task_locked(task_value: SchedulerTask) {
-        let mut running: bool = true;
-        while running {
-            let runtime_value: SchedulerRuntime = task_value.runtime;
+        if task_value.finished || task_value.pending > 0 {
+            return;
+        }
+        let runtime_value: SchedulerRuntime = task_value.runtime;
+        if task_value.phase == 0 {
+            Self::drain_phase0_tasks_locked(runtime_value);
+        } else {
+            Self::finish_task_locked(task_value, task_value.failed);
+        }
+    }
+
+    pub fn drain_phase0_tasks_locked(runtime_value: SchedulerRuntime) {
+        let tasks_list: JavaArrayList = runtime_value.tasks;
+        let mut index: i32 = 0;
+        let mut blocked: bool = false;
+        while !blocked && index < JavaArrayList::size(tasks_list) {
+            let task_value: SchedulerTask =
+                JavaArrayList::get(tasks_list, index).cast::<SchedulerTask>();
             if task_value.finished {
-                running = false;
-            } else if task_value.failed || task_value.cancelled || runtime_value.closed {
-                if task_value.pending <= 0 {
-                    Self::finish_task_locked(task_value, task_value.failed);
-                }
-                running = false;
-            } else if task_value.pending > 0 {
-                running = false;
-            } else {
-                let phase: i32 = task_value.phase;
-                if phase == 0 {
-                    let can_load: bool = McChunkGenerationTask::crema_can_load_without_generation(
-                        task_value.java_task,
-                    );
-                    task_value.phase = 2;
-                    if can_load {
-                        Self::expand_all_layers_locked(task_value, false);
+                index = index + 1;
+            } else if task_value.phase == 0 {
+                if task_value.failed || task_value.cancelled || runtime_value.closed {
+                    if task_value.pending <= 0 {
+                        Self::finish_task_locked(task_value, task_value.failed);
                     } else {
-                        Self::schedule_big_empty_locked(task_value);
-                        Self::expand_all_layers_locked(task_value, true);
+                        blocked = true;
+                    }
+                } else if task_value.pending <= 0 {
+                    Self::expand_task_locked(task_value);
+                    if !task_value.finished && task_value.pending <= 0 {
+                        Self::finish_task_locked(task_value, task_value.failed);
+                    } else if !task_value.finished {
+                        index = index + 1;
                     }
                 } else {
-                    Self::finish_task_locked(task_value, task_value.failed);
-                    running = false;
+                    blocked = true;
                 }
+            } else {
+                index = index + 1;
             }
+        }
+    }
+
+    pub fn expand_task_locked(task_value: SchedulerTask) {
+        let runtime_value: SchedulerRuntime = task_value.runtime;
+        let can_load: bool =
+            McChunkGenerationTask::crema_can_load_without_generation(task_value.java_task);
+        task_value.phase = 2;
+        let metas: Array<JvmObject> = runtime_value.metas;
+        let target_meta: SchedulerStatusMeta =
+            metas[task_value.target_index].cast::<SchedulerStatusMeta>();
+        if can_load {
+            task_value.layer_radius_plan = target_meta.load_radius_plan;
+            task_value.waiter_floor = Self::covered_load_waiter_floor(task_value);
+            SchedulerLayout::expand_all_layers_locked(task_value, false);
+        } else {
+            task_value.layer_radius_plan = target_meta.gen_radius_plan;
+            let floor: i32 = Self::covered_waiter_floor(task_value);
+            task_value.waiter_floor = floor;
+            if floor < 1 {
+                SchedulerLayout::schedule_big_empty_locked(task_value);
+            }
+            SchedulerLayout::expand_all_layers_locked(task_value, true);
         }
     }
 
@@ -192,7 +234,13 @@ impl SchedulerGraph {
             let slots_map: JavaIdentityHashMap = runtime_value.holder_slots;
             JavaIdentityHashMap::clear(slots_map);
             runtime_value.grid_size = 0;
-            runtime_value.slot_grid = Self::empty_grid();
+            runtime_value.slot_grid = runtime_value.empty_objects;
+            let segment_tables: Array<JvmObject> = runtime_value.segment_tables;
+            let mut table_index: i32 = 0;
+            while table_index < 10 {
+                segment_tables[table_index] = JvmObject::null();
+                table_index = table_index + 1;
+            }
             JavaArrayList::clear(tasks_list);
         }
     }
@@ -225,482 +273,11 @@ impl SchedulerGraph {
             Self::finish_task_locked(task_value, true);
             return;
         }
-        Self::ensure_grid_locked(runtime_value, task_value);
-        Self::schedule_initial_empty_locked(task_value);
+        SchedulerLayout::ensure_grid_locked(runtime_value, task_value);
+        SchedulerLayout::schedule_initial_empty_locked(task_value);
         if task_value.pending <= 0 {
             Self::advance_task_locked(task_value);
         }
-    }
-
-    pub fn schedule_initial_empty_locked(task_value: SchedulerTask) {
-        let runtime_value: SchedulerRuntime = task_value.runtime;
-        let loading_pyramid: McChunkPyramid = runtime_value.loading_pyramid;
-        let target_status: McChunkStatus = task_value.target_status;
-        let target_step: McChunkStep = McChunkPyramid::get_step_to(loading_pyramid, target_status);
-        let empty_status: McChunkStatus = McChunkStatus::empty();
-        let radius: i32 = McChunkStep::get_accumulated_radius_of(target_step, empty_status);
-        let empty_step: McChunkStep = McChunkPyramid::get_step_to(loading_pyramid, empty_status);
-        let cache: McStaticCache2D = task_value.cache;
-        Self::schedule_square_locked(runtime_value, task_value, 0, radius, empty_step, cache);
-    }
-
-    pub fn schedule_big_empty_locked(task_value: SchedulerTask) {
-        let runtime_value: SchedulerRuntime = task_value.runtime;
-        let generation_pyramid: McChunkPyramid = runtime_value.generation_pyramid;
-        let loading_pyramid: McChunkPyramid = runtime_value.loading_pyramid;
-        let target_status: McChunkStatus = task_value.target_status;
-        let target_step: McChunkStep =
-            McChunkPyramid::get_step_to(generation_pyramid, target_status);
-        let empty_status: McChunkStatus = McChunkStatus::empty();
-        let radius: i32 = McChunkStep::get_accumulated_radius_of(target_step, empty_status);
-        let empty_step: McChunkStep = McChunkPyramid::get_step_to(loading_pyramid, empty_status);
-        let cache: McStaticCache2D = task_value.cache;
-        Self::schedule_square_locked(runtime_value, task_value, 0, radius, empty_step, cache);
-    }
-
-    pub fn schedule_square_locked(
-        runtime_value: SchedulerRuntime,
-        task_value: SchedulerTask,
-        status_index: i32,
-        radius: i32,
-        step_value: McChunkStep,
-        cache: McStaticCache2D,
-    ) {
-        let center_x: i32 = task_value.center_x;
-        let center_z: i32 = task_value.center_z;
-        let min_x: i32 = center_x - radius;
-        let max_x: i32 = center_x + radius;
-        let min_z: i32 = center_z - radius;
-        let max_z: i32 = center_z + radius;
-        let mut x: i32 = min_x;
-        while x <= max_x {
-            let mut z: i32 = min_z;
-            while z <= max_z {
-                let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
-                let _node_value: SchedulerNode = Self::ensure_node_locked(
-                    runtime_value,
-                    task_value,
-                    holder_value,
-                    x,
-                    z,
-                    status_index,
-                    step_value,
-                    cache,
-                );
-                z = z + 1;
-            }
-            x = x + 1;
-        }
-    }
-
-    pub fn expand_all_layers_locked(task_value: SchedulerTask, use_generation: bool) {
-        let runtime_value: SchedulerRuntime = task_value.runtime;
-        let cache: McStaticCache2D = task_value.cache;
-        let target_status: McChunkStatus = task_value.target_status;
-        let target_index: i32 = task_value.target_index;
-        let status_list: JavaUtilList = runtime_value.status_list;
-        let source_pyramid: McChunkPyramid = if use_generation {
-            runtime_value.generation_pyramid
-        } else {
-            runtime_value.loading_pyramid
-        };
-        let target_step: McChunkStep = McChunkPyramid::get_step_to(source_pyramid, target_status);
-        let center_x: i32 = task_value.center_x;
-        let center_z: i32 = task_value.center_z;
-        let mut status_index: i32 = 1;
-        while status_index <= target_index {
-            let status: McChunkStatus = JavaUtilList::get(status_list, status_index);
-            let radius: i32 = McChunkStep::get_accumulated_radius_of(target_step, status);
-            let min_x: i32 = center_x - radius;
-            let max_x: i32 = center_x + radius;
-            let min_z: i32 = center_z - radius;
-            let max_z: i32 = center_z + radius;
-            let mut x: i32 = min_x;
-            while x <= max_x {
-                let mut z: i32 = min_z;
-                while z <= max_z {
-                    let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
-                    let persisted: McChunkStatus =
-                        McGenerationChunkHolder::get_persisted_status(holder_value);
-                    let mut use_gen: bool = true;
-                    if persisted != JvmObject::null() {
-                        use_gen = McChunkStatus::is_after(status, persisted);
-                    }
-                    let pyramid: McChunkPyramid = if use_gen {
-                        runtime_value.generation_pyramid
-                    } else {
-                        runtime_value.loading_pyramid
-                    };
-                    let step_value: McChunkStep = McChunkPyramid::get_step_to(pyramid, status);
-                    let _node_value: SchedulerNode = Self::ensure_node_locked(
-                        runtime_value,
-                        task_value,
-                        holder_value,
-                        x,
-                        z,
-                        status_index,
-                        step_value,
-                        cache,
-                    );
-                    z = z + 1;
-                }
-                x = x + 1;
-            }
-            status_index = status_index + 1;
-        }
-    }
-
-    pub fn ensure_grid_locked(runtime_value: SchedulerRuntime, task_value: SchedulerTask) {
-        if runtime_value.grid_size > 0 {
-            return;
-        }
-        // One grid per active batch. Normal chunk batches stay inside this
-        // 64x64 window; anything outside is still handled by `holder_slots`.
-        let size: i32 = 64;
-        let total: i32 = size * size;
-        let grid: Array<JvmObject> =
-            JavaUtilList::to_array(JavaCollections::n_copies(total, JvmObject::null()));
-        runtime_value.slot_grid = grid;
-        let half_size: i32 = size / 2;
-        runtime_value.grid_min_x = task_value.center_x - half_size;
-        runtime_value.grid_min_z = task_value.center_z - half_size;
-        runtime_value.grid_size = size;
-    }
-
-    pub fn empty_grid() -> Array<JvmObject> {
-        JavaUtilList::to_array(JavaCollections::n_copies(0, JvmObject::null()))
-    }
-
-    pub fn grid_slots_locked(runtime_value: SchedulerRuntime, x: i32, z: i32) -> JvmObject {
-        let size: i32 = runtime_value.grid_size;
-        if size <= 0 {
-            return JvmObject::null();
-        }
-        let grid_x: i32 = x - runtime_value.grid_min_x;
-        let grid_z: i32 = z - runtime_value.grid_min_z;
-        if grid_x < 0 || grid_x >= size || grid_z < 0 || grid_z >= size {
-            return JvmObject::null();
-        }
-        let grid: Array<JvmObject> = runtime_value.slot_grid;
-        grid[grid_z * size + grid_x]
-    }
-
-    pub fn store_grid_slots_locked(
-        runtime_value: SchedulerRuntime,
-        x: i32,
-        z: i32,
-        slots: SchedulerSlots,
-    ) {
-        let size: i32 = runtime_value.grid_size;
-        if size <= 0 {
-            return;
-        }
-        let grid_x: i32 = x - runtime_value.grid_min_x;
-        let grid_z: i32 = z - runtime_value.grid_min_z;
-        if grid_x < 0 || grid_x >= size || grid_z < 0 || grid_z >= size {
-            return;
-        }
-        let mut grid: Array<JvmObject> = runtime_value.slot_grid;
-        grid[grid_z * size + grid_x] = slots;
-    }
-
-    pub fn slots_for_position_locked(
-        runtime_value: SchedulerRuntime,
-        holder_value: McGenerationChunkHolder,
-        x: i32,
-        z: i32,
-    ) -> SchedulerSlots {
-        // The grid hit avoids both the identity-map probe and holder lookup.
-        let cached: JvmObject = Self::grid_slots_locked(runtime_value, x, z);
-        if cached != JvmObject::null() {
-            return cached.cast::<SchedulerSlots>();
-        }
-        Self::load_slots_for_position_locked(runtime_value, holder_value, x, z)
-    }
-
-    pub fn load_slots_for_position_locked(
-        runtime_value: SchedulerRuntime,
-        holder_value: McGenerationChunkHolder,
-        x: i32,
-        z: i32,
-    ) -> SchedulerSlots {
-        let slots: SchedulerSlots = Self::slots_for_holder_locked(runtime_value, holder_value);
-        Self::store_grid_slots_locked(runtime_value, x, z, slots);
-        slots
-    }
-
-    pub fn slots_for_dependency_locked(
-        runtime_value: SchedulerRuntime,
-        x: i32,
-        z: i32,
-        cache: McStaticCache2D,
-    ) -> SchedulerSlots {
-        let cached: JvmObject = Self::grid_slots_locked(runtime_value, x, z);
-        if cached != JvmObject::null() {
-            return cached.cast::<SchedulerSlots>();
-        }
-        Self::load_slots_for_dependency_locked(runtime_value, x, z, cache)
-    }
-
-    pub fn load_slots_for_dependency_locked(
-        runtime_value: SchedulerRuntime,
-        x: i32,
-        z: i32,
-        cache: McStaticCache2D,
-    ) -> SchedulerSlots {
-        let holder_value: McGenerationChunkHolder = McStaticCache2D::get(cache, x, z);
-        let slots: SchedulerSlots = Self::slots_for_holder_locked(runtime_value, holder_value);
-        Self::store_grid_slots_locked(runtime_value, x, z, slots);
-        slots
-    }
-
-    pub fn slots_for_holder_locked(
-        runtime_value: SchedulerRuntime,
-        holder_value: McGenerationChunkHolder,
-    ) -> SchedulerSlots {
-        let slots_map: JavaIdentityHashMap = runtime_value.holder_slots;
-        let existing: SchedulerSlots = JavaIdentityHashMap::get(slots_map, holder_value);
-        if existing != JvmObject::null() {
-            return existing;
-        }
-        let slots: SchedulerSlots = SchedulerSlots::new();
-        let _old: JvmObject = JavaIdentityHashMap::put(slots_map, holder_value, slots);
-        slots
-    }
-
-    pub fn ensure_node_locked(
-        runtime_value: SchedulerRuntime,
-        task_value: SchedulerTask,
-        holder_value: McGenerationChunkHolder,
-        x: i32,
-        z: i32,
-        status_index: i32,
-        step_value: McChunkStep,
-        cache: McStaticCache2D,
-    ) -> SchedulerNode {
-        let slots: SchedulerSlots =
-            Self::slots_for_position_locked(runtime_value, holder_value, x, z);
-        let existing: SchedulerNode = SchedulerSlots::get(slots, status_index);
-        if existing != JvmObject::null() {
-            Self::add_waiter_locked(existing, task_value);
-            return existing;
-        }
-        Self::create_node_locked(
-            runtime_value,
-            task_value,
-            holder_value,
-            status_index,
-            slots,
-            step_value,
-            cache,
-        )
-    }
-
-    pub fn create_node_locked(
-        runtime_value: SchedulerRuntime,
-        task_value: SchedulerTask,
-        holder_value: McGenerationChunkHolder,
-        status_index: i32,
-        slots: SchedulerSlots,
-        step_value: McChunkStep,
-        cache: McStaticCache2D,
-    ) -> SchedulerNode {
-        let sequence: i64 = SchedulerHost::next_sequence();
-        let write_radius: i32 = McChunkStep::block_state_write_radius(step_value);
-        let mut feature_rank: i64 = -1i64;
-        if write_radius > 0 {
-            feature_rank = sequence;
-        }
-        let node_value: SchedulerNode = SchedulerNode::new(
-            runtime_value,
-            holder_value,
-            status_index,
-            step_value,
-            cache,
-            sequence,
-            task_value.task_seq,
-            feature_rank,
-        );
-        SchedulerSlots::set(slots, status_index, node_value);
-        runtime_value.active_nodes = runtime_value.active_nodes + 1;
-        Self::add_waiter_locked(node_value, task_value);
-        Self::expand_node_deps_locked(runtime_value, task_value, node_value, step_value, cache);
-        if !node_value.failed && write_radius > 0 {
-            Self::register_write_order_locked(
-                runtime_value,
-                node_value,
-                holder_value,
-                cache,
-                write_radius,
-            );
-        }
-        Self::finalize_node_locked(runtime_value, node_value);
-        node_value
-    }
-
-    pub fn expand_node_deps_locked(
-        runtime_value: SchedulerRuntime,
-        task_value: SchedulerTask,
-        node_value: SchedulerNode,
-        step_value: McChunkStep,
-        cache: McStaticCache2D,
-    ) {
-        let deps: McChunkDependencies = McChunkStep::direct_dependencies(step_value);
-        let size: i32 = McChunkDependencies::size(deps);
-        if size <= 0 {
-            return;
-        }
-        let holder_value: McGenerationChunkHolder = node_value.holder;
-        let pos: McChunkPos = McGenerationChunkHolder::get_pos(holder_value);
-        let x: i32 = McChunkPos::x(pos);
-        let z: i32 = McChunkPos::z(pos);
-        // Walk Chebyshev rings so each distance looks up its dependency status
-        // once. This visits exactly the same square as the old row-major scan,
-        // but avoids per-cell abs/max and repeated status lookups.
-        let mut distance: i32 = 0;
-        while distance < size {
-            let dep_status: McChunkStatus = McChunkDependencies::get(deps, distance);
-            let dep_index: i32 = McChunkStatus::get_index(dep_status);
-            if distance == 0 {
-                let dep_node: SchedulerNode = Self::dependency_node_locked(
-                    runtime_value,
-                    task_value,
-                    x,
-                    z,
-                    dep_status,
-                    dep_index,
-                    cache,
-                );
-                Self::add_edge_locked(dep_node, node_value);
-            } else {
-                let mut dx: i32 = -distance;
-                while dx <= distance {
-                    let dep_node: SchedulerNode = Self::dependency_node_locked(
-                        runtime_value,
-                        task_value,
-                        x + dx,
-                        z - distance,
-                        dep_status,
-                        dep_index,
-                        cache,
-                    );
-                    Self::add_edge_locked(dep_node, node_value);
-                    let dep_node: SchedulerNode = Self::dependency_node_locked(
-                        runtime_value,
-                        task_value,
-                        x + dx,
-                        z + distance,
-                        dep_status,
-                        dep_index,
-                        cache,
-                    );
-                    Self::add_edge_locked(dep_node, node_value);
-                    dx = dx + 1;
-                }
-                let inner: i32 = distance - 1;
-                let mut dz: i32 = -inner;
-                while dz <= inner {
-                    let dep_node: SchedulerNode = Self::dependency_node_locked(
-                        runtime_value,
-                        task_value,
-                        x - distance,
-                        z + dz,
-                        dep_status,
-                        dep_index,
-                        cache,
-                    );
-                    Self::add_edge_locked(dep_node, node_value);
-                    let dep_node: SchedulerNode = Self::dependency_node_locked(
-                        runtime_value,
-                        task_value,
-                        x + distance,
-                        z + dz,
-                        dep_status,
-                        dep_index,
-                        cache,
-                    );
-                    Self::add_edge_locked(dep_node, node_value);
-                    dz = dz + 1;
-                }
-            }
-            distance = distance + 1;
-        }
-    }
-
-    pub fn dependency_node_locked(
-        runtime_value: SchedulerRuntime,
-        task_value: SchedulerTask,
-        dep_x: i32,
-        dep_z: i32,
-        dep_status: McChunkStatus,
-        dep_index: i32,
-        cache: McStaticCache2D,
-    ) -> SchedulerNode {
-        let slots: SchedulerSlots =
-            Self::slots_for_dependency_locked(runtime_value, dep_x, dep_z, cache);
-        let existing: SchedulerNode = SchedulerSlots::get(slots, dep_index);
-        if existing != JvmObject::null() {
-            if existing.last_waiter_task != task_value.task_seq {
-                Self::add_waiter_locked(existing, task_value);
-            }
-            return existing;
-        }
-        Self::create_dependency_node_locked(
-            runtime_value,
-            task_value,
-            dep_x,
-            dep_z,
-            dep_status,
-            dep_index,
-            slots,
-            cache,
-        )
-    }
-
-    pub fn create_dependency_node_locked(
-        runtime_value: SchedulerRuntime,
-        task_value: SchedulerTask,
-        dep_x: i32,
-        dep_z: i32,
-        dep_status: McChunkStatus,
-        dep_index: i32,
-        slots: SchedulerSlots,
-        cache: McStaticCache2D,
-    ) -> SchedulerNode {
-        let dep_holder: McGenerationChunkHolder = McStaticCache2D::get(cache, dep_x, dep_z);
-        let dep_step: McChunkStep =
-            Self::step_for_holder_locked(runtime_value, dep_holder, dep_status, dep_index);
-        Self::create_node_locked(
-            runtime_value,
-            task_value,
-            dep_holder,
-            dep_index,
-            slots,
-            dep_step,
-            cache,
-        )
-    }
-
-    pub fn step_for_holder_locked(
-        runtime_value: SchedulerRuntime,
-        holder_value: McGenerationChunkHolder,
-        status_value: McChunkStatus,
-        status_index: i32,
-    ) -> McChunkStep {
-        let loading_pyramid: McChunkPyramid = runtime_value.loading_pyramid;
-        if status_index == 0 {
-            return McChunkPyramid::get_step_to(loading_pyramid, status_value);
-        }
-        let persisted: McChunkStatus = McGenerationChunkHolder::get_persisted_status(holder_value);
-        let mut use_gen: bool = true;
-        if persisted != JvmObject::null() {
-            use_gen = McChunkStatus::is_after(status_value, persisted);
-        }
-        if use_gen {
-            let generation_pyramid: McChunkPyramid = runtime_value.generation_pyramid;
-            return McChunkPyramid::get_step_to(generation_pyramid, status_value);
-        }
-        McChunkPyramid::get_step_to(loading_pyramid, status_value)
     }
 
     pub fn add_edge_locked(dependency: SchedulerNode, dependent: SchedulerNode) {
@@ -717,57 +294,6 @@ impl SchedulerGraph {
         }
         dependent.waiting = dependent.waiting + 1;
         SchedulerNode::add_dependent(dependency, dependent);
-    }
-
-    pub fn register_write_order_locked(
-        runtime_value: SchedulerRuntime,
-        node_value: SchedulerNode,
-        holder_value: McGenerationChunkHolder,
-        cache: McStaticCache2D,
-        write_radius: i32,
-    ) {
-        let rank: i64 = node_value.feature_rank;
-        let status_index: i32 = node_value.status_index;
-        let pos: McChunkPos = McGenerationChunkHolder::get_pos(holder_value);
-        let x: i32 = McChunkPos::x(pos);
-        let z: i32 = McChunkPos::z(pos);
-        let range: i32 = write_radius * 2;
-        let mut dx: i32 = -range;
-        while dx <= range {
-            let mut dz: i32 = -range;
-            while dz <= range {
-                if dx != 0 || dz != 0 {
-                    let other_holder: McGenerationChunkHolder =
-                        McStaticCache2D::get(cache, x + dx, z + dz);
-                    let slots: SchedulerSlots = Self::slots_for_position_locked(
-                        runtime_value,
-                        other_holder,
-                        x + dx,
-                        z + dz,
-                    );
-                    let other_node: SchedulerNode = SchedulerSlots::get(slots, status_index);
-                    if other_node != JvmObject::null() {
-                        let other_radius: i32 =
-                            McChunkStep::block_state_write_radius(other_node.step);
-                        if other_radius > 0 {
-                            let other_rank: i64 = other_node.feature_rank;
-                            if rank > other_rank {
-                                Self::add_edge_locked(other_node, node_value);
-                            } else if rank < other_rank {
-                                let other_state: i32 = other_node.state;
-                                if other_state == 0 {
-                                    Self::add_edge_locked(node_value, other_node);
-                                } else if other_state != 3 && other_state != 4 {
-                                    node_value.failed = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                dz = dz + 1;
-            }
-            dx = dx + 1;
-        }
     }
 
     pub fn finalize_node_locked(runtime_value: SchedulerRuntime, node_value: SchedulerNode) {
@@ -794,6 +320,9 @@ impl SchedulerGraph {
         if task_value.finished {
             return;
         }
+        if node_value.status_index < task_value.waiter_floor {
+            return;
+        }
         let state: i32 = node_value.state;
         if state == 3 {
             return;
@@ -808,6 +337,14 @@ impl SchedulerGraph {
         node_value.last_waiter_task = task_value.task_seq;
         SchedulerNode::add_task(node_value, task_value);
         task_value.pending = task_value.pending + 1;
+    }
+
+    pub fn touch_waiter_locked(node_value: SchedulerNode, task_value: SchedulerTask) {
+        if node_value.last_waiter_task != task_value.task_seq
+            && node_value.status_index >= task_value.waiter_floor
+        {
+            Self::add_waiter_locked(node_value, task_value);
+        }
     }
 
     pub fn enqueue_node_locked(node_value: SchedulerNode) {
@@ -836,6 +373,22 @@ impl SchedulerGraph {
             runtime_value.chunk_map,
             node_value.cache,
         );
+        if JavaCompletableFuture::is_done(future) {
+            let mut success: bool = false;
+            mocha_jvm::try_catch! {
+                try {
+                    let value: JvmObject = JavaCompletableFuture::join(future);
+                    if value != JvmObject::null() {
+                        let result: McChunkResult = value.cast::<McChunkResult>();
+                        success = McChunkResult::is_success(result);
+                    }
+                } catch (_err: JvmObject) {
+                    success = false;
+                }
+            }
+            SchedulerHost::complete_node_async(node_value, success);
+            return;
+        }
         let callback: SchedulerNodeDone = SchedulerNodeDone::new(node_value);
         let _ignored: JavaCompletableFuture =
             JavaCompletableFuture::when_complete(future, callback);
@@ -843,5 +396,241 @@ impl SchedulerGraph {
 
     pub fn close_runtime_locked(runtime_value: SchedulerRuntime) {
         runtime_value.closed = true;
+    }
+
+    // For a generation task each layer is a centered square whose radius
+    // shrinks as status increases. Higher generation steps depend on lower
+    // statuses in rings around themselves. Waiting only on status K..target
+    // still proves completion of every lower layer when:
+    //   1. status 1 always depends on the same-position EMPTY node, and
+    //   2. each status m step's leading dependency ring for status m-1 has
+    //      radius halo such that R[m-1] == R[m] + halo, and
+    //   3. when halo > 0, every status-m node on the boundary of layer m uses
+    //      the generation step (interior nodes are covered by their own
+    //      same-position dependency, while the boundary halo reaches outward).
+    // RETURNING the largest covered K skips redundant low-layer waiters; K=1
+    // still skips only the EMPTY layer, and K=0 falls back to full tracking.
+    pub fn covered_waiter_floor(task_value: SchedulerTask) -> i32 {
+        let target_index: i32 = task_value.target_index;
+        if target_index < 1 {
+            return 0;
+        }
+        let runtime_value: SchedulerRuntime = task_value.runtime;
+        let metas: Array<JvmObject> = runtime_value.metas;
+        let target_meta: SchedulerStatusMeta = metas[target_index].cast::<SchedulerStatusMeta>();
+        let radius_plan: i64 = target_meta.gen_radius_plan;
+        let radius0: i32 = SchedulerStatusMeta::radius(radius_plan, 0);
+        let radius1: i32 = SchedulerStatusMeta::radius(radius_plan, 1);
+        if radius0 != radius1 {
+            return 0;
+        }
+        let status1_meta: SchedulerStatusMeta = metas[1].cast::<SchedulerStatusMeta>();
+        if status1_meta.gen_dep_size < 1 || status1_meta.load_dep_size < 1 {
+            return 0;
+        }
+        if SchedulerStatusMeta::dep_index(status1_meta.gen_dep_plan, 0) != 0 {
+            return 0;
+        }
+        if SchedulerStatusMeta::dep_index(status1_meta.load_dep_plan, 0) != 0 {
+            return 0;
+        }
+        let mut floor: i32 = 1;
+        let mut status_index: i32 = 2;
+        let mut covered: bool = true;
+        while status_index <= target_index && covered {
+            let meta_value: SchedulerStatusMeta = metas[status_index].cast::<SchedulerStatusMeta>();
+            let previous: i32 = status_index - 1;
+            let mut distance: i32 = 0;
+            while distance < meta_value.gen_dep_size
+                && SchedulerStatusMeta::dep_index(meta_value.gen_dep_plan, distance) == previous
+            {
+                distance = distance + 1;
+            }
+            if distance == 0 {
+                covered = false;
+            } else {
+                let halo_radius: i32 = distance - 1;
+                let previous_radius: i32 = SchedulerStatusMeta::radius(radius_plan, previous);
+                let current_radius: i32 = SchedulerStatusMeta::radius(radius_plan, status_index);
+                let mut generation_ok: bool = true;
+                if halo_radius > 0 {
+                    generation_ok = Self::boundary_uses_generation_locked(
+                        task_value,
+                        status_index,
+                        current_radius,
+                        meta_value.gen_step,
+                    );
+                }
+                if previous_radius == current_radius + halo_radius && generation_ok {
+                    floor = status_index;
+                    status_index = status_index + 1;
+                } else {
+                    covered = false;
+                }
+            }
+        }
+        floor
+    }
+
+    // Loading steps form a center-to-center chain, except LIGHT which needs a
+    // radius-1 halo of INITIALIZE_LIGHT. When the whole task is load-only,
+    // every node uses the loading step, so the same closure argument as
+    // `covered_waiter_floor` applies without mixed generation boundaries.
+    pub fn covered_load_waiter_floor(task_value: SchedulerTask) -> i32 {
+        let target_index: i32 = task_value.target_index;
+        if target_index < 1 {
+            return 0;
+        }
+        let runtime_value: SchedulerRuntime = task_value.runtime;
+        let metas: Array<JvmObject> = runtime_value.metas;
+        let target_meta: SchedulerStatusMeta = metas[target_index].cast::<SchedulerStatusMeta>();
+        let radius_plan: i64 = target_meta.load_radius_plan;
+        let radius0: i32 = SchedulerStatusMeta::radius(radius_plan, 0);
+        let radius1: i32 = SchedulerStatusMeta::radius(radius_plan, 1);
+        if radius0 != radius1 {
+            return 0;
+        }
+        let status1_meta: SchedulerStatusMeta = metas[1].cast::<SchedulerStatusMeta>();
+        if status1_meta.load_dep_size < 1
+            || SchedulerStatusMeta::dep_index(status1_meta.load_dep_plan, 0) != 0
+        {
+            return 0;
+        }
+        let mut floor: i32 = 1;
+        let mut status_index: i32 = 2;
+        let mut covered: bool = true;
+        while status_index <= target_index && covered {
+            let meta_value: SchedulerStatusMeta = metas[status_index].cast::<SchedulerStatusMeta>();
+            let previous: i32 = status_index - 1;
+            let mut distance: i32 = 0;
+            while distance < meta_value.load_dep_size
+                && SchedulerStatusMeta::dep_index(meta_value.load_dep_plan, distance) == previous
+            {
+                distance = distance + 1;
+            }
+            if distance == 0 {
+                covered = false;
+            } else {
+                let halo_radius: i32 = distance - 1;
+                let previous_radius: i32 = SchedulerStatusMeta::radius(radius_plan, previous);
+                let current_radius: i32 = SchedulerStatusMeta::radius(radius_plan, status_index);
+                if previous_radius == current_radius + halo_radius {
+                    floor = status_index;
+                    status_index = status_index + 1;
+                } else {
+                    covered = false;
+                }
+            }
+        }
+        floor
+    }
+
+    pub fn boundary_uses_generation_locked(
+        task_value: SchedulerTask,
+        status_index: i32,
+        radius: i32,
+        generation_step: McChunkStep,
+    ) -> bool {
+        if radius <= 0 {
+            return Self::position_uses_generation_locked(
+                task_value,
+                status_index,
+                0,
+                0,
+                generation_step,
+            );
+        }
+        let mut offset: i32 = -radius;
+        while offset <= radius {
+            if !Self::position_uses_generation_locked(
+                task_value,
+                status_index,
+                offset,
+                -radius,
+                generation_step,
+            ) {
+                return false;
+            }
+            if !Self::position_uses_generation_locked(
+                task_value,
+                status_index,
+                offset,
+                radius,
+                generation_step,
+            ) {
+                return false;
+            }
+            offset = offset + 1;
+        }
+        offset = -radius + 1;
+        while offset < radius {
+            if !Self::position_uses_generation_locked(
+                task_value,
+                status_index,
+                -radius,
+                offset,
+                generation_step,
+            ) {
+                return false;
+            }
+            if !Self::position_uses_generation_locked(
+                task_value,
+                status_index,
+                radius,
+                offset,
+                generation_step,
+            ) {
+                return false;
+            }
+            offset = offset + 1;
+        }
+        true
+    }
+
+    pub fn position_uses_generation_locked(
+        task_value: SchedulerTask,
+        status_index: i32,
+        dx: i32,
+        dz: i32,
+        generation_step: McChunkStep,
+    ) -> bool {
+        let runtime_value: SchedulerRuntime = task_value.runtime;
+        let x: i32 = task_value.center_x + dx;
+        let z: i32 = task_value.center_z + dz;
+        let grid_size: i32 = runtime_value.grid_size;
+        let mut checked_grid: bool = false;
+        if grid_size > 0 {
+            let cell_x: i32 = x - runtime_value.grid_min_x;
+            let cell_z: i32 = z - runtime_value.grid_min_z;
+            if cell_x >= 0 && cell_x < grid_size && cell_z >= 0 && cell_z < grid_size {
+                checked_grid = true;
+                let area: i32 = grid_size * grid_size;
+                let grid: Array<JvmObject> = runtime_value.slot_grid;
+                let node_obj: JvmObject = grid[status_index * area + cell_z * grid_size + cell_x];
+                if node_obj != JvmObject::null() {
+                    let node_value: SchedulerNode = node_obj.cast::<SchedulerNode>();
+                    return node_value.step == generation_step;
+                }
+            }
+        }
+        let cache: McStaticCache2D = task_value.cache;
+        let holder_obj: JvmObject = McStaticCache2D::get(cache, x, z);
+        let holder_value: McGenerationChunkHolder = holder_obj.cast::<McGenerationChunkHolder>();
+        if !checked_grid {
+            let slots: SchedulerSlots =
+                SchedulerLayout::find_slots_for_holder_locked(runtime_value, holder_value);
+            if slots != JvmObject::null() {
+                let node_value: SchedulerNode = SchedulerSlots::get(slots, status_index);
+                if node_value != JvmObject::null() {
+                    return node_value.step == generation_step;
+                }
+            }
+        }
+        let persisted: McChunkStatus = McGenerationChunkHolder::get_persisted_status(holder_value);
+        if persisted == JvmObject::null() {
+            return true;
+        }
+        let persisted_index: i32 = McChunkStatus::get_index(persisted);
+        persisted_index < status_index
     }
 }

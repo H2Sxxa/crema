@@ -22,6 +22,10 @@ pub struct SchedulerTask {
     pub failed: bool,
     pub cancelled: bool,
     pub finished: bool,
+    // Status indexes below this floor are already transitively covered by
+    // nodes the task waits on, so no per-node task waiter is registered.
+    pub waiter_floor: i32,
+    pub layer_radius_plan: i64,
 }
 
 #[mocha_class_impl]
@@ -50,6 +54,8 @@ impl SchedulerTask {
             failed: false,
             cancelled: false,
             finished: false,
+            waiter_floor: 0,
+            layer_radius_plan: 0i64,
         }
     }
 }

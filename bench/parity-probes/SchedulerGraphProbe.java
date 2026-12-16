@@ -14,12 +14,16 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.locks.ReentrantLock;
 
 import io.github.h2sxxa.crema.scheduler.SchedulerGraph;
 import io.github.h2sxxa.crema.scheduler.SchedulerHost;
 import io.github.h2sxxa.crema.scheduler.SchedulerNode;
+import io.github.h2sxxa.crema.scheduler.SchedulerQueue;
 import io.github.h2sxxa.crema.scheduler.SchedulerRuntime;
+import io.github.h2sxxa.crema.scheduler.SchedulerWorker;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.level.ChunkGenerationTask;
@@ -126,8 +130,16 @@ public final class SchedulerGraphProbe {
                 SchedulerOverheadBench.profile(STATUSES);
                 return;
             }
+            if ("--profile-contention".equals(arg)) {
+                SchedulerOverheadBench.profileContention(STATUSES);
+                return;
+            }
             if ("--bench-core".equals(arg)) {
                 SchedulerOverheadBench.runCore(STATUSES);
+                return;
+            }
+            if ("--bench-mixed".equals(arg)) {
+                SchedulerOverheadBench.runMixedCore(STATUSES);
                 return;
             }
         }
@@ -138,10 +150,60 @@ public final class SchedulerGraphProbe {
         verifyStepTables();
         verifySingleTaskScenarios();
         verifyOverlappingTaskGraph();
+        verifyFarCoordinateFallback();
         verifyCancelledTask();
         verifyCancelledAfterSubmit();
         verifyFailureAndClose();
+        verifyConcurrentStress();
+        verifyProductionWorkerLoop();
+        verifyAsyncCompletionDrain();
         System.out.println("SchedulerGraphProbe: " + CHECKS + " checks passed");
+    }
+
+    private static void verifyAsyncCompletionDrain() throws Exception {
+        initHost();
+        ProbeChunkMap chunkMap = new ProbeChunkMap(new PersistedMap());
+        SchedulerRuntime runtime = new SchedulerRuntime(
+                chunkMap,
+                STATUSES,
+                ChunkPyramid.GENERATION_PYRAMID,
+                ChunkPyramid.LOADING_PYRAMID);
+        runtime.active_nodes = 1;
+        SchedulerNode node = new SchedulerNode(
+                runtime, null, 0, -1, null, null, 0L, 0L, 0L, 0);
+        SchedulerHost.LOCK.lock();
+        Thread completer;
+        try {
+            completer = new Thread(
+                    () -> SchedulerHost.complete_node_async(node, true),
+                    "crema-async-completion-probe");
+            completer.start();
+            check(SchedulerHost.COMPLETIONS.isEmpty(),
+                    "async completion entered queue unexpectedly");
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (SchedulerHost.COMPLETIONS.isEmpty()) {
+                if (System.nanoTime() >= deadline) {
+                    throw new IllegalStateException("async completion was not queued");
+                }
+                Thread.sleep(1);
+            }
+            Thread.sleep(20);
+            check(completer.isAlive(),
+                    "async completion returned while scheduler lock was held");
+        } finally {
+            SchedulerHost.LOCK.unlock();
+        }
+        completer.join(5_000);
+        check(!completer.isAlive(), "async completion did not finish after unlock");
+        SchedulerHost.lock();
+        try {
+            check(SchedulerHost.COMPLETIONS.isEmpty(),
+                    "async completion left queued after drain");
+            check(node.state == 3, "async completion did not settle node");
+            check(runtime.active_nodes == 0, "async completion did not settle runtime");
+        } finally {
+            SchedulerHost.unlock();
+        }
     }
 
     private static void verifyPyramidTables() {
@@ -227,18 +289,21 @@ public final class SchedulerGraphProbe {
                 }
                 PersistedMap centerOnly = new PersistedMap();
                 centerOnly.set(0, 0, saved);
-                verifySingleTask(target, saved, "uniform", uniform);
-                verifySingleTask(target, saved, "center", centerOnly);
+                verifySingleTask(target, saved.getName(), "uniform", uniform);
+                verifySingleTask(target, saved.getName(), "center", centerOnly);
             }
+        }
+        for (int i = 0; i < STATUSES.size(); i++) {
+            verifySingleTask(STATUSES.get(i), "none", "fresh", new PersistedMap());
         }
     }
 
     private static void verifySingleTask(
-            ChunkStatus target, ChunkStatus saved, String shape, PersistedMap snapshot) {
+            ChunkStatus target, String savedName, String shape, PersistedMap snapshot) {
         List<TaskSpec> tasks = List.of(new TaskSpec(0, 0, 0, target));
         GraphModel model = buildGraph(tasks, snapshot);
         check(model.errors.isEmpty(),
-                "target=" + target.getName() + " saved=" + saved.getName()
+                "target=" + target.getName() + " saved=" + savedName
                         + " shape=" + shape + " errors=" + model.errors);
         check(model.nodes.size() > 0,
                 "single-task nodes present target=" + target + " shape=" + shape);
@@ -303,6 +368,28 @@ public final class SchedulerGraphProbe {
         runActualScheduler(tasks, persisted, model);
     }
 
+    private static void verifyFarCoordinateFallback() {
+        PersistedMap persisted = new PersistedMap();
+        persisted.set(100, 0, ChunkStatus.BIOMES);
+        persisted.set(101, 0, ChunkStatus.TERRAIN);
+        persisted.set(100, 1, ChunkStatus.STRUCTURE_REFERENCES);
+
+        List<TaskSpec> tasks = new ArrayList<>();
+        tasks.add(new TaskSpec(0, 0, 0, ChunkStatus.FULL));
+        tasks.add(new TaskSpec(1, 100, 0, ChunkStatus.FULL));
+        tasks.add(new TaskSpec(2, 100, 1, ChunkStatus.LIGHT));
+        tasks.add(new TaskSpec(3, 0, 100, ChunkStatus.FEATURES));
+
+        GraphModel model = buildGraph(tasks, persisted);
+        check(model.errors.isEmpty(), "far-coordinate graph errors: " + model.errors);
+        check(model.cycleFree, "far-coordinate graph has cycles");
+        check(model.claimCounts.size() == tasks.size(), "far claim registered for every task");
+        for (Map.Entry<Long, Integer> entry : model.claimCounts.entrySet()) {
+            check(entry.getValue() == 1, "far claim count for task " + entry.getKey());
+        }
+        runActualScheduler(tasks, persisted, model);
+    }
+
     private static void verifyCancelledTask() {
         initHost();
         SchedulerProbeHooks.reset();
@@ -318,7 +405,8 @@ public final class SchedulerGraphProbe {
         SchedulerGraph.submit_task_locked(runtime, task);
         check(runtime.active_tasks == 0, "cancelled task active_tasks reset");
         check(runtime.active_nodes == 0, "cancelled task active_nodes reset");
-        check(SchedulerHost.READY.isEmpty(), "cancelled task must not schedule nodes");
+        check(SchedulerQueue.is_empty(SchedulerHost.READY),
+                "cancelled task must not schedule nodes");
         check(SchedulerProbeHooks.RELEASES.getOrDefault(task, 0) == 1,
                 "pre-cancelled task releases claim once");
         for (ProbeGenerationChunkHolder holder : chunkMap.holders.values()) {
@@ -445,6 +533,7 @@ public final class SchedulerGraphProbe {
         }
 
         Map<NodeKey, Long> actualRanks = new LinkedHashMap<>();
+        Map<NodeKey, Integer> executionIndex = new LinkedHashMap<>();
         List<NodeKey> featureOrder = new ArrayList<>();
         int executed = 0;
         int guard = 0;
@@ -465,6 +554,7 @@ public final class SchedulerGraphProbe {
             ProbeGenerationChunkHolder holder = (ProbeGenerationChunkHolder) node.holder;
             ChunkStatus status = node.step.targetStatus();
             NodeKey key = new NodeKey(holder.x(), holder.z(), status.getIndex());
+            executionIndex.put(key, executed);
             check(node.status_index == status.getIndex(),
                     "actual status index mismatch for " + key);
             GraphNode expected = model.nodes.get(key);
@@ -508,6 +598,14 @@ public final class SchedulerGraphProbe {
         check(actualKeys.equals(model.nodes.keySet()),
                 "actual executed node set differs from vanilla plan");
 
+        for (GraphNode expectedNode : model.nodes.values()) {
+            int dependentIndex = executionIndex.get(expectedNode.key);
+            for (NodeKey dependencyKey : expectedNode.rawDeps) {
+                check(executionIndex.get(dependencyKey) < dependentIndex,
+                        "dependency order violated " + dependencyKey + " -> " + expectedNode.key);
+            }
+        }
+
         check(SchedulerProbeHooks.RELEASES.size() == javaTasks.size(),
                 "unexpected releaseClaim count for tasks");
         for (ChunkGenerationTask task : javaTasks) {
@@ -517,10 +615,6 @@ public final class SchedulerGraphProbe {
                     "task still registered after completion");
         }
 
-        Map<NodeKey, Integer> executionIndex = new HashMap<>();
-        for (int i = 0; i < featureOrder.size(); i++) {
-            executionIndex.put(featureOrder.get(i), i);
-        }
         List<NodeKey> writeKeys = new ArrayList<>(actualRanks.keySet());
         for (int i = 0; i < writeKeys.size(); i++) {
             for (int j = i + 1; j < writeKeys.size(); j++) {
@@ -539,6 +633,14 @@ public final class SchedulerGraphProbe {
                 NodeKey high = firstRank < secondRank ? secondKey : firstKey;
                 check(executionIndex.get(low) < executionIndex.get(high),
                         "actual overlapping feature order violated " + low + " -> " + high);
+                GraphNode firstModel = model.nodes.get(firstKey);
+                GraphNode secondModel = model.nodes.get(secondKey);
+                check((firstModel.featureRank < secondModel.featureRank)
+                                == (firstRank < secondRank),
+                        "actual overlapping feature rank order differs from vanilla "
+                                + firstKey + "(" + firstRank + "," + firstModel.featureRank
+                                + ") / " + secondKey + "(" + secondRank + ","
+                                + secondModel.featureRank + ")");
             }
         }
     }
@@ -546,12 +648,275 @@ public final class SchedulerGraphProbe {
     private static void initHost() {
         SchedulerHost.LOCK = new ReentrantLock();
         SchedulerHost.CONDITION = SchedulerHost.LOCK.newCondition();
-        SchedulerHost.READY = new ArrayList<>();
+        SchedulerHost.READY = new SchedulerQueue();
+        SchedulerHost.COMPLETIONS = new ConcurrentLinkedQueue<>();
         SchedulerHost.RUNTIMES = new IdentityHashMap<>();
         SchedulerHost.TASKS_BY_JAVA = new IdentityHashMap<>();
         SchedulerHost.NEXT_SEQ = 0L;
         SchedulerHost.STARTED = true;
         SchedulerHost.WAITING_WORKERS = 0;
+        SchedulerHost.PENDING_SIGNAL = false;
+        SchedulerHost.BATCH_COMPLETIONS = new ThreadLocal<>();
+        SchedulerHost.WORKER_COUNT = 1;
+    }
+
+    private static void verifyProductionWorkerLoop() {
+        initHost();
+        SchedulerHost.WORKER_COUNT = 4;
+        SchedulerProbeHooks.reset();
+        ProbeChunkMap chunkMap = new ProbeChunkMap(new PersistedMap());
+        List<ChunkGenerationTask> tasks = new ArrayList<>();
+        for (int z = 0; z < 2; z++) {
+            for (int x = 0; x < 2; x++) {
+                tasks.add(ChunkGenerationTask.create(
+                        chunkMap, ChunkStatus.FULL, new ChunkPos(x, z)));
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            Thread thread = new Thread(new SchedulerWorker(), "crema-probe-worker-" + i);
+            thread.setDaemon(true);
+            thread.start();
+        }
+        SchedulerHost.submit(chunkMap, tasks);
+        long deadline = System.nanoTime() + 30_000_000_000L;
+        SchedulerRuntime runtime;
+        while (true) {
+            SchedulerHost.lock();
+            runtime = (SchedulerRuntime) SchedulerHost.RUNTIMES.get(chunkMap);
+            boolean idle = runtime != null
+                    && runtime.active_tasks == 0
+                    && runtime.active_nodes == 0;
+            SchedulerHost.unlock();
+            if (idle) {
+                break;
+            }
+            if (System.nanoTime() >= deadline) {
+                throw new IllegalStateException("production worker loop stalled");
+            }
+            try {
+                Thread.sleep(1);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted waiting for workers", error);
+            }
+        }
+        int executed = 0;
+        for (ProbeGenerationChunkHolder holder : chunkMap.holders.values()) {
+            for (ChunkStatus status : STATUSES) {
+                if (holder.isCompleted(status)) {
+                    executed++;
+                }
+            }
+        }
+        check(executed > 0, "production worker loop executed no nodes");
+        for (ChunkGenerationTask task : tasks) {
+            check(SchedulerProbeHooks.RELEASES.getOrDefault(task, 0) == 1,
+                    "production worker loop releaseClaim count != 1");
+        }
+        check(runtime.active_tasks == 0 && runtime.active_nodes == 0,
+                "production worker loop runtime not idle");
+    }
+
+    private static void verifyConcurrentStress() throws Exception {
+        initHost();
+        SchedulerHost.WORKER_COUNT = 4;
+        SchedulerProbeHooks.reset();
+        for (int i = 0; i < 4; i++) {
+            Thread worker = new Thread(new SchedulerWorker(), "crema-stress-worker-" + i);
+            worker.setDaemon(true);
+            worker.start();
+        }
+        ProbeChunkMap normalMap = new ProbeChunkMap(new PersistedMap());
+        ProbeChunkMap splitMap = new ProbeChunkMap(new PersistedMap());
+        ProbeChunkMap cancelMap = new ProbeChunkMap(new PersistedMap());
+        ProbeChunkMap closeMap = new ProbeChunkMap(new PersistedMap());
+        List<ChunkGenerationTask> normalTasks = createStressTasks(normalMap, 4);
+        List<ChunkGenerationTask> splitTasks = createStressTasks(splitMap, 4);
+        List<ChunkGenerationTask> cancelTasks = createStressTasks(cancelMap, 4);
+        List<ChunkGenerationTask> closeTasks = createStressTasks(closeMap, 4);
+        cancelTasks.get(0).markForCancellation();
+        List<List<ChunkGenerationTask>> allTaskLists = List.of(
+                normalTasks, splitTasks, cancelTasks, closeTasks);
+
+        CountDownLatch gate = new CountDownLatch(1);
+        CountDownLatch firstCloseBatch = new CountDownLatch(1);
+        CountDownLatch closeSubmitDone = new CountDownLatch(1);
+        Throwable[] failures = new Throwable[7];
+        List<Thread> operations = new ArrayList<>();
+        operations.add(startProbeAction("stress-normal", failures, 0, () -> {
+            gate.await();
+            submitStressTasks(normalMap, normalTasks, 0, normalTasks.size());
+        }));
+        operations.add(startProbeAction("stress-split-a", failures, 1, () -> {
+            gate.await();
+            submitStressTasks(splitMap, splitTasks, 0, splitTasks.size(), 2);
+        }));
+        operations.add(startProbeAction("stress-split-b", failures, 2, () -> {
+            gate.await();
+            submitStressTasks(splitMap, splitTasks, 1, splitTasks.size(), 2);
+        }));
+        operations.add(startProbeAction("stress-cancel-submit", failures, 3, () -> {
+            gate.await();
+            submitStressTasks(cancelMap, cancelTasks, 0, cancelTasks.size());
+        }));
+        operations.add(startProbeAction("stress-cancel", failures, 4, () -> {
+            gate.await();
+            for (int i = 1; i < cancelTasks.size(); i++) {
+                ChunkGenerationTask task = cancelTasks.get(i);
+                task.markForCancellation();
+                SchedulerHost.on_task_cancel(task);
+                Thread.yield();
+            }
+        }));
+        operations.add(startProbeAction("stress-close-submit", failures, 5, () -> {
+            gate.await();
+            int half = closeTasks.size() / 2;
+            submitStressTasks(closeMap, closeTasks, 0, half);
+            firstCloseBatch.countDown();
+            submitStressTasks(closeMap, closeTasks, half, closeTasks.size());
+            closeSubmitDone.countDown();
+        }));
+        operations.add(startProbeAction("stress-close", failures, 6, () -> {
+            gate.await();
+            firstCloseBatch.await();
+            SchedulerHost.close_map(closeMap);
+            closeSubmitDone.await();
+            SchedulerHost.close_map(closeMap);
+        }));
+        gate.countDown();
+        long joinDeadline = System.nanoTime() + 30_000_000_000L;
+        for (Thread operation : operations) {
+            long remainingMillis = Math.max(
+                    1L, (joinDeadline - System.nanoTime()) / 1_000_000L);
+            operation.join(remainingMillis);
+            if (operation.isAlive()) {
+                throw new IllegalStateException("concurrent stress operation stalled: "
+                        + operation.getName());
+            }
+        }
+        for (Throwable failure : failures) {
+            if (failure != null) {
+                throw new IllegalStateException("concurrent stress operation failed", failure);
+            }
+        }
+
+        long deadline = System.nanoTime() + 60_000_000_000L;
+        while (true) {
+            boolean idle;
+            SchedulerHost.lock();
+            try {
+                idle = SchedulerHost.TASKS_BY_JAVA.isEmpty()
+                        && SchedulerQueue.is_empty(SchedulerHost.READY)
+                        && SchedulerHost.COMPLETIONS.isEmpty();
+                if (idle) {
+                    for (Object value : SchedulerHost.RUNTIMES.values()) {
+                        SchedulerRuntime runtime = (SchedulerRuntime) value;
+                        if (runtime.active_nodes != 0 || runtime.active_tasks != 0) {
+                            idle = false;
+                            break;
+                        }
+                    }
+                }
+            } finally {
+                SchedulerHost.unlock();
+            }
+            if (idle) {
+                break;
+            }
+            if (System.nanoTime() >= deadline) {
+                throw new IllegalStateException("concurrent stress did not become idle");
+            }
+            try {
+                Thread.sleep(1);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted waiting for stress", error);
+            }
+        }
+
+        SchedulerHost.lock();
+        try {
+            check(SchedulerQueue.is_empty(SchedulerHost.READY),
+                    "concurrent stress left ready nodes");
+            check(SchedulerHost.COMPLETIONS.isEmpty(),
+                    "concurrent stress left pending completions");
+            check(SchedulerHost.TASKS_BY_JAVA.isEmpty(),
+                    "concurrent stress left registered tasks");
+            check(!SchedulerHost.RUNTIMES.containsKey(closeMap),
+                    "concurrent stress closed runtime left registered");
+            for (Object value : SchedulerHost.RUNTIMES.values()) {
+                SchedulerRuntime runtime = (SchedulerRuntime) value;
+                check(runtime.active_nodes == 0 && runtime.active_tasks == 0,
+                        "concurrent stress runtime not idle");
+            }
+            for (int listIndex = 0; listIndex < allTaskLists.size(); listIndex++) {
+                List<ChunkGenerationTask> taskList = allTaskLists.get(listIndex);
+                for (int taskIndex = 0; taskIndex < taskList.size(); taskIndex++) {
+                    ChunkGenerationTask task = taskList.get(taskIndex);
+                    int releases = SchedulerProbeHooks.RELEASES.getOrDefault(task, 0);
+                    check(releases == 1,
+                            "concurrent stress map " + listIndex + " task " + taskIndex
+                                    + " releaseClaim count = " + releases);
+                }
+            }
+        } finally {
+            SchedulerHost.unlock();
+        }
+    }
+
+    private static List<ChunkGenerationTask> createStressTasks(
+            ProbeChunkMap chunkMap, int grid) {
+        List<ChunkGenerationTask> tasks = new ArrayList<>(grid * grid);
+        for (int z = 0; z < grid; z++) {
+            for (int x = 0; x < grid; x++) {
+                tasks.add(ChunkGenerationTask.create(
+                        chunkMap, ChunkStatus.FULL, new ChunkPos(x, z)));
+            }
+        }
+        return tasks;
+    }
+
+    private static void submitStressTasks(
+            ProbeChunkMap chunkMap, List<ChunkGenerationTask> tasks, int start, int end) {
+        submitStressTasks(chunkMap, tasks, start, end, 1);
+    }
+
+    private static void submitStressTasks(
+            ProbeChunkMap chunkMap,
+            List<ChunkGenerationTask> tasks,
+            int start,
+            int end,
+            int stride) {
+        int index = start;
+        while (index < end) {
+            List<ChunkGenerationTask> batch = new ArrayList<>();
+            for (int offset = 0; offset < 8 && index < end; offset++) {
+                batch.add(tasks.get(index));
+                index += stride;
+            }
+            if (!batch.isEmpty()) {
+                SchedulerHost.submit(chunkMap, batch);
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface ProbeAction {
+        void run() throws Exception;
+    }
+
+    private static Thread startProbeAction(
+            String name, Throwable[] failures, int slot, ProbeAction action) {
+        Thread thread = new Thread(() -> {
+            try {
+                action.run();
+            } catch (Throwable error) {
+                failures[slot] = error;
+            }
+        }, name);
+        thread.setDaemon(true);
+        thread.start();
+        return thread;
     }
 
     private static final class ProbeChunkMap implements GeneratingChunkMap {
@@ -696,6 +1061,7 @@ public final class SchedulerGraphProbe {
         final long sequence;
         final long featureRank;
         final Set<NodeKey> deps = new LinkedHashSet<>();
+        final Set<NodeKey> rawDeps = new LinkedHashSet<>();
         final Set<NodeKey> dependents = new LinkedHashSet<>();
 
         GraphNode(
@@ -878,6 +1244,7 @@ public final class SchedulerGraphProbe {
                         model, task, plan, touched,
                         x + dx, z + dz, need, depStep, depGeneration);
                 node.deps.add(dep.key);
+                node.rawDeps.add(dep.key);
                 dep.dependents.add(node.key);
             }
         }

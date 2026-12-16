@@ -36,6 +36,19 @@ pub trait JavaCompletableFuture {
 
     #[rename("isDone")]
     fn is_done(&self) -> bool;
+
+    fn join(&self) -> JvmObject;
+}
+
+/// `java.lang.ThreadLocal`.
+#[mocha_bind("java/lang/ThreadLocal")]
+pub trait JavaThreadLocal {
+    #[ctor]
+    fn new();
+
+    fn get(&self) -> JvmObject;
+    fn set(&self, value: JvmObject);
+    fn remove(&self);
 }
 
 /// `java.util.concurrent.atomic.AtomicInteger`.
@@ -194,6 +207,9 @@ pub trait JavaCollections {
     // `nCopies` is declared as returning `List`, not `Collection`.
     #[rename("nCopies")]
     fn n_copies(count: i32, element: JvmObject) -> JavaUtilList;
+
+    #[rename("emptyList")]
+    fn empty_list() -> JavaUtilList;
 }
 
 #[mocha_bind("java/util/Arrays")]
@@ -274,8 +290,23 @@ pub trait JavaReentrantLock {
     fn lock(&self);
     fn unlock(&self);
 
+    #[rename("tryLock")]
+    fn try_lock(&self) -> bool;
+
     #[rename("newCondition")]
     fn new_condition(&self) -> JavaCondition;
+}
+
+/// `java.util.concurrent.ConcurrentLinkedQueue`.
+#[mocha_bind("java/util/concurrent/ConcurrentLinkedQueue")]
+pub trait JavaConcurrentLinkedQueue {
+    #[ctor]
+    fn new();
+
+    fn offer(&self, item: JvmObject) -> bool;
+    fn poll(&self) -> JvmObject;
+    #[rename("isEmpty")]
+    fn is_empty(&self) -> bool;
 }
 
 #[mocha_bind(interface = "java/util/concurrent/locks/Condition")]
