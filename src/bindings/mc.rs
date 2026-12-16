@@ -190,7 +190,7 @@ pub trait McChunkAccess {
     #[rename("getOrCreateHeightmapUnprimed")]
     fn get_or_create_heightmap_unprimed(&self, kind: McHeightmapTypes) -> McHeightmap;
 
-    #[rename("markPosForPostprocessing")]
+    #[rename("markPosForPostProcessing")]
     fn mark_pos_for_postprocessing(&self, pos: McBlockPos);
 }
 
@@ -216,6 +216,9 @@ pub trait McHeightmap {
 
     #[field("isOpaque", descriptor = "Ljava/util/function/Predicate;")]
     fn is_opaque(&self) -> JvmObject;
+
+    #[rename("getFirstAvailable")]
+    fn get_first_available(&self, x: i32, z: i32) -> i32;
 
     fn update(&self, x: i32, y: i32, z: i32, state: McBlockState) -> bool;
 }

@@ -58,16 +58,18 @@ impl Mc26AquiferMixin {
     }
 }
 
-#[mocha_class(pkg!("engine/NativeAquiferFill"))]
-pub struct NativeAquiferFill;
+#[mocha_class(pkg!("engine/JvmAquiferFill"))]
+pub struct JvmAquiferFill;
 
 #[mocha_class_impl]
-impl NativeAquiferFill {
+impl JvmAquiferFill {
     /// Replays the vanilla `doFill` write loop from a buffer of substance codes.
     ///
     /// Code layout: low two bits select `defaultBlock`/`air`/`water`/`lava`,
     /// bit 2 carries `shouldScheduleFluidUpdate`. Runs entirely in JVM
-    /// bytecode, with the section cached per 16-block Y span.
+    /// bytecode. Block state properties are resolved once per fill, sections
+    /// are fetched lazily per 16-block Y span, and heightmap updates are pruned
+    /// with the same `y <= height - 2` early-exit threshold vanilla uses.
     pub fn fill(
         chunk: McChunkAccess,
         values: Array<f32>,
@@ -96,51 +98,79 @@ impl NativeAquiferFill {
         let air: McBlockState = McBlock::default_block_state(McBlocks::air());
         let water: McBlockState = McBlock::default_block_state(McBlocks::water());
         let lava: McBlockState = McBlock::default_block_state(McBlocks::lava());
+        let default_is_air: bool = default_block == air;
+        let default_has_fluid: bool =
+            !McFluidState::is_empty(McBlockState::get_fluid_state(default_block));
+        let water_has_fluid: bool = !McFluidState::is_empty(McBlockState::get_fluid_state(water));
+        let lava_has_fluid: bool = !McFluidState::is_empty(McBlockState::get_fluid_state(lava));
         let mut pos: McMutableBlockPos = McMutableBlockPos::new();
         let mut iz: i32 = 0;
         while iz < size_z {
             let z: i32 = min_z + iz;
+            let local_z: i32 = z & 15;
             let mut ix: i32 = 0;
             while ix < size_x {
                 let x: i32 = min_x + ix;
+                let local_x: i32 = x & 15;
+                let column_base: i32 = (iz * size_x + ix) * size_y;
                 let mut cached_section_y: i32 = 2147483647;
                 let mut section: JvmObject = JvmObject::null();
+                let mut limits_ready: bool = false;
+                let mut ocean_limit: i32 = 0;
+                let mut surface_limit: i32 = 0;
                 let mut iy: i32 = size_y - 1;
                 while iy >= 0 {
                     let y: i32 = min_y + iy;
-                    let section_y: i32 = y >> 4;
-                    if section_y != cached_section_y {
-                        section = McChunkAccess::get_section(
-                            chunk,
-                            McChunkAccess::get_section_index(chunk, y),
-                        );
-                        cached_section_y = section_y;
-                    }
-                    let index: i32 = (iz * size_x + ix) * size_y + iy;
+                    let index: i32 = column_base + iy;
                     let code: i32 = values[index] as i32;
                     let kind: i32 = code & 3;
-                    let mut state: McBlockState = default_block;
-                    if kind == 1 {
-                        state = air;
-                    } else if kind == 2 {
-                        state = water;
-                    } else if kind == 3 {
-                        state = lava;
-                    }
-                    if !McBlockState::is_air(state) {
-                        McLevelChunkSection::set_block_state(
-                            section,
-                            x & 15,
-                            y & 15,
-                            z & 15,
-                            state,
-                            false,
-                        );
-                        McHeightmap::update(ocean, x, y, z, state);
-                        McHeightmap::update(surface, x, y, z, state);
-                        if (code & 4) != 0 {
-                            let fluid: McFluidState = McBlockState::get_fluid_state(state);
-                            if !McFluidState::is_empty(fluid) {
+                    if kind != 1 {
+                        let mut state: McBlockState = default_block;
+                        let mut has_fluid: bool = default_has_fluid;
+                        if kind == 2 {
+                            state = water;
+                            has_fluid = water_has_fluid;
+                        } else if kind == 3 {
+                            state = lava;
+                            has_fluid = lava_has_fluid;
+                        }
+                        if !(kind == 0 && default_is_air) {
+                            let section_y: i32 = y >> 4;
+                            if section_y != cached_section_y {
+                                section = McChunkAccess::get_section(
+                                    chunk,
+                                    McChunkAccess::get_section_index(chunk, y),
+                                );
+                                cached_section_y = section_y;
+                            }
+                            McLevelChunkSection::set_block_state(
+                                section,
+                                local_x,
+                                y & 15,
+                                local_z,
+                                state,
+                                false,
+                            );
+                            if !limits_ready {
+                                ocean_limit =
+                                    McHeightmap::get_first_available(ocean, local_x, local_z) - 2;
+                                surface_limit =
+                                    McHeightmap::get_first_available(surface, local_x, local_z) - 2;
+                                limits_ready = true;
+                            }
+                            if y > ocean_limit
+                                && McHeightmap::update(ocean, local_x, y, local_z, state)
+                            {
+                                ocean_limit =
+                                    McHeightmap::get_first_available(ocean, local_x, local_z) - 2;
+                            }
+                            if y > surface_limit
+                                && McHeightmap::update(surface, local_x, y, local_z, state)
+                            {
+                                surface_limit =
+                                    McHeightmap::get_first_available(surface, local_x, local_z) - 2;
+                            }
+                            if (code & 4) != 0 && has_fluid {
                                 McMutableBlockPos::set(pos, x, y, z);
                                 McChunkAccess::mark_pos_for_postprocessing(chunk, pos);
                             }
@@ -224,7 +254,7 @@ impl Mc26AquiferFillMixin {
                         if result == 0 {
                             let default_block: McBlockState =
                                 McNoiseGeneratorSettings::default_block(settings);
-                            let filled: bool = NativeAquiferFill::fill(
+                            let filled: bool = JvmAquiferFill::fill(
                                 chunk,
                                 values,
                                 min_x,

@@ -156,7 +156,7 @@ pub fn aquifer_max_surface_level(
 ///
 /// `values` is the scoped final-density buffer. Each `f32` is read once and
 /// replaced in place with the substance code consumed by
-/// `engine/NativeAquiferFill`; the buffer is released right afterwards, so no
+/// `engine/JvmAquiferFill`; the buffer is released right afterwards, so no
 /// extra `int[]` is allocated per chunk.
 ///
 /// Returns `0` on success and `-1` when the caller must run the vanilla loop.

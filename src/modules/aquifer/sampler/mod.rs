@@ -24,7 +24,7 @@ use classify::UNSET_CANDIDATE;
 use compiled_point::CompiledPoint;
 use surface_cache::SurfaceCache;
 
-/// Code layout shared with `engine/NativeAquiferFill`: low two bits select the
+/// Code layout shared with `engine/JvmAquiferFill`: low two bits select the
 /// block state, bit 2 is `shouldScheduleFluidUpdate`.
 const CODE_NULL: i32 = 0;
 const CODE_AIR: i32 = 1;

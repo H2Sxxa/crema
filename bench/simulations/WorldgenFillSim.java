@@ -261,7 +261,7 @@ public final class WorldgenFillSim {
         CremaConfig.set_master_enabled(true);
         CremaConfig.set_noise_enabled(true);
         CremaConfig.set_trace_enabled(Boolean.getBoolean("crema.trace"));
-        Class.forName("io.github.h2sxxa.crema.engine.NativeAquiferFill");
+        Class.forName("io.github.h2sxxa.crema.engine.JvmAquiferFill");
     }
 
     private static final class Measurement {

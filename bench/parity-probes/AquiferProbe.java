@@ -30,7 +30,7 @@ public final class AquiferProbe {
         CremaConfig.set_noise_enabled(true);
         CremaConfig.set_trace_enabled(true);
 
-        Class.forName("io.github.h2sxxa.crema.engine.NativeAquiferFill");
+        Class.forName("io.github.h2sxxa.crema.engine.JvmAquiferFill");
 
         HolderLookup.Provider lookup = VanillaRegistries.createWorldLookup();
         NoiseGeneratorSettings settings = lookup.lookupOrThrow(Registries.NOISE_SETTINGS)
