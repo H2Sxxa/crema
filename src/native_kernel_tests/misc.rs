@@ -3,7 +3,7 @@ use crate::modules::compression::{
     compress_netty_direct_raw, decompress_netty_direct_raw, peek_varint_direct_raw, read_varint,
     zlib_compress_into, zlib_decompress_exact,
 };
-use crate::modules::occlusion::{VoxelHiZ, pack_section_pos};
+use crate::modules::occlusion::{VoxelHiZ, brick_mask_from_solid_ids, pack_section_pos};
 #[test]
 fn biome_bvh_avx2_matches_brute_force_7d() {
     let mut leaves = Vec::new();
@@ -157,31 +157,31 @@ fn voxel_hiz_culls_behind_wall_without_false_positives() {
         -(2.0 * far * near) / (far - near),
         0.0,
     ];
-    // Build a 4x4 solid wall of sections at sz = -3 (z = -48..-32), sx in -2..2, sy in -2..2.
+    // Build a 4x4 fully solid wall of sections at sz = -3 (z = -48..-32), sx in -2..2, sy in -2..2.
     let mut nodes = Vec::new();
-    let mut solid = Vec::new();
+    let mut bricks = Vec::new();
     for sy in -2..2 {
         for sx in -2..2 {
             nodes.push(pack_section_pos(sx, sy, -3));
-            solid.push(1i8);
+            bricks.push(u64::MAX);
         }
     }
     // Hidden section directly behind the center of the wall at sz = -8 (z = -128..-112).
     let hidden_idx = nodes.len();
     nodes.push(pack_section_pos(0, 0, -8));
-    solid.push(0i8);
+    bricks.push(0);
     // Visible section in front of the wall at sz = -2 (z = -32..-16).
     let front_idx = nodes.len();
     nodes.push(pack_section_pos(0, 0, -2));
-    solid.push(0i8);
+    bricks.push(0);
     // Visible section far above the wall at sy = 4, sz = -6.
     let above_idx = nodes.len();
     nodes.push(pack_section_pos(0, 4, -6));
-    solid.push(0i8);
+    bricks.push(0);
 
     let mut vis = vec![1i8; nodes.len()];
     let mut hiz = VoxelHiZ::new();
-    let culled = hiz.cull_sections(&m, (8.0, 8.0, 0.0), &nodes, &solid, &mut vis);
+    let culled = hiz.cull_sections(&m, (8.0, 8.0, 0.0), &nodes, &bricks, &mut vis);
     assert!(
         culled >= 1,
         "expected hidden section behind solid wall to be culled"
@@ -195,6 +195,108 @@ fn voxel_hiz_culls_behind_wall_without_false_positives() {
         "section in front of wall must stay visible"
     );
     assert_eq!(vis[above_idx], 1, "section above wall must stay visible");
+}
+
+#[test]
+fn voxel_hiz_partial_brick_mask_occludes_behind_front_layer() {
+    // Same perspective projection looking down -Z as the wall test above.
+    let aspect = 16.0f32 / 9.0;
+    let f = 1.0f32;
+    let near = 0.1f32;
+    let far = 500.0f32;
+    let m: [f32; 16] = [
+        f / aspect,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        f,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -(far + near) / (far - near),
+        -1.0,
+        0.0,
+        0.0,
+        -(2.0 * far * near) / (far - near),
+        0.0,
+    ];
+    // Only the front brick layer (`bz = 3`, local z = 12..16) is opaque in each wall section.
+    let mut front_layer = 0u64;
+    for by in 0..4u32 {
+        for bx in 0..4u32 {
+            front_layer |= 1u64 << ((by << 4) | (3 << 2) | bx);
+        }
+    }
+    assert_eq!(front_layer, 0xF000_F000_F000_F000);
+
+    let mut nodes = Vec::new();
+    let mut bricks = Vec::new();
+    for sy in -2..2 {
+        for sx in -2..2 {
+            nodes.push(pack_section_pos(sx, sy, -3));
+            bricks.push(front_layer);
+        }
+    }
+    let hidden_idx = nodes.len();
+    nodes.push(pack_section_pos(0, 0, -8));
+    bricks.push(0);
+    let front_idx = nodes.len();
+    nodes.push(pack_section_pos(0, 0, -2));
+    bricks.push(0);
+
+    let mut vis = vec![1i8; nodes.len()];
+    let mut hiz = VoxelHiZ::new();
+    let culled = hiz.cull_sections(&m, (8.0, 8.0, 0.0), &nodes, &bricks, &mut vis);
+    assert!(
+        culled >= 1,
+        "expected hidden section behind brick layer to be culled"
+    );
+    assert_eq!(vis[hidden_idx], 0);
+    assert_eq!(vis[front_idx], 1);
+}
+
+#[test]
+fn brick_mask_marks_only_fully_solid_bricks() {
+    // 4-bit palette ids: 0 = air, 1 = opaque. Mark every block of bricks with bx == 0 and bz == 0
+    // (i.e. local x, z in 0..4) as opaque; all other bricks contain air and must stay unset.
+    let mut ids = [0i32; 4096];
+    for by in 0..4usize {
+        for y in 0..4usize {
+            for z in 0..4usize {
+                for x in 0..4usize {
+                    ids[((by * 4 + y) << 8) | (z << 4) | x] = 1;
+                }
+            }
+        }
+    }
+    let bits = 4u32;
+    let per_word = 64 / bits as usize;
+    let mut words = vec![0u64; 4096usize.div_ceil(per_word)];
+    for (i, &id) in ids.iter().enumerate() {
+        words[i / per_word] |= (id as u64) << ((i % per_word) as u32 * bits);
+    }
+    // 4-bit words filled with 0xFF unpack to palette id 15, so mark both id 1 and id 15 solid.
+    let solid_ids = [(1u64 << 1) | (1u64 << 15), 0, 0, 0];
+    let mask = brick_mask_from_solid_ids(bits, &solid_ids, &words);
+    let mut expected = 0u64;
+    for by in 0..4u32 {
+        expected |= 1u64 << (by << 4);
+    }
+    assert_eq!(mask, expected);
+
+    // All blocks opaque (palette id 1) -> every brick is solid.
+    let solid_words = vec![u64::MAX; words.len()];
+    assert_eq!(
+        brick_mask_from_solid_ids(bits, &solid_ids, &solid_words),
+        u64::MAX
+    );
+    // No palette id is solid -> empty mask.
+    assert_eq!(
+        brick_mask_from_solid_ids(bits, &[0, 0, 0, 0], &solid_words),
+        0
+    );
 }
 
 #[test]

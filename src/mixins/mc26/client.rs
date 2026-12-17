@@ -3,8 +3,7 @@
 use mocha_jvm::{Array, JvmObject, JvmStatic, mocha_class, mocha_class_impl};
 
 use crate::bindings::mc::{
-    JomlMatrix4f, McDirection, McFrustum, McRenderSection, McRenderSectionRegion, McSectionMesh,
-    McSectionPos,
+    JomlMatrix4f, McFrustum, McRenderSection, McRenderSectionRegion, McSectionPos,
 };
 use crate::bindings::mc_gui::{Mc26GuiGraphicsExtractor, MojmapDeltaTracker};
 use crate::bindings::mixin::{
@@ -65,13 +64,16 @@ impl Mc26SectionCompilerMixin {
     })]
     pub fn crema_compile_section(
         &self,
-        _section_pos: McSectionPos,
+        section_pos: McSectionPos,
         region: McRenderSectionRegion,
         _sorting: McVertexSorting,
         _pack: McSectionBufferBuilderPack,
         cir: CallbackInfoReturnable,
     ) {
         if CremaConfig::master_enabled() {
+            if CremaConfig::occlusion_enabled() {
+                Mc26OcclusionHelper::capture_compile_bricks(section_pos, region);
+            }
             if CremaConfig::meshing_enabled() {
                 let result: JvmObject = meshing::try_fast_compile_section_object(region);
                 if result != JvmObject::null() {
@@ -109,8 +111,6 @@ impl Mc26OcclusionHelper {
     pub const CREMA_MAT16: JvmStatic<Array<f32>> = JvmStatic::new();
     #[rename("cremaNodes")]
     pub const CREMA_NODES: JvmStatic<Array<i64>> = JvmStatic::new();
-    #[rename("cremaSolid")]
-    pub const CREMA_SOLID: JvmStatic<Array<i8>> = JvmStatic::new();
     #[rename("cremaVis")]
     pub const CREMA_VIS: JvmStatic<Array<i8>> = JvmStatic::new();
     #[rename("cremaCap")]
@@ -135,6 +135,13 @@ impl Mc26OcclusionHelper {
     pub const LAST_CULLED: JvmStatic<i32> = JvmStatic::new();
     #[rename("cacheAge")]
     pub const CACHE_AGE: JvmStatic<i32> = JvmStatic::new();
+
+    /// Captures the center section's opaque-brick mask before `SectionCompiler#compile`
+    /// runs (or before Crema's fast path returns an empty result).
+    pub fn capture_compile_bricks(section_pos: McSectionPos, region: McRenderSectionRegion) {
+        let node: i64 = McSectionPos::as_long(section_pos);
+        let _captured: bool = occlusion::bricks::capture_section_bricks_object(node, region);
+    }
 
     pub fn cull_frustum(frustum: McFrustum, out_sections: JavaList) {
         let n: i32 = JavaList::size(out_sections);
@@ -187,37 +194,14 @@ impl Mc26OcclusionHelper {
                             Mc26OcclusionHelper::CACHE_AGE.set(age + 1);
                         } else {
                             let nodes: Array<i64> = Mc26OcclusionHelper::CREMA_NODES.get();
-                            let solid_arr: Array<i8> = Mc26OcclusionHelper::CREMA_SOLID.get();
-                            let up: McDirection = McDirection::up();
-                            let down: McDirection = McDirection::down();
-                            let north: McDirection = McDirection::north();
-                            let south: McDirection = McDirection::south();
-                            let east: McDirection = McDirection::east();
-                            let west: McDirection = McDirection::west();
                             let mut i: i32 = 0;
                             while i < n {
                                 let sec: McRenderSection = JavaList::get(out_sections, i);
                                 nodes[i] = McRenderSection::get_section_node(sec);
-                                let mesh: McSectionMesh = McRenderSection::get_section_mesh(sec);
-                                let mut solid: i32 = 0;
-                                if McSectionMesh::has_renderable_layers(mesh) {
-                                    if !McSectionMesh::faces_can_see_eachother(mesh, up, down) {
-                                        if !McSectionMesh::faces_can_see_eachother(
-                                            mesh, north, south,
-                                        ) {
-                                            if !McSectionMesh::faces_can_see_eachother(
-                                                mesh, east, west,
-                                            ) {
-                                                solid = 1;
-                                            }
-                                        }
-                                    }
-                                }
-                                solid_arr[i] = solid;
                                 i = i + 1;
                             }
                             culled = occlusion::cull_sections_hiz_raw(
-                                mat16, cam_x, cam_y, cam_z, nodes, solid_arr, n, vis,
+                                mat16, cam_x, cam_y, cam_z, nodes, n, vis,
                             );
                             Mc26OcclusionHelper::LAST_CAM_X.set(cam_x);
                             Mc26OcclusionHelper::LAST_CAM_Y.set(cam_y);

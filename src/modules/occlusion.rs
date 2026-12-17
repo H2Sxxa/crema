@@ -1,14 +1,19 @@
-//! Voxel Inscribed-Rect 3-Level AVX2 Hi-Z Software Occlusion Culler (`128×72 → 32×18 → 8×5`).
+//! Exact Opaque-Cube 3-Level AVX2 Hi-Z Software Occlusion Culler (`128×72 → 32×18 → 8×5`).
 //!
 //! Designed specifically for Minecraft's regular 16×16×16 voxel sections without touching
 //! OpenGL/Vulkan pipelines (compatible with Vanilla, Sodium, and shaders):
-//! - **Zero triangles / zero edge equations**: each 100%-opaque solid section is conservatively
-//!   approximated by its inscribed sphere (`R = 7.5` blocks) projected into a strictly interior
-//!   axis-aligned screen rectangle at conservative linear clip depth `w_center`, so it is
-//!   mathematically guaranteed never to leak or cause pop-in at any pitch/yaw/FOV or depth range
-//!   (OpenGL `[-1,1]`, Vulkan `[0,1]`, or Reverse-Z).
-//! - **Auto-gated for fast flying / open sky**: if fewer than `MIN_OCCLUDERS` (8) solid sections
-//!   lie in front of the camera, exits in <1 µs with zero culling overhead.
+//! - **Exact opaque cube projections**: every occluder is a fully `BlockState#isSolidRender`
+//!   axis-aligned cube. Its three camera-facing faces are projected and scanline-filled at the
+//!   maximum clip `w` of that face's corners, which is an upper bound on the depth of the first
+//!   ray hit. Any pixel whose center lies inside the projected face is therefore guaranteed to be
+//!   covered by opaque geometry at depth `<= w_bound`, so culling never leaks or pops in at any
+//!   pitch/yaw/FOV or depth convention (OpenGL `[-1,1]`, Vulkan `[0,1]`, or Reverse-Z).
+//! - **Opaque brick masks (`4×4×4` bricks of `4³` blocks)**: `SectionCompiler` captures which
+//!   bricks are 100% `isSolidRender` at compile time. Fully solid `8³` octants collapse into one
+//!   cube and partial octants stamp `4³` bricks, so mixed surface sections still occlude behind
+//!   their solid parts while fully solid sections stamp a single `16³` cube.
+//! - **Auto-gated for fast flying / open sky**: if fewer than `MIN_OCCLUDERS` (8) cubes lie in
+//!   front of the camera, exits with zero culling overhead.
 //! - **0-JNI Panama FFM (`critical(true)`)** with `thread_local!` L1-resident Hi-Z buffers.
 
 use std::cell::RefCell;
@@ -18,6 +23,11 @@ use mocha_jvm::{NativeContext, NativeError, mocha_bind, mocha_native};
 use crate::config::CremaModule;
 use crate::package::*;
 use crate::stats;
+
+pub mod bricks;
+
+use bricks::copy_section_bricks;
+pub use bricks::{BrickMask, brick_mask_from_solid_ids};
 
 const ENGINE_MESHING: &str = pkg!("engine/MeshingNative");
 
@@ -29,11 +39,56 @@ const W2: usize = W1 / 4; // 8
 const H2: usize = H1.div_ceil(4); // 5
 
 const MIN_OCCLUDERS: usize = 8;
-const MAX_OCCLUDERS: usize = 160;
+const MAX_OCCLUDER_SECTIONS: usize = 96;
+const MAX_OCCLUDER_CUBES: usize = 512;
 const MIN_TEST_DIST_SQ: f32 = 24.0 * 24.0;
 const MAX_OCCLUDER_DIST_SQ: f32 = 384.0 * 384.0;
-const OCCLUDER_RADIUS: f32 = 7.5;
-const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// Section centers may lie up to the half-diagonal of a 16³ section away from any brick.
+const SECTION_PREFILTER_MAX_SQ: f32 = (384.0 + 14.0) * (384.0 + 14.0);
+/// Inward NDC margin so silhouette-edge rays never stamp a pixel that can miss the cube.
+const FACE_NDC_INSET: f32 = 1.0e-4;
+
+/// `OCTANT_BRICK_MASKS[o]` selects the 8 bricks of the `2×2×2` brick octant `o`
+/// (`o = (oy << 2) | (oz << 1) | ox`).
+const fn octant_brick_mask(ox: u32, oy: u32, oz: u32) -> u64 {
+    let mut mask = 0u64;
+    let mut dy = 0u32;
+    while dy < 2 {
+        let mut dz = 0u32;
+        while dz < 2 {
+            let mut dx = 0u32;
+            while dx < 2 {
+                let bit = ((oy * 2 + dy) << 4) | ((oz * 2 + dz) << 2) | (ox * 2 + dx);
+                mask |= 1u64 << bit;
+                dx += 1;
+            }
+            dz += 1;
+        }
+        dy += 1;
+    }
+    mask
+}
+
+const OCTANT_BRICK_MASKS: [u64; 8] = [
+    octant_brick_mask(0, 0, 0),
+    octant_brick_mask(1, 0, 0),
+    octant_brick_mask(0, 0, 1),
+    octant_brick_mask(1, 0, 1),
+    octant_brick_mask(0, 1, 0),
+    octant_brick_mask(1, 1, 0),
+    octant_brick_mask(0, 1, 1),
+    octant_brick_mask(1, 1, 1),
+];
+
+/// An opaque axis-aligned cube occluder in camera-relative world coordinates.
+#[derive(Clone, Copy)]
+struct CubeOccluder {
+    dist_sq: f32,
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    size: f32,
+}
 
 /// L1/L2-resident 3-level Hi-Z depth pyramid (stores linear clip `w`, smaller = closer).
 ///
@@ -44,7 +99,8 @@ pub struct VoxelHiZ {
     l0: [f32; W0 * H0],
     l1: [f32; W1 * H1],
     l2: [f32; W2 * H2],
-    occ_scratch: Vec<(f32, f32, f32, f32)>, // (dist_sq, rx, ry, rz)
+    cube_scratch: Vec<CubeOccluder>,
+    sec_scratch: Vec<(f32, u32, BrickMask)>,
 }
 
 impl VoxelHiZ {
@@ -53,14 +109,16 @@ impl VoxelHiZ {
             l0: [f32::INFINITY; W0 * H0],
             l1: [f32::INFINITY; W1 * H1],
             l2: [f32::INFINITY; W2 * H2],
-            occ_scratch: Vec::with_capacity(256),
+            cube_scratch: Vec::with_capacity(256),
+            sec_scratch: Vec::with_capacity(128),
         }
     }
 
     #[inline]
     pub fn clear(&mut self) {
         self.l0.fill(f32::INFINITY);
-        self.occ_scratch.clear();
+        self.cube_scratch.clear();
+        self.sec_scratch.clear();
     }
 
     /// Stamps a conservative screen-space rectangle `[x0..=x1] × [y0..=y1]` at depth `w_occ`
@@ -208,12 +266,12 @@ impl VoxelHiZ {
         false
     }
 
-    /// Runs conservative Voxel Inscribed-Rect Hi-Z culling on `count` sections.
+    /// Runs conservative Hi-Z culling on `count` sections.
     ///
     /// - `m`: 16-float column-major View-Projection matrix (`Projection * ModelView`).
     /// - `cam`: `(cam_x, cam_y, cam_z)` world camera position.
     /// - `sec_nodes`: packed MC `SectionPos` longs (`22-bit x | 22-bit z | 20-bit y`).
-    /// - `sec_solid`: `1` if the section is 100% opaque / sealed (zero face-to-face visibility).
+    /// - `sec_bricks`: opaque-brick mask per section (`0` = no known opaque geometry).
     /// - `out_visible`: initialized to `1`, set to `0` for provably occluded sections.
     ///
     /// Returns the number of occluded sections culled.
@@ -222,21 +280,27 @@ impl VoxelHiZ {
         m: &[f32; 16],
         cam: (f64, f64, f64),
         sec_nodes: &[i64],
-        sec_solid: &[i8],
+        sec_bricks: &[BrickMask],
         out_visible: &mut [i8],
     ) -> usize {
-        let count = sec_nodes.len().min(sec_solid.len()).min(out_visible.len());
+        let count = sec_nodes.len().min(out_visible.len());
         out_visible[..count].fill(1);
         if count < 16 {
             return 0;
         }
 
-        self.occ_scratch.clear();
+        self.cube_scratch.clear();
+        self.sec_scratch.clear();
         let (cam_x, cam_y, cam_z) = cam;
 
-        // 1. Collect solid occluders within `[24..256]` blocks in front of the camera.
+        // 1. Collect sections that own at least one fully opaque brick, nearest-first.
         for i in 0..count {
-            if sec_solid[i] == 0 {
+            let mask = if i < sec_bricks.len() {
+                sec_bricks[i]
+            } else {
+                0
+            };
+            if mask == 0 {
                 continue;
             }
             let (sx, sy, sz) = unpack_section_pos(sec_nodes[i]);
@@ -244,73 +308,81 @@ impl VoxelHiZ {
             let ry = ((sy as f64) * 16.0 + 8.0 - cam_y) as f32;
             let rz = ((sz as f64) * 16.0 + 8.0 - cam_z) as f32;
             let d2 = rx * rx + ry * ry + rz * rz;
-            if d2 < MIN_TEST_DIST_SQ || d2 > MAX_OCCLUDER_DIST_SQ {
+            if d2 > SECTION_PREFILTER_MAX_SQ {
                 continue;
             }
-            let cw = m[3] * rx + m[7] * ry + m[11] * rz + m[15];
-            if cw <= OCCLUDER_RADIUS + 1.0 {
+            self.sec_scratch.push((d2, i as u32, mask));
+        }
+        if self.sec_scratch.is_empty() {
+            return 0;
+        }
+        if self.sec_scratch.len() > MAX_OCCLUDER_SECTIONS {
+            self.sec_scratch
+                .select_nth_unstable_by(MAX_OCCLUDER_SECTIONS, |a, b| a.0.total_cmp(&b.0));
+            self.sec_scratch.truncate(MAX_OCCLUDER_SECTIONS);
+        }
+
+        // 2. Expand each selected section into exact opaque cubes:
+        //    full 16³ section -> 1 cube, full 8³ octant -> 1 cube, else one cube per brick.
+        for idx in 0..self.sec_scratch.len() {
+            let (_, sec_idx, mask) = self.sec_scratch[idx];
+            let (sx, sy, sz) = unpack_section_pos(sec_nodes[sec_idx as usize]);
+            let ox = ((sx as f64) * 16.0 - cam_x) as f32;
+            let oy = ((sy as f64) * 16.0 - cam_y) as f32;
+            let oz = ((sz as f64) * 16.0 - cam_z) as f32;
+
+            if mask == u64::MAX {
+                self.push_cube(ox + 8.0, oy + 8.0, oz + 8.0, 16.0);
                 continue;
             }
-            self.occ_scratch.push((d2, rx, ry, rz));
+            for (oct, &oct_mask) in OCTANT_BRICK_MASKS.iter().enumerate() {
+                let present = mask & oct_mask;
+                if present == 0 {
+                    continue;
+                }
+                let oct_ox = ox + ((oct & 1) as f32) * 8.0;
+                let oct_oz = oz + (((oct >> 1) & 1) as f32) * 8.0;
+                let oct_oy = oy + (((oct >> 2) & 1) as f32) * 8.0;
+                if present == oct_mask {
+                    self.push_cube(oct_ox + 4.0, oct_oy + 4.0, oct_oz + 4.0, 8.0);
+                    continue;
+                }
+                let mut bricks = present;
+                while bricks != 0 {
+                    let b = bricks.trailing_zeros() as usize;
+                    bricks &= bricks - 1;
+                    let bx = (b & 3) as f32;
+                    let bz = ((b >> 2) & 3) as f32;
+                    let by = ((b >> 4) & 3) as f32;
+                    self.push_cube(
+                        ox + bx * 4.0 + 2.0,
+                        oy + by * 4.0 + 2.0,
+                        oz + bz * 4.0 + 2.0,
+                        4.0,
+                    );
+                }
+            }
         }
 
-        // Auto-gate: in open sky / superflat with too few solid occluders, skip immediately.
-        if self.occ_scratch.len() < MIN_OCCLUDERS {
+        // Auto-gate: in open sky / sparse terrain with too few occluders, skip immediately.
+        if self.cube_scratch.len() < MIN_OCCLUDERS {
             return 0;
         }
-
-        // Sort nearest-first and rasterize up to `MAX_OCCLUDERS` closest solid sections.
-        if self.occ_scratch.len() > MAX_OCCLUDERS {
-            self.occ_scratch
-                .select_nth_unstable_by(MAX_OCCLUDERS, |a, b| a.0.total_cmp(&b.0));
-            self.occ_scratch.truncate(MAX_OCCLUDERS);
-        }
-
-        let proj_sx = (m[0] * m[0] + m[4] * m[4] + m[8] * m[8]).sqrt();
-        let proj_sy = (m[1] * m[1] + m[5] * m[5] + m[9] * m[9]).sqrt();
-        if proj_sx <= 1e-6 || proj_sy <= 1e-6 {
-            return 0;
+        if self.cube_scratch.len() > MAX_OCCLUDER_CUBES {
+            self.cube_scratch
+                .select_nth_unstable_by(MAX_OCCLUDER_CUBES, |a, b| {
+                    a.dist_sq.total_cmp(&b.dist_sq)
+                });
+            self.cube_scratch.truncate(MAX_OCCLUDER_CUBES);
         }
 
         // Lazy clear: only touch the 36 KiB Hi-Z depth buffer once we have enough occluders.
         self.l0.fill(f32::INFINITY);
 
         let mut stamped = 0usize;
-        let n_occ = self.occ_scratch.len();
-        for idx in 0..n_occ {
-            let (_, rx, ry, rz) = self.occ_scratch[idx];
-            let cx = m[0] * rx + m[4] * ry + m[8] * rz + m[12];
-            let cy = m[1] * rx + m[5] * ry + m[9] * rz + m[13];
-            let cw = m[3] * rx + m[7] * ry + m[11] * rz + m[15];
-            if cw <= OCCLUDER_RADIUS + 1.0 {
-                continue;
-            }
-            let inv_w = 1.0 / cw;
-            let nx = cx * inv_w;
-            let ny = cy * inv_w;
-            // Strictly conservative inscribed square of inscribed sphere (radius 7.5).
-            let denom = cw + OCCLUDER_RADIUS;
-            let half_nx = (INV_SQRT2 * OCCLUDER_RADIUS * proj_sx) / denom;
-            let half_ny = (INV_SQRT2 * OCCLUDER_RADIUS * proj_sy) / denom;
-
-            let min_nx = nx - half_nx;
-            let max_nx = nx + half_nx;
-            let min_ny = ny - half_ny;
-            let max_ny = ny + half_ny;
-            if max_nx <= -1.0 || min_nx >= 1.0 || max_ny <= -1.0 || min_ny >= 1.0 {
-                continue;
-            }
-
-            let px0 = (((min_nx.max(-1.0) * 0.5 + 0.5) * W0 as f32).ceil() as isize)
-                .clamp(0, W0 as isize - 1) as usize;
-            let px1 = (((max_nx.min(1.0) * 0.5 + 0.5) * W0 as f32).floor() as isize)
-                .clamp(0, W0 as isize - 1) as usize;
-            let py0 = (((min_ny.max(-1.0) * 0.5 + 0.5) * H0 as f32).ceil() as isize)
-                .clamp(0, H0 as isize - 1) as usize;
-            let py1 = (((max_ny.min(1.0) * 0.5 + 0.5) * H0 as f32).floor() as isize)
-                .clamp(0, H0 as isize - 1) as usize;
-            if px0 <= px1 && py0 <= py1 {
-                self.stamp_rect(px0, px1, py0, py1, cw);
+        for idx in 0..self.cube_scratch.len() {
+            let cube = self.cube_scratch[idx];
+            if self.stamp_cube(m, &cube) {
                 stamped += 1;
             }
         }
@@ -320,7 +392,7 @@ impl VoxelHiZ {
         }
         self.build_pyramid();
 
-        // 2. Test all candidate sections with conservatively expanded AABB `[-0.5, 16.5]`.
+        // 3. Test all candidate sections with conservatively expanded AABB `[-0.5, 16.5]`.
         #[cfg(target_arch = "x86_64")]
         if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
         {
@@ -328,6 +400,149 @@ impl VoxelHiZ {
         }
 
         self.test_candidates_scalar(m, cam, sec_nodes, out_visible, count)
+    }
+
+    /// Records a cube occluder whose center lies within the occlusion distance window.
+    #[inline]
+    fn push_cube(&mut self, cx: f32, cy: f32, cz: f32, size: f32) {
+        let d2 = cx * cx + cy * cy + cz * cz;
+        if d2 < MIN_TEST_DIST_SQ || d2 > MAX_OCCLUDER_DIST_SQ {
+            return;
+        }
+        self.cube_scratch.push(CubeOccluder {
+            dist_sq: d2,
+            ox: cx - 0.5 * size,
+            oy: cy - 0.5 * size,
+            oz: cz - 0.5 * size,
+            size,
+        });
+    }
+
+    /// Projects the three camera-facing faces of an opaque cube and stamps them into `l0`.
+    ///
+    /// Returns `true` when at least one screen pixel was stamped.
+    #[inline]
+    fn stamp_cube(&mut self, m: &[f32; 16], cube: &CubeOccluder) -> bool {
+        let s = cube.size;
+        let (ox, oy, oz) = (cube.ox, cube.oy, cube.oz);
+        let mut corners = [(0.0f32, 0.0f32, 0.0f32); 8];
+        for (i, corner) in corners.iter_mut().enumerate() {
+            let x = ox + if (i & 1) != 0 { s } else { 0.0 };
+            let y = oy + if (i & 2) != 0 { s } else { 0.0 };
+            let z = oz + if (i & 4) != 0 { s } else { 0.0 };
+            let cx = m[0] * x + m[4] * y + m[8] * z + m[12];
+            let cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+            let cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+            if cw <= 1.0 {
+                return false;
+            }
+            let inv_w = 1.0 / cw;
+            *corner = (cx * inv_w, cy * inv_w, cw);
+        }
+
+        // For each axis the visible face is the one facing the camera (outward normal n
+        // satisfies n · (center - camera) < 0), i.e. the face on the camera's side.
+        let cx_rel = ox + 0.5 * s;
+        let cy_rel = oy + 0.5 * s;
+        let cz_rel = oz + 0.5 * s;
+        let mut stamped = false;
+
+        // Corner index bits: bit 0 = x, bit 1 = y, bit 2 = z.
+        let xb = if cx_rel > 0.0 { 0 } else { 1 };
+        let x_face = [
+            corners[xb],
+            corners[xb | 2],
+            corners[xb | 2 | 4],
+            corners[xb | 4],
+        ];
+        stamped |= self.stamp_projected_face(x_face);
+
+        let yb = if cy_rel > 0.0 { 0 } else { 2 };
+        let y_face = [
+            corners[yb],
+            corners[yb | 1],
+            corners[yb | 1 | 4],
+            corners[yb | 4],
+        ];
+        stamped |= self.stamp_projected_face(y_face);
+
+        let zb = if cz_rel > 0.0 { 0 } else { 4 };
+        let z_face = [
+            corners[zb],
+            corners[zb | 1],
+            corners[zb | 1 | 2],
+            corners[zb | 2],
+        ];
+        stamped |= self.stamp_projected_face(z_face);
+
+        stamped
+    }
+
+    /// Scanline-fills the projection of one planar face quad at `w_bound = max(corner w)`.
+    ///
+    /// The first ray hit on a planar face lies in the convex hull of its four corners, so the
+    /// affine clip `w` of that hit is `<= max corner w`. Pixels are stamped only when their
+    /// center is strictly inside the projected quad (shrunk by `FACE_NDC_INSET`), which keeps the
+    /// depth buffer a strict lower bound on occluder depth (upper bound on occlusion strength).
+    fn stamp_projected_face(&mut self, face: [(f32, f32, f32); 4]) -> bool {
+        let mut w_bound = 0.0f32;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for &(_, y, w) in &face {
+            w_bound = w_bound.max(w);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        // Inflate slightly so f32 rounding never underestimates the face depth.
+        let w_bound = w_bound * (1.0 + 1.0e-6) + 1.0e-4;
+
+        let y_lo = min_y + FACE_NDC_INSET;
+        let y_hi = max_y - FACE_NDC_INSET;
+        if !(y_lo < y_hi) {
+            return false;
+        }
+        let row_lo = (((y_lo * 0.5 + 0.5) * H0 as f32 - 0.5).ceil()).max(0.0);
+        let row_hi = (((y_hi * 0.5 + 0.5) * H0 as f32 - 0.5).floor()).min((H0 - 1) as f32);
+        if !(row_lo <= row_hi) {
+            return false;
+        }
+        let row_lo = row_lo as usize;
+        let row_hi = row_hi as usize;
+
+        let mut stamped = false;
+        for py in row_lo..=row_hi {
+            let yc = ((py as f32 + 0.5) / H0 as f32) * 2.0 - 1.0;
+            let mut x_min = f32::INFINITY;
+            let mut x_max = f32::NEG_INFINITY;
+            let mut crossings = 0;
+            for k in 0..4 {
+                let a = face[k];
+                let b = face[(k + 1) & 3];
+                if (a.1 > yc) != (b.1 > yc) {
+                    let t = (yc - a.1) / (b.1 - a.1);
+                    let x = a.0 + t * (b.0 - a.0);
+                    x_min = x_min.min(x);
+                    x_max = x_max.max(x);
+                    crossings += 1;
+                }
+            }
+            if crossings < 2 {
+                continue;
+            }
+            let x_lo = x_min + FACE_NDC_INSET;
+            let x_hi = x_max - FACE_NDC_INSET;
+            if !(x_lo < x_hi) {
+                continue;
+            }
+            let px0 = (((x_lo * 0.5 + 0.5) * W0 as f32 - 0.5).ceil()).max(0.0);
+            let px1 = (((x_hi * 0.5 + 0.5) * W0 as f32 - 0.5).floor()).min((W0 - 1) as f32);
+            if !(px0 <= px1) {
+                continue;
+            }
+            self.stamp_rect(px0 as usize, px1 as usize, py, py, w_bound);
+            stamped = true;
+        }
+        stamped
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -542,13 +757,20 @@ pub fn unpack_section_pos(node: i64) -> (i32, i32, i32) {
 }
 
 thread_local! {
-    static HIZ_STATE: RefCell<VoxelHiZ> = RefCell::new(VoxelHiZ::new());
+    static HIZ_STATE: RefCell<HizThreadState> = RefCell::new(HizThreadState {
+        hiz: VoxelHiZ::new(),
+        bricks: Vec::with_capacity(256),
+    });
 }
 
-/// Zero-JNI Panama FFM (`critical(true)`) conservative Voxel Inscribed-Rect Hi-Z culler.
+struct HizThreadState {
+    hiz: VoxelHiZ,
+    bricks: Vec<BrickMask>,
+}
+
+/// Zero-JNI Panama FFM (`critical(true)`) conservative opaque-brick Hi-Z culler.
 ///
 /// Returns the number of occluded sections marked `0` in `out_visible`, or `-1` if disabled.
-#[allow(clippy::too_many_arguments)]
 #[mocha_native(class = ENGINE_MESHING)]
 pub fn cull_sections_hiz_raw(
     matrix16: &[f32],
@@ -556,25 +778,24 @@ pub fn cull_sections_hiz_raw(
     cam_y: f64,
     cam_z: f64,
     sec_nodes: &[i64],
-    sec_solid: &[i8],
     count: i32,
     out_visible: &mut [i8],
 ) -> i32 {
     if !CremaModule::Occlusion.is_enabled() || matrix16.len() < 16 || count <= 0 {
         return -1;
     }
-    let n = (count as usize)
-        .min(sec_nodes.len())
-        .min(sec_solid.len())
-        .min(out_visible.len());
+    let n = (count as usize).min(sec_nodes.len()).min(out_visible.len());
     let mut m = [0.0f32; 16];
     m.copy_from_slice(&matrix16[..16]);
     let culled = HIZ_STATE.with(|cell| {
-        cell.borrow_mut().cull_sections(
+        let mut state = cell.borrow_mut();
+        let state = &mut *state;
+        copy_section_bricks(&sec_nodes[..n], &mut state.bricks);
+        state.hiz.cull_sections(
             &m,
             (cam_x, cam_y, cam_z),
             &sec_nodes[..n],
-            &sec_solid[..n],
+            &state.bricks[..n],
             &mut out_visible[..n],
         )
     });
@@ -594,8 +815,6 @@ trait OcclusionScratchFields {
     fn set_mat16(val: mocha_jvm::Array<f32>);
     #[field("cremaNodes", setter)]
     fn set_nodes(val: mocha_jvm::Array<i64>);
-    #[field("cremaSolid", setter)]
-    fn set_solid(val: mocha_jvm::Array<i8>);
     #[field("cremaVis", setter)]
     fn set_vis(val: mocha_jvm::Array<i8>);
     #[field("cremaCap", setter)]
@@ -616,10 +835,8 @@ pub fn init_occlusion_scratch(ctx: &mut NativeContext, required: i32) -> Result<
         OcclusionScratchFields::set_mat16(&mut env, &mat16)?;
     }
     let nodes = env.new_long_array(cap)?;
-    let solid = env.new_byte_array(cap)?;
     let vis = env.new_byte_array(cap)?;
     OcclusionScratchFields::set_nodes(&mut env, &nodes)?;
-    OcclusionScratchFields::set_solid(&mut env, &solid)?;
     OcclusionScratchFields::set_vis(&mut env, &vis)?;
     // Publish `cremaCap` last so JVM never indexes past allocated scratch length.
     OcclusionScratchFields::set_cap(&mut env, cap)?;

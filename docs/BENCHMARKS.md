@@ -82,7 +82,7 @@ in [docs/benchmarks](benchmarks/README.md).
 | **6D Biome SIMD BVH** (`biome.rs`) | Inspired by Intel Embree (flat SoA BVH) | AVX2 7D squared-distance flat SoA BVH matches brute-force exact nearest neighbor across 128 samples |
 | **Netty Direct Zlib** (`compression.rs`) | `zlib-rs` + Krypton-style direct `ByteBuf` | Exact `zlib-rs` deflate/inflate & VarInt framing roundtrip over raw direct pointers |
 | **Bit Wavefront / AVX2 Light Relaxation** (`simd_light.rs`) | Original | Exact Manhattan decay `(15 → 7/8/0)` across 4,096 voxels, zero BFS queue; unit-attenuation wavefront and mixed-attenuation fallback share the same fixed point |
-| **3-Level Voxel Hi-Z** (`occlusion.rs`) | Original | Conservative inscribed-sphere projection onto `128×72 → 32×18 → 8×5` linear-`w` depth pyramid |
+| **3-Level Voxel Hi-Z** (`occlusion.rs`) | Original | Exact opaque-cube/brick projection (max-corner clip `w`) onto `128×72 → 32×18 → 8×5` linear-`w` depth pyramid |
 
 ---
 

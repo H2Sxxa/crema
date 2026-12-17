@@ -540,6 +540,9 @@ pub trait McSectionPos {
     fn y(&self) -> i32;
     fn z(&self) -> i32;
 
+    #[rename("asLong")]
+    fn as_long(&self) -> i64;
+
     #[ffm]
     #[rename("asLong")]
     fn as_long_ffm(x: i32, y: i32, z: i32) -> i64;
