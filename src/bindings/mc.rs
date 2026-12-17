@@ -7,6 +7,8 @@
 
 use mocha_jvm::{Array, JvmObject, mocha_bind};
 
+use super::jdk::JavaBitSet;
+
 pub use super::mc_surface::*;
 pub use super::mc_worldgen::*;
 
@@ -184,8 +186,14 @@ pub trait McChunkAccess {
     #[rename("getBlockState")]
     fn get_block_state(&self, pos: McBlockPos) -> McBlockState;
 
+    #[rename("setBlockState")]
+    fn set_block_state(&self, pos: McBlockPos, state: McBlockState) -> McBlockState;
+
     #[field("chunkPos")]
     fn chunk_pos(&self) -> McChunkPos;
+
+    #[rename("getPos")]
+    fn get_pos(&self) -> McChunkPos;
 
     #[rename("getMinSectionY")]
     fn get_min_section_y(&self) -> i32;
@@ -242,6 +250,15 @@ pub trait McHeightmap {
 pub trait McBlock {
     #[rename("defaultBlockState")]
     fn default_block_state(&self) -> McBlockState;
+}
+
+#[mocha_bind("net/minecraft/tags/TagKey")]
+pub trait McTagKey {}
+
+#[mocha_bind("net/minecraft/tags/BlockTags")]
+pub trait McBlockTags {
+    #[field("UNCARVABLE", descriptor = "Lnet/minecraft/tags/TagKey;")]
+    fn uncarvable() -> McTagKey;
 }
 
 #[mocha_bind("net/minecraft/world/level/block/state/properties/Property")]
@@ -302,6 +319,32 @@ pub trait McBlockState {
 
     #[rename("setValue")]
     fn set_value(&self, prop: McProperty, value: JavaComparable) -> JvmObject;
+
+    #[java(name = "is", descriptor = "(Ljava/lang/Object;)Z")]
+    fn is_block(&self, block: McBlock) -> bool;
+
+    #[java(name = "is", descriptor = "(Lnet/minecraft/tags/TagKey;)Z")]
+    fn is_tag(&self, tag: McTagKey) -> bool;
+}
+
+#[mocha_bind("net/minecraft/world/level/chunk/CarvingMask")]
+pub trait McCarvingMask {
+    #[rename("minY")]
+    fn min_y(&self) -> i32;
+
+    #[rename("maxY")]
+    fn max_y(&self) -> i32;
+
+    #[field("mask", descriptor = "Ljava/util/BitSet;")]
+    fn mask(&self) -> JavaBitSet;
+
+    #[rename("isEmpty")]
+    fn is_empty(&self) -> bool;
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/chunk/CarvingMask$Filter")]
+pub trait McCarvingMaskFilter {
+    fn test(&self, x: i32, y: i32, z: i32) -> bool;
 }
 
 #[mocha_bind("net/minecraft/world/level/lighting/ChunkSkyLightSources")]

@@ -20,7 +20,7 @@ use crate::bindings::mc_worldgen::{
     McBlocks, McDimensionType, McFluidPicker, McFluidStatus, McNoiseBasedAquifer,
     McSharedConstants, McXoroshiroPositionalRandomFactory,
 };
-use classify::UNSET_CANDIDATE;
+use classify::{Candidate, UNSET_CANDIDATE};
 use compiled_point::CompiledPoint;
 use surface_cache::SurfaceCache;
 
@@ -214,6 +214,27 @@ pub(super) struct AquiferSampler {
     /// similarity nor fluid updates can change the result.
     safe_span: Option<SafeSpan>,
     surface_cache: SurfaceCache,
+}
+
+/// Reusable candidate cache for sparse `computeSubstance` callers such as
+/// carvers. Callers reset it whenever the block column changes.
+pub(super) struct SparseState {
+    cached_gy: i32,
+    candidates: [Candidate; 12],
+}
+
+impl SparseState {
+    pub(super) fn new() -> Self {
+        Self {
+            cached_gy: i32::MIN,
+            candidates: [UNSET_CANDIDATE; 12],
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.cached_gy = i32::MIN;
+        self.candidates = [UNSET_CANDIDATE; 12];
+    }
 }
 
 impl AquiferSampler {
@@ -675,5 +696,32 @@ impl AquiferSampler {
             *value = code as f32;
         }
         Ok(())
+    }
+
+    /// Evaluates one sparse `computeSubstance` call while reusing the
+    /// candidate set across voxels of the same carved column.
+    pub(super) fn compute_substance_sparse_point(
+        &mut self,
+        state: &mut SparseState,
+        x: i32,
+        y: i32,
+        z: i32,
+        density: f64,
+    ) -> SamplerResult<i32> {
+        if density > 0.0 {
+            return Ok(CODE_NULL);
+        }
+        if y > self.skip_sampling_above_y {
+            return Ok(self.picker_kind(y).code());
+        }
+        if self.picker_kind(y) == FluidKind::Lava {
+            return Ok(CODE_LAVA);
+        }
+        let gy = grid_y(y + 1);
+        if gy != state.cached_gy {
+            self.update_candidates(x, z, gy, state.cached_gy, &mut state.candidates)?;
+            state.cached_gy = gy;
+        }
+        self.classify_below_surface(x, y, z, density, &state.candidates)
     }
 }

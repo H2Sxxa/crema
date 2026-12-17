@@ -3,9 +3,10 @@
 
 use mocha_jvm::{Array, JvmObject, mocha_bind};
 
+use super::jdk::{JavaFunction, JavaOptional};
 use super::mc::{
-    McBlock, McBlockState, McDensityBuffer, McDensitySampler, McDensityVolume, McSamplerContext,
-    McScopedDensityBuffer,
+    McBlock, McBlockPos, McBlockState, McChunkAccess, McDensityBuffer, McDensitySampler,
+    McDensityVolume, McMaterialRule, McSamplerContext, McScopedDensityBuffer,
 };
 
 // ---------------------------------------------------------------------------
@@ -246,6 +247,15 @@ pub trait McBlocks {
 
     #[field("LAVA", descriptor = "Lnet/minecraft/world/level/block/Block;")]
     fn lava() -> McBlock;
+
+    #[field("GRASS_BLOCK", descriptor = "Lnet/minecraft/world/level/block/Block;")]
+    fn grass_block() -> McBlock;
+
+    #[field("MYCELIUM", descriptor = "Lnet/minecraft/world/level/block/Block;")]
+    fn mycelium() -> McBlock;
+
+    #[field("DIRT", descriptor = "Lnet/minecraft/world/level/block/Block;")]
+    fn dirt() -> McBlock;
 }
 
 #[mocha_bind("net/minecraft/world/level/dimension/DimensionType")]
@@ -276,4 +286,29 @@ pub trait McNoiseChunk {
 pub trait McNoiseBasedChunkGenerator {
     #[field("settings", descriptor = "Lnet/minecraft/core/Holder;")]
     fn settings(&self) -> McHolder;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/RandomState")]
+pub trait McRandomState {
+    #[rename("surfaceSystem")]
+    fn surface_system(&self) -> McMaterialSystem;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/WorldGenerationContext")]
+pub trait McWorldGenerationContext {}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/material/MaterialSystem")]
+pub trait McMaterialSystem {
+    #[rename("topMaterial")]
+    fn top_material(
+        &self,
+        rule: McMaterialRule,
+        random_state: McRandomState,
+        context: McWorldGenerationContext,
+        biome_function: JavaFunction,
+        chunk: McChunkAccess,
+        samplers: McDensitySamplerSet,
+        pos: McBlockPos,
+        has_fluid: bool,
+    ) -> JavaOptional;
 }

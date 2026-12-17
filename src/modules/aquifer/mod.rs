@@ -10,9 +10,10 @@
 //! then walks that buffer once with zero JNI per block. Any unsupported state
 //! returns a fallback code so the untouched vanilla loop runs instead.
 
+pub mod carver;
+mod fill;
 mod random;
 mod sampler;
-mod fill;
 
 #[mocha_native(class = pkg!("engine/AquiferFillNative"))]
 pub fn fill_blocks_native(
@@ -28,7 +29,16 @@ pub fn fill_blocks_native(
     default_obj: JvmObject,
 ) -> Result<bool, NativeError> {
     fill::fill_blocks_impl(
-        ctx, chunk_obj, values_obj, min_x, min_y, min_z, size_x, size_y, size_z, default_obj,
+        ctx,
+        chunk_obj,
+        values_obj,
+        min_x,
+        min_y,
+        min_z,
+        size_x,
+        size_y,
+        size_z,
+        default_obj,
     )
 }
 

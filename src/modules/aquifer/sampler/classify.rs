@@ -68,6 +68,38 @@ impl AquiferSampler {
         candidates: &mut [Candidate; 12],
     ) -> SamplerResult<()> {
         if gy != cached_gy + 1 {
+            if cached_gy != i32::MIN && gy == cached_gy - 1 {
+                candidates[4] = candidates[2];
+                candidates[5] = candidates[3];
+                candidates[10] = candidates[8];
+                candidates[11] = candidates[9];
+                candidates[2] = candidates[0];
+                candidates[3] = candidates[1];
+                candidates[8] = candidates[6];
+                candidates[9] = candidates[7];
+
+                let gx = grid_x(x - 5);
+                let gz = grid_z(z - 5);
+                for i in 0..=1 {
+                    for k in 0..=1 {
+                        let cell_x = gx + i;
+                        let cell_y = gy - 1;
+                        let cell_z = gz + k;
+                        let Some(slot) = self.index(cell_x, cell_y, cell_z) else {
+                            return Err(());
+                        };
+                        let location = self.location(slot, cell_x, cell_y, cell_z);
+                        let dx = location.x - x;
+                        let dz = location.z - z;
+                        candidates[i as usize * 6 + k as usize] = Candidate {
+                            slot,
+                            base_distance: dx * dx + dz * dz,
+                            location_y: location.y,
+                        };
+                    }
+                }
+                return Ok(());
+            }
             *candidates = self.candidate_cells(x, z, gy)?;
             return Ok(());
         }

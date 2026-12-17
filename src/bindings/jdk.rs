@@ -184,6 +184,14 @@ pub trait JavaBitSet {
     fn or(&self, other: JavaBitSet);
 }
 
+#[mocha_bind("java/util/Optional")]
+pub trait JavaOptional {
+    #[rename("isPresent")]
+    fn is_present(&self) -> bool;
+
+    fn get(&self) -> JvmObject;
+}
+
 #[mocha_bind(interface = "java/util/List")]
 pub trait JavaUtilList {
     fn size(&self) -> i32;

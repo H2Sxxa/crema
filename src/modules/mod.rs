@@ -6,6 +6,7 @@ pub mod aquifer;
 pub mod beardifier;
 pub mod biome;
 pub mod bitstorage;
+pub mod carver;
 pub mod compression;
 pub mod density_vm;
 pub mod lighting;
