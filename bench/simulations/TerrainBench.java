@@ -513,9 +513,11 @@ public final class TerrainBench {
         times[2] = (split - start) / 1_000_000.0;
 
         start = System.nanoTime();
+        // Production only redirects the compile inside `buildSurface`; carving
+        // still gives `topMaterial` the original rule and compiles it per call.
         GENERATE_CARVERS.invoke(
                 generator, chunk, Blender.empty(), noiseChunk, randomState,
-                biomeManager, null, effectiveMaterialRule);
+                biomeManager, null, materialRule);
         split = System.nanoTime();
         times[3] = (split - start) / 1_000_000.0;
 
