@@ -35,7 +35,7 @@
   "crema.config.tooltip.compression": "SIMD-accelerated zlib-rs engine for zero-copy region chunk and off-heap network packet compression.",
   "crema.config.tooltip.bitstorage": "SWAR bit-parallel unpacking, histogram palette counting/re-encoding, and top-down heightmap priming.",
   "crema.config.tooltip.meshing": "Native bitset flood-fill BFS for VisGraph resolution and fast-path empty section compilation.",
-  "crema.config.tooltip.occlusion": "AVX2 software Hierarchical-Z (Hi-Z) depth-buffer culling with frame caching to boost FPS at high render distances.",
+  "crema.config.tooltip.occlusion": "Compile-time opaque-brick masks with AVX2 exact-cube-projection Hierarchical-Z (Hi-Z) depth-buffer culling and frame caching to boost FPS at high render distances.",
   "crema.config.reset": "§eReset Defaults",
   "crema.config.tooltip.reset": "Restore all options to their defaults and save to config/crema.toml.",
   "crema.config.done": "§f§lDone"
