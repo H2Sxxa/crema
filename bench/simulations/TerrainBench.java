@@ -630,6 +630,11 @@ public final class TerrainBench {
             this.zoomSeed = zoomSeed;
         }
 
+        @Override
+        public BiomeManager withDifferentSource(BiomeResolver resolver) {
+            return new ZoomBiomeManager(resolver, zoomSeed);
+        }
+
         @SuppressWarnings("unchecked")
         @Override
         public Holder<Biome> getBiome(int x, int y, int z) {

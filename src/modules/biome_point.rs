@@ -453,6 +453,14 @@ fn get_or_create_point_plan(
     Ok(Some((key, plan)))
 }
 
+pub(crate) fn point_plan_key_for(
+    env: &mut JNIEnv<'_>,
+    source: &JObject<'_>,
+    sampler: &JObject<'_>,
+) -> Result<Option<u64>, NativeError> {
+    Ok(get_or_create_point_plan(env, source, sampler)?.map(|(key, _)| key))
+}
+
 fn find_point_plan_by_key(key: u64) -> Option<Arc<PointClimatePlan>> {
     if key == 0 {
         return None;

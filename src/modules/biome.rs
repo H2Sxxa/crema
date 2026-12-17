@@ -29,9 +29,26 @@ use crate::stats;
 
 const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
 static ENGINE_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
+const PREPARED_POINT_REGION_CAPACITY: usize = 8;
 
 pub use crate::modules::biome_point::PointBiomeResolver;
 pub use crate::modules::biome_quart::BiomeQuartCache;
+
+struct PreparedPointRegion {
+    plan_key: u64,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    resolver: GlobalRef,
+}
+
+thread_local! {
+    static PREPARED_POINT_REGIONS: RefCell<Vec<PreparedPointRegion>> =
+        const { RefCell::new(Vec::new()) };
+}
 
 /// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
 /// for O(1) zero-JNI, zero-allocation chunk biome lookup.
@@ -802,6 +819,65 @@ pub fn create_chunk_biome_resolver_object(
     }
 }
 
+fn get_prepared_point_region<'local>(
+    env: &mut JNIEnv<'local>,
+    source: &JObject<'_>,
+    sampler: &JObject<'_>,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+) -> Result<Option<JObject<'local>>, NativeError> {
+    let Some(plan_key) = crate::modules::biome_point::point_plan_key_for(env, source, sampler)?
+    else {
+        return Ok(None);
+    };
+    let cached = PREPARED_POINT_REGIONS.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|entry| {
+                entry.plan_key == plan_key
+                    && entry.min_x == min_x
+                    && entry.min_y == min_y
+                    && entry.min_z == min_z
+                    && entry.size_x == size_x
+                    && entry.size_y == size_y
+                    && entry.size_z == size_z
+            })
+            .map(|entry| entry.resolver.clone())
+    });
+    if let Some(resolver) = cached {
+        return Ok(Some(env.new_local_ref(resolver.as_obj())?));
+    }
+
+    let Some(region) = create_chunk_biome_resolver_native(
+        env, source, sampler, min_x, min_y, min_z, size_x, size_y, size_z,
+    )?
+    else {
+        return Ok(None);
+    };
+    let resolver = env.new_global_ref(&region)?;
+    PREPARED_POINT_REGIONS.with(|cell| {
+        let mut regions = cell.borrow_mut();
+        if regions.len() >= PREPARED_POINT_REGION_CAPACITY {
+            regions.remove(0);
+        }
+        regions.push(PreparedPointRegion {
+            plan_key,
+            min_x,
+            min_y,
+            min_z,
+            size_x,
+            size_y,
+            size_z,
+            resolver,
+        });
+    });
+    Ok(Some(region))
+}
+
 /// Builds the dense biome region resolver and precomputes the vanilla zoom fiddles
 /// into `fiddles_obj` in one native call.
 #[allow(clippy::too_many_arguments)]
@@ -835,7 +911,7 @@ pub fn prepare_point_biome_region_object(
             if source.is_null() || sampler.is_null() {
                 return Ok::<_, NativeError>(None);
             }
-            let Some(region) = create_chunk_biome_resolver_native(
+            let Some(region) = get_prepared_point_region(
                 &mut env, source, sampler, min_x, min_y, min_z, size_x, size_y, size_z,
             )?
             else {
