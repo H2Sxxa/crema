@@ -19,7 +19,7 @@ use crate::bindings::mixin::{
     Mc26DensityVolume, Mc26SamplerContext, Mixin, Redirect, Unique,
 };
 use crate::config::CremaConfig;
-use crate::modules::{aquifer, beardifier, biome, density_vm, noise};
+use crate::modules::{aquifer, beardifier, biome, biome_point, density_vm, noise};
 use crate::package::*;
 
 #[mocha_class(pkg!("mixin/mc26/AquiferMixin"))]
@@ -722,7 +722,8 @@ impl Mc26BiomeSourceMixin {
     ) {
         if CremaConfig::master_enabled() {
             if CremaConfig::biome_enabled() {
-                let resolver: JvmObject = biome::create_point_biome_resolver_object(self, sampler);
+                let resolver: JvmObject =
+                    biome_point::create_point_biome_resolver_object(self, sampler);
                 if resolver != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, resolver);
                 }

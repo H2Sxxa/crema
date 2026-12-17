@@ -9,4 +9,4 @@ in [docs/BENCHMARKS.md](../BENCHMARKS.md).
 - [2026-12-14](2026-12-14.md) — `doFill` and aquifer classification
 - [2026-12-15](2026-12-15.md) — Worldgen scheduler simulation and parity probe
 - [2026-12-16](2026-12-16.md) — Headless scheduler overhead and contention probe
-- [2026-12-17](2026-12-17.md) — `applyCarvingMask` aquifer batch parity and A/B
+- [2026-12-17](2026-12-17.md) — Carver aquifer batch and point-biome plan reuse parity, A/B, and profiling notes

@@ -1,11 +1,11 @@
 import io.github.h2sxxa.crema.core.CremaConfig;
 import io.github.h2sxxa.crema.core.CremaNative;
+import io.github.h2sxxa.crema.engine.BiomeNative;
 import io.github.h2sxxa.crema.engine.BiomeQuartCache;
 import io.github.h2sxxa.crema.engine.JvmAquiferFill;
 import io.github.h2sxxa.crema.engine.NoiseNative;
 import io.github.h2sxxa.crema.engine.SurfaceRuleNative;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -92,7 +92,6 @@ public final class TerrainBench {
     private static final Method DO_FILL;
     private static final Method BUILD_SURFACE;
     private static final Method GENERATE_CARVERS;
-    private static final Constructor<?> CREMA_POINT_RESOLVER;
 
     static {
         try {
@@ -123,16 +122,6 @@ public final class TerrainBench {
                     net.minecraft.server.level.WorldGenRegion.class,
                     MaterialRule.class);
             GENERATE_CARVERS.setAccessible(true);
-            Constructor<?> resolver = null;
-            try {
-                Class<?> resolverClass =
-                        Class.forName("io.github.h2sxxa.crema.engine.CremaPointBiomeResolver");
-                resolver = resolverClass.getConstructor(
-                        MultiNoiseBiomeSource.class, Climate.Sampler.class);
-            } catch (ReflectiveOperationException ignored) {
-                resolver = null;
-            }
-            CREMA_POINT_RESOLVER = resolver;
         } catch (ReflectiveOperationException error) {
             throw new ExceptionInInitializerError(error);
         }
@@ -289,9 +278,10 @@ public final class TerrainBench {
         Climate.Sampler sampler =
                 randomState.createClimateSampler(SamplerContext.EMPTY_UNCACHED);
         BiomeResolver vanilla = source.createResolver(sampler);
-        BiomeResolver crema = CREMA_POINT_RESOLVER == null
-                ? null
-                : (BiomeResolver) CREMA_POINT_RESOLVER.newInstance(source, sampler);
+        BiomeResolver crema = createCremaResolver(source, sampler);
+        if (crema == null) {
+            crema = source.createResolver(sampler);
+        }
         int warmup = 2000;
         int iterations = 200000;
         for (int i = 0; i < warmup; i++) {
@@ -476,7 +466,7 @@ public final class TerrainBench {
         NoiseBasedChunkGenerator generator =
                 new NoiseBasedChunkGenerator(biomeSource, holderOf(settings));
         BiomeResolver resolver;
-        if (nativeBiome && CREMA_POINT_RESOLVER != null) {
+        if (nativeBiome) {
             Climate.Sampler sampler =
                     randomState.createClimateSampler(SamplerContext.EMPTY_UNCACHED);
             resolver = new CountingPointBiomeResolver(delegateSource, sampler);
@@ -743,13 +733,11 @@ public final class TerrainBench {
         @Override
         public BiomeResolver createResolver(Climate.Sampler sampler) {
             BiomeResolver resolver;
-            if (nativeBiome && CREMA_POINT_RESOLVER != null) {
-                try {
-                    resolver = (BiomeResolver) CREMA_POINT_RESOLVER.newInstance(delegate, sampler);
-                } catch (ReflectiveOperationException error) {
-                    throw new IllegalStateException("Crema point biome resolver failed", error);
+            if (nativeBiome) {
+                resolver = createCremaResolver(delegate, sampler);
+                if (resolver != null) {
+                    return resolver;
                 }
-                return resolver;
             } else {
                 resolver = delegate.createResolver(sampler);
             }
@@ -989,6 +977,12 @@ public final class TerrainBench {
         return (sorted.length & 1) == 0
                 ? (sorted[middle - 1] + sorted[middle]) * 0.5
                 : sorted[middle];
+    }
+
+    private static BiomeResolver createCremaResolver(
+            MultiNoiseBiomeSource source, Climate.Sampler sampler) {
+        Object resolver = BiomeNative.create_point_biome_resolver_object(source, sampler);
+        return resolver instanceof BiomeResolver ? (BiomeResolver) resolver : null;
     }
 
     private static void bootstrap() throws Exception {

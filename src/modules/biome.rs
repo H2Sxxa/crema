@@ -8,7 +8,7 @@
 //! (zero `TargetPoint` allocations, zero `RTree` pointer chasing, zero per-query JNI).
 
 use std::cell::RefCell;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JValue};
@@ -24,14 +24,11 @@ use crate::bindings::mc::{
     McDensityBuffer, McDensitySamplerBound, McDensityVolume, McHolder, McMultiNoiseBiomeSource,
 };
 use crate::config::CremaModule;
-use crate::modules::density_vm::{self, CompiledDag};
 use crate::package::*;
 use crate::stats;
 
 const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
 static ENGINE_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
-const ENGINE_POINT_BIOME_RESOLVER: &str = pkg!("engine/CremaPointBiomeResolver");
-static ENGINE_POINT_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
 const ENGINE_BIOME_QUART_CACHE: &str = pkg!("engine/BiomeQuartCache");
 static ENGINE_BIOME_QUART_CACHE_CLASS: CachedClass = CachedClass::new();
 const BIOME_QUART_CACHE_SIZE: i32 = 4096;
@@ -39,6 +36,8 @@ const BIOME_ZOOM_CACHE_CELLS: i32 = 6 * 128 * 6;
 const BIOME_ZOOM_CACHE_DOUBLES: i32 = BIOME_ZOOM_CACHE_CELLS * 3;
 const BIOME_ZOOM_LCG_MULTIPLIER: i64 = 6_364_136_223_846_793_005;
 const BIOME_ZOOM_LCG_INCREMENT: i64 = 1_442_695_040_888_963_407;
+
+pub use crate::modules::biome_point::{PointBiomeResolver, PointLeafState};
 
 /// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
 /// for O(1) zero-JNI, zero-allocation chunk biome lookup.
@@ -57,6 +56,7 @@ pub struct ChunkBiomeResolver {
     size_y: i32,
     palette: mocha_jvm::Array<McHolder>,
     indices: mocha_jvm::Array<i32>,
+    leaves: mocha_jvm::Array<i32>,
 }
 
 #[mocha_class_impl]
@@ -69,6 +69,7 @@ impl ChunkBiomeResolver {
         size_y: i32,
         palette: mocha_jvm::Array<McHolder>,
         indices: mocha_jvm::Array<i32>,
+        leaves: mocha_jvm::Array<i32>,
     ) -> Self {
         Self {
             min_x,
@@ -78,6 +79,7 @@ impl ChunkBiomeResolver {
             size_y,
             palette,
             indices,
+            leaves,
         }
     }
 
@@ -87,76 +89,12 @@ impl ChunkBiomeResolver {
             ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y + (y - self.min_y);
         self.palette[self.indices[idx]]
     }
-}
 
-/// Pure-JVM `BiomeResolver` for carvers and other sparse point queries.
-///
-/// Each query enters native code once: the six climate samplers and the flat
-/// BVH are resolved there, with the Java sampler used only as a fallback.
-#[mocha_class(ENGINE_POINT_BIOME_RESOLVER, implements = [McBiomeResolver])]
-#[derive(Clone, Copy)]
-pub struct PointBiomeResolver {
-    source: McMultiNoiseBiomeSource,
-    sampler: McClimateSampler,
-}
-
-#[mocha_class_impl]
-impl PointBiomeResolver {
-    pub fn new(source: McMultiNoiseBiomeSource, sampler: McClimateSampler) -> Self {
-        Self { source, sampler }
-    }
-
-    #[rename("crema$createRegionResolver")]
-    pub fn create_region_resolver(
-        &self,
-        min_x: i32,
-        min_y: i32,
-        min_z: i32,
-        size_x: i32,
-        size_y: i32,
-        size_z: i32,
-    ) -> JvmObject {
-        crate::modules::biome::create_chunk_biome_resolver_object(
-            self.source,
-            self.sampler,
-            min_x,
-            min_y,
-            min_z,
-            size_x,
-            size_y,
-            size_z,
-        )
-    }
-
-    #[rename("crema$prepareRegion")]
-    pub fn prepare_region(
-        &self,
-        min_x: i32,
-        min_y: i32,
-        min_z: i32,
-        size_x: i32,
-        size_y: i32,
-        size_z: i32,
-        seed: i64,
-        fiddles: Array<f64>,
-    ) -> JvmObject {
-        crate::modules::biome::prepare_point_biome_region_object(
-            self.source,
-            self.sampler,
-            min_x,
-            min_y,
-            min_z,
-            size_x,
-            size_y,
-            size_z,
-            seed,
-            fiddles,
-        )
-    }
-
-    #[rename("getNoiseBiome")]
-    pub fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
-        crate::modules::biome::resolve_point_biome_object(self.source, self.sampler, x, y, z)
+    #[rename("crema$leafIndex")]
+    pub fn leaf_index(&self, x: i32, y: i32, z: i32) -> i32 {
+        let idx: i32 =
+            ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y + (y - self.min_y);
+        self.leaves[idx]
     }
 }
 
@@ -178,6 +116,7 @@ pub struct BiomeQuartCache {
     region_size_x: i32,
     region_size_y: i32,
     region_size_z: i32,
+    leaf_state: PointLeafState,
     keys: Array<i64>,
     values: Array<McHolder>,
     fiddles: Array<f64>,
@@ -201,6 +140,7 @@ impl BiomeQuartCache {
             region_size_x: 0,
             region_size_y: 0,
             region_size_z: 0,
+            leaf_state: JvmObject::null().cast::<PointLeafState>(),
             keys,
             values,
             fiddles,
@@ -235,9 +175,12 @@ impl BiomeQuartCache {
         self.zoom_ready = false;
         if resolver.is_instance::<PointBiomeResolver>() {
             let point: PointBiomeResolver = resolver.cast::<PointBiomeResolver>();
+            let leaf_state_obj: JvmObject = PointBiomeResolver::leaf_state_object(point);
             let cells: i32 = size_x * size_y * size_z;
             let mut region: JvmObject = JvmObject::null();
-            if cells > 0 && cells <= Self::ZOOM_MAX_CELLS {
+            if leaf_state_obj == JvmObject::null() {
+                region = JvmObject::null();
+            } else if cells > 0 && cells <= Self::ZOOM_MAX_CELLS {
                 region = PointBiomeResolver::prepare_region(
                     point,
                     min_x,
@@ -268,6 +211,7 @@ impl BiomeQuartCache {
                 self.region_size_x = size_x;
                 self.region_size_y = size_y;
                 self.region_size_z = size_z;
+                self.leaf_state = leaf_state_obj.cast::<PointLeafState>();
                 return;
             }
         }
@@ -353,6 +297,16 @@ impl BiomeQuartCache {
         let chosen_y: i32 = qy + ((best >> 1) & 1);
         let chosen_z: i32 = qz + (best & 1);
         let region: ChunkBiomeResolver = self.region_resolver.cast::<ChunkBiomeResolver>();
+        let leaf: i32 = region.leaf_index(chosen_x, chosen_y, chosen_z);
+        if leaf < 0 {
+            return McBiomeResolver::get_noise_biome(
+                self.region_owner,
+                chosen_x,
+                chosen_y,
+                chosen_z,
+            );
+        }
+        PointLeafState::set(self.leaf_state, leaf);
         region.get_noise_biome(chosen_x, chosen_y, chosen_z)
     }
 
@@ -367,6 +321,11 @@ impl BiomeQuartCache {
             && qz < self.region_min_z + self.region_size_z
         {
             let region: ChunkBiomeResolver = self.region_resolver.cast::<ChunkBiomeResolver>();
+            let leaf: i32 = region.leaf_index(qx, qy, qz);
+            if leaf < 0 {
+                return McBiomeResolver::get_noise_biome(resolver, qx, qy, qz);
+            }
+            PointLeafState::set(self.leaf_state, leaf);
             return region.get_noise_biome(qx, qy, qz);
         }
 
@@ -396,124 +355,6 @@ impl BiomeQuartCache {
         self.keys[index] = key;
         self.values[index] = value;
         value
-    }
-}
-
-struct PointClimatePlan {
-    source: GlobalRef,
-    sampler: GlobalRef,
-    bvh: Arc<FlatBiomeBvh>,
-    palette: GlobalRef,
-    dims: [Arc<CompiledDag>; 6],
-}
-
-thread_local! {
-    static POINT_CLIMATE_PLAN: RefCell<Option<Arc<PointClimatePlan>>> = const { RefCell::new(None) };
-}
-
-static POINT_CLIMATE_FALLBACK: [Once; 6] = [
-    Once::new(),
-    Once::new(),
-    Once::new(),
-    Once::new(),
-    Once::new(),
-    Once::new(),
-];
-
-fn build_point_climate_plan(
-    env: &mut JNIEnv<'_>,
-    source: &JObject<'_>,
-    sampler: &JObject<'_>,
-) -> Result<Option<PointClimatePlan>, NativeError> {
-    let param_list = McMultiNoiseBiomeSource::parameters(env, source)?;
-    if param_list.is_null() {
-        return Ok(None);
-    }
-    let Some((bvh, palette)) = get_or_compile_biome_bvh(env, &param_list)? else {
-        return Ok(None);
-    };
-
-    let bounds = [
-        McClimateSampler::temperature(env, sampler)?,
-        McClimateSampler::humidity(env, sampler)?,
-        McClimateSampler::continentalness(env, sampler)?,
-        McClimateSampler::erosion(env, sampler)?,
-        McClimateSampler::depth(env, sampler)?,
-        McClimateSampler::weirdness(env, sampler)?,
-    ];
-    let mut dims = Vec::with_capacity(6);
-    for (index, bound) in bounds.iter().enumerate() {
-        let bound_sampler = McDensitySamplerBound::sampler(env, bound)?;
-        let context = McDensitySamplerBound::context(env, bound)?;
-        let Some(dag) = density_vm::compile_point_kernel(env, &bound_sampler, &context)? else {
-            if crate::trace::enabled() {
-                POINT_CLIMATE_FALLBACK[index].call_once(|| {
-                    eprintln!("[crema] biome point climate dim {index} unavailable");
-                });
-            }
-            return Ok(None);
-        };
-        dims.push(dag);
-    }
-    let dims: [Arc<CompiledDag>; 6] = match dims.try_into() {
-        Ok(dims) => dims,
-        Err(_) => return Ok(None),
-    };
-
-    Ok(Some(PointClimatePlan {
-        source: env.new_global_ref(source)?,
-        sampler: env.new_global_ref(sampler)?,
-        bvh,
-        palette,
-        dims,
-    }))
-}
-
-fn get_point_climate_plan(
-    env: &mut JNIEnv<'_>,
-    source: &JObject<'_>,
-    sampler: &JObject<'_>,
-) -> Result<Option<Arc<PointClimatePlan>>, NativeError> {
-    if let Some(plan) = POINT_CLIMATE_PLAN.with(|cell| cell.borrow().clone()) {
-        if env.is_same_object(plan.source.as_obj(), source)?
-            && env.is_same_object(plan.sampler.as_obj(), sampler)?
-        {
-            return Ok(Some(plan));
-        }
-    }
-    if crate::trace::enabled() {
-        eprintln!("[crema] biome point climate plan rebuild");
-    }
-
-    let Some(plan) = build_point_climate_plan(env, source, sampler)? else {
-        return Ok(None);
-    };
-    let plan = Arc::new(plan);
-    POINT_CLIMATE_PLAN.with(|cell| *cell.borrow_mut() = Some(plan.clone()));
-    Ok(Some(plan))
-}
-
-fn fallback_point_biome<'local>(
-    env: &mut JNIEnv<'local>,
-    source: &JObject<'_>,
-    sampler: &JObject<'_>,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> Result<JObject<'local>, NativeError> {
-    let target = McClimateSampler::sample(env, sampler, x, y, z)?;
-    McMultiNoiseBiomeSource::get_noise_biome(env, source, &target)
-}
-
-#[inline]
-fn biome_avx2_enabled() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("avx2")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
     }
 }
 
@@ -611,7 +452,7 @@ unsafe fn node_child_dists_avx2(node: &FlatBvhNode, target: &[i32; 7]) -> [i64; 
 }
 
 #[inline(always)]
-fn quantize_coord(v: f32) -> i32 {
+pub(crate) fn quantize_coord(v: f32) -> i32 {
     // Matches `Climate.quantizeCoord(float)`: `(long)(v * 10000.0f)`, clamped to i32.
     let q = (v * 10000.0f32) as i64;
     q.clamp(i32::MIN as i64 / 4, i32::MAX as i64 / 4) as i32
@@ -654,20 +495,38 @@ impl FlatBiomeBvh {
     /// preserving exact vanilla `Climate$RTree` strict-`<` pruning and child traversal order.
     #[inline]
     pub fn search_point(&self, target: &[i32; 7], last_leaf: &mut usize, use_avx2: bool) -> i32 {
+        let (palette_idx, leaf_idx) = self.search_point_leaf(target, last_leaf, use_avx2);
+        *last_leaf = leaf_idx;
+        palette_idx
+    }
+
+    fn search_point_leaf(
+        &self,
+        target: &[i32; 7],
+        last_leaf: &mut usize,
+        use_avx2: bool,
+    ) -> (i32, usize) {
         if self.leaves.is_empty() {
-            return 0;
+            return (0, 0);
         }
         if self.root < 0 {
             let li = (!self.root) as usize;
             *last_leaf = li;
-            return self.leaves[li].palette_idx;
+            return (self.leaves[li].palette_idx, li);
         }
 
-        let mut best_leaf = (*last_leaf).min(self.leaves.len() - 1);
-        let mut best_dist = leaf_dist_sq(&self.leaves[best_leaf], target);
-        if best_dist == 0 {
-            return self.leaves[best_leaf].palette_idx;
-        }
+        let mut best_leaf = *last_leaf;
+        let mut best_dist = if best_leaf < self.leaves.len() {
+            let distance = leaf_dist_sq(&self.leaves[best_leaf], target);
+            if distance == 0 {
+                *last_leaf = best_leaf;
+                return (self.leaves[best_leaf].palette_idx, best_leaf);
+            }
+            distance
+        } else {
+            best_leaf = usize::MAX;
+            i64::MAX
+        };
 
         self.search_node(
             self.root as usize,
@@ -676,8 +535,11 @@ impl FlatBiomeBvh {
             &mut best_dist,
             use_avx2,
         );
+        if best_leaf == usize::MAX {
+            best_leaf = 0;
+        }
         *last_leaf = best_leaf;
-        self.leaves[best_leaf].palette_idx
+        (self.leaves[best_leaf].palette_idx, best_leaf)
     }
 
     fn search_node(
@@ -722,7 +584,12 @@ impl FlatBiomeBvh {
     }
 
     /// Resolves a batch of `count` 6D climate points into biome palette indices.
-    pub fn resolve_batch(&self, batch: &ClimateBatch<'_>, out_indices: &mut [i32]) {
+    pub fn resolve_batch(
+        &self,
+        batch: &ClimateBatch<'_>,
+        out_indices: &mut [i32],
+        out_leaves: &mut [i32],
+    ) {
         let ClimateBatch {
             temp,
             hum,
@@ -739,12 +606,13 @@ impl FlatBiomeBvh {
             .min(ero.len())
             .min(depth.len())
             .min(weird.len());
+        let n = n.min(out_leaves.len());
         #[cfg(target_arch = "x86_64")]
         let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
         #[cfg(not(target_arch = "x86_64"))]
         let use_avx2 = false;
 
-        let mut last_leaf = 0usize;
+        let mut last_leaf = usize::MAX;
         for i in 0..n {
             let target = [
                 quantize_coord(temp[i]),
@@ -755,7 +623,9 @@ impl FlatBiomeBvh {
                 quantize_coord(weird[i]),
                 0,
             ];
-            out_indices[i] = self.search_point(&target, &mut last_leaf, use_avx2);
+            let (palette_idx, leaf_idx) = self.search_point_leaf(&target, &mut last_leaf, use_avx2);
+            out_indices[i] = palette_idx;
+            out_leaves[i] = leaf_idx as i32;
         }
     }
 }
@@ -768,6 +638,7 @@ struct BiomeBatchScratch {
     d: Vec<f32>,
     w: Vec<f32>,
     indices: Vec<i32>,
+    leaves: Vec<i32>,
 }
 
 impl BiomeBatchScratch {
@@ -780,6 +651,7 @@ impl BiomeBatchScratch {
             d: Vec::with_capacity(2048),
             w: Vec::with_capacity(2048),
             indices: Vec::with_capacity(2048),
+            leaves: Vec::with_capacity(2048),
         }
     }
 
@@ -792,6 +664,7 @@ impl BiomeBatchScratch {
             self.d.resize(n, 0.0);
             self.w.resize(n, 0.0);
             self.indices.resize(n, 0);
+            self.leaves.resize(n, 0);
         }
     }
 }
@@ -949,7 +822,7 @@ impl BvhCompileState {
     }
 }
 
-fn get_or_compile_biome_bvh(
+pub(crate) fn get_or_compile_biome_bvh(
     env: &mut JNIEnv<'_>,
     param_list: &JObject<'_>,
 ) -> Result<Option<(Arc<FlatBiomeBvh>, GlobalRef)>, NativeError> {
@@ -1031,139 +904,6 @@ pub fn create_biome_quart_cache(ctx: &mut NativeContext) -> Result<JvmObject, Na
     Ok(JvmObject::from_local(cache))
 }
 
-#[mocha_native(class = pkg!("engine/BiomeNative"))]
-pub fn create_point_biome_resolver_object(
-    ctx: &mut NativeContext,
-    source_obj: JvmObject,
-    sampler_obj: JvmObject,
-) -> Result<JvmObject, NativeError> {
-    if !CremaModule::Biome.is_enabled() {
-        return Ok(JvmObject::null());
-    }
-    let mut env = ctx.env()?;
-    let result = source_obj.with_jobject(|source| {
-        sampler_obj.with_jobject(|sampler| {
-            if source.is_null() || sampler.is_null() {
-                return Ok::<_, NativeError>(JObject::null());
-            }
-            if get_point_climate_plan(&mut env, source, sampler)?.is_none() {
-                return Ok(JObject::null());
-            }
-            let resolver_cls = ENGINE_POINT_BIOME_RESOLVER_CLASS
-                .get(&mut env, ENGINE_POINT_BIOME_RESOLVER)?;
-            let resolver = env.new_object(
-                resolver_cls,
-                "(Lnet/minecraft/world/level/biome/MultiNoiseBiomeSource;Lnet/minecraft/world/level/biome/Climate$Sampler;)V",
-                &[JValue::Object(source), JValue::Object(sampler)],
-            )?;
-            Ok(resolver)
-        })
-    });
-
-    match result {
-        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
-        Ok(_) => Ok(JvmObject::null()),
-        Err(_) => {
-            if env.exception_check().unwrap_or(false) {
-                let _ = env.exception_clear();
-            }
-            Ok(JvmObject::null())
-        }
-    }
-}
-
-fn resolve_point_biome_native<'local>(
-    env: &mut JNIEnv<'local>,
-    source: &JObject<'_>,
-    sampler: &JObject<'_>,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> Result<Option<JObject<'local>>, NativeError> {
-    let Some(plan) = get_point_climate_plan(env, source, sampler)? else {
-        return Ok(None);
-    };
-
-    let block_x = x << 2;
-    let block_y = y << 2;
-    let block_z = z << 2;
-    let mut values = [0.0f32; 6];
-    for (index, dag) in plan.dims.iter().enumerate() {
-        let Some(value) = density_vm::eval_compiled_point(dag, block_x, block_y, block_z) else {
-            if crate::trace::enabled() {
-                POINT_CLIMATE_FALLBACK[index].call_once(|| {
-                    eprintln!("[crema] biome point climate dim {index} eval fallback");
-                });
-            }
-            return Ok(None);
-        };
-        values[index] = value;
-    }
-
-    let target = [
-        quantize_coord(values[0]),
-        quantize_coord(values[1]),
-        quantize_coord(values[2]),
-        quantize_coord(values[3]),
-        quantize_coord(values[4]),
-        quantize_coord(values[5]),
-        0,
-    ];
-    let mut last_leaf = 0usize;
-    let palette_idx = plan
-        .bvh
-        .search_point(&target, &mut last_leaf, biome_avx2_enabled());
-    let palette_arr = JObjectArray::from(env.new_local_ref(plan.palette.as_obj())?);
-    let holder = env.get_object_array_element(&palette_arr, palette_idx)?;
-    if holder.is_null() {
-        return Ok(None);
-    }
-    Ok(Some(holder))
-}
-
-/// One-boundary point query for the pure-JVM carver `BiomeResolver`.
-#[mocha_native(class = pkg!("engine/BiomeNative"))]
-pub fn resolve_point_biome_object(
-    ctx: &mut NativeContext,
-    source_obj: JvmObject,
-    sampler_obj: JvmObject,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> Result<JvmObject, NativeError> {
-    if !CremaModule::Biome.is_enabled() {
-        return Ok(JvmObject::null());
-    }
-    let mut env = ctx.env()?;
-    let resolved = source_obj.with_jobject(|source| {
-        sampler_obj.with_jobject(|sampler| {
-            if source.is_null() || sampler.is_null() {
-                return Ok::<_, NativeError>(JObject::null());
-            }
-            match resolve_point_biome_native(&mut env, source, sampler, x, y, z) {
-                Ok(Some(obj)) => Ok(obj),
-                Ok(None) => fallback_point_biome(&mut env, source, sampler, x, y, z),
-                Err(_) => {
-                    if env.exception_check().unwrap_or(false) {
-                        let _ = env.exception_clear();
-                    }
-                    fallback_point_biome(&mut env, source, sampler, x, y, z)
-                }
-            }
-        })
-    });
-
-    match resolved {
-        Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
-        _ => {
-            if env.exception_check().unwrap_or(false) {
-                let _ = env.exception_clear();
-            }
-            Ok(JvmObject::null())
-        }
-    }
-}
-
 fn create_chunk_biome_resolver_native<'local>(
     env: &mut JNIEnv<'local>,
     source: &JObject<'_>,
@@ -1230,8 +970,8 @@ fn create_chunk_biome_resolver_native<'local>(
 
     // Reuse thread-local scratch buffers (zero Rust heap allocations per chunk)
     // and solve all 6D biome lookups in one AVX2 flat-BVH batch.
-    let j_indices: JIntArray<'_> =
-        BIOME_SCRATCH.with(|cell| -> Result<JIntArray<'_>, NativeError> {
+    let (j_indices, j_leaves): (JIntArray<'_>, JIntArray<'_>) =
+        BIOME_SCRATCH.with(|cell| -> Result<_, NativeError> {
             let mut sc = cell.borrow_mut();
             sc.resize(total);
             let BiomeBatchScratch {
@@ -1242,6 +982,7 @@ fn create_chunk_biome_resolver_native<'local>(
                 d,
                 w,
                 indices,
+                leaves,
             } = &mut *sc;
             for (arr, dst) in [
                 (&arr_t, t.as_mut_slice()),
@@ -1266,16 +1007,19 @@ fn create_chunk_biome_resolver_native<'local>(
                     &w[..total],
                 ),
                 &mut indices[..total],
+                &mut leaves[..total],
             );
             let arr: JIntArray<'_> = env.new_int_array(total as i32)?;
             env.set_int_array_region(&arr, 0, &indices[..total])?;
-            Ok(arr)
+            let leaf_arr: JIntArray<'_> = env.new_int_array(total as i32)?;
+            env.set_int_array_region(&leaf_arr, 0, &leaves[..total])?;
+            Ok((arr, leaf_arr))
         })?;
 
     let resolver_cls = ENGINE_BIOME_RESOLVER_CLASS.get(env, ENGINE_BIOME_RESOLVER)?;
     let resolver = env.new_object(
         resolver_cls,
-        "(IIIII[Lnet/minecraft/core/Holder;[I)V",
+        "(IIIII[Lnet/minecraft/core/Holder;[I[I)V",
         &[
             JValue::Int(min_x),
             JValue::Int(min_y),
@@ -1284,6 +1028,7 @@ fn create_chunk_biome_resolver_native<'local>(
             JValue::Int(size_y),
             JValue::Object(palette_arr_ref.as_obj()),
             JValue::Object(&j_indices),
+            JValue::Object(&j_leaves),
         ],
     )?;
 
