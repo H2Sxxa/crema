@@ -1,11 +1,17 @@
 {
   "crema.config.title": "§6§lCREMA §r§f原生性能引擎",
-  "crema.config.env": "MC %s  ·  配置档 %s  ·  %s",
-  "crema.config.stats": "§a⚡ %s  §7· 噪声 %s · 光照 %s · 压缩 %s · 位 %s · 网格 %s",
+  "crema.config.nav.title": "CREMA",
+  "crema.config.nav.subtitle": "原生性能引擎",
+  "crema.config.category.general": "通用",
+  "crema.config.category.worldgen": "世界生成",
+  "crema.config.category.rendering": "渲染",
+  "crema.config.category.storage": "存储",
+  "crema.config.env": "MC %s  ·  %s  ·  %s",
+  "crema.config.stats": "⚡ %s  ·  噪声 %s · 光照 %s · 压缩 %s · 位 %s · 网格 %s",
   "crema.config.section.core": "§6核心",
   "crema.config.section.modules": "§6加速模块",
-  "crema.config.on": "§a● 开启",
-  "crema.config.off": "§c○ 关闭",
+  "crema.config.on": "● 开启",
+  "crema.config.off": "○ 关闭",
   "crema.config.option": "%s: %s",
   "crema.config.module.master": "总开关",
   "crema.config.module.dynamic_mixin": "启动注入（需重启）",
@@ -27,7 +33,7 @@
   "crema.config.tooltip.bitstorage": "基于 SWAR 位并行算法加速调色板位存储解包、直方图计数/重编码与自顶向下高度图预热。",
   "crema.config.tooltip.meshing": "基于位图洪泛填充 BFS 的原生 VisGraph 求解，以及空区块段的快速编译通道。",
   "crema.config.tooltip.occlusion": "基于编译期不透明砖块掩码与 AVX2 精确立方体投影层次深度缓冲（Hi-Z）的远景区块遮挡剔除，带帧间缓存，提升中远视距帧率。",
-  "crema.config.reset": "§e恢复默认",
+  "crema.config.reset": "恢复默认",
   "crema.config.tooltip.reset": "将全部选项恢复为默认配置并保存到 config/crema.toml。",
-  "crema.config.done": "§f§l完成"
+  "crema.config.done": "完成"
 }

@@ -90,9 +90,9 @@ pub(crate) struct GuiBatch<'local> {
 impl<'local> GuiBatch<'local> {
     pub(crate) fn new(gui_kind: i32, font: JObject<'local>) -> Self {
         let txn = match gui_kind {
-            GUI_FABRIC_121 => GuiTxn::Fabric(FabricGuiTxn::with_capacity(128, 32)),
-            GUI_MC26 => GuiTxn::Mc26(Mc26GuiTxn::with_capacity(128, 32)),
-            _ => GuiTxn::Mojmap(MojmapGuiTxn::with_capacity(128, 32)),
+            GUI_FABRIC_121 => GuiTxn::Fabric(FabricGuiTxn::with_capacity(2048, 32)),
+            GUI_MC26 => GuiTxn::Mc26(Mc26GuiTxn::with_capacity(2048, 32)),
+            _ => GuiTxn::Mojmap(MojmapGuiTxn::with_capacity(2048, 32)),
         };
         Self { font, txn }
     }

@@ -1,11 +1,17 @@
 {
   "crema.config.title": "§6§lCREMA §r§fPerformance Engine",
-  "crema.config.env": "MC %s  ·  Profile %s  ·  %s",
-  "crema.config.stats": "§a⚡ %s  §7· N %s · L %s · Z %s · B %s · M %s",
+  "crema.config.nav.title": "CREMA",
+  "crema.config.nav.subtitle": "Performance Engine",
+  "crema.config.category.general": "General",
+  "crema.config.category.worldgen": "Worldgen",
+  "crema.config.category.rendering": "Rendering",
+  "crema.config.category.storage": "Storage",
+  "crema.config.env": "MC %s  ·  %s  ·  %s",
+  "crema.config.stats": "⚡ %s  ·  N %s · L %s · Z %s · B %s · M %s",
   "crema.config.section.core": "§6Core",
   "crema.config.section.modules": "§6Acceleration Modules",
-  "crema.config.on": "§a● ON",
-  "crema.config.off": "§c○ OFF",
+  "crema.config.on": "● Enabled",
+  "crema.config.off": "○ Disabled",
   "crema.config.option": "%s: %s",
   "crema.config.module.master": "Master",
   "crema.config.module.dynamic_mixin": "Startup Mixin (Restart)",
@@ -27,7 +33,7 @@
   "crema.config.tooltip.bitstorage": "SWAR bit-parallel unpacking, histogram palette counting/re-encoding, and top-down heightmap priming.",
   "crema.config.tooltip.meshing": "Native bitset flood-fill BFS for VisGraph resolution and fast-path empty section compilation.",
   "crema.config.tooltip.occlusion": "Compile-time opaque-brick masks with AVX2 exact-cube-projection Hierarchical-Z (Hi-Z) depth-buffer culling and frame caching to boost FPS at high render distances.",
-  "crema.config.reset": "§eReset Defaults",
+  "crema.config.reset": "Reset Defaults",
   "crema.config.tooltip.reset": "Restore all options to their defaults and save to config/crema.toml.",
-  "crema.config.done": "§f§lDone"
+  "crema.config.done": "Done"
 }
