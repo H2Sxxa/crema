@@ -55,6 +55,9 @@ pub trait McDensitySamplerBound {
 
     #[rename("sampleVolume")]
     fn sample_volume(&self, buf: McDensityBuffer, vol: McDensityVolume);
+
+    #[rename("sampleValue")]
+    fn sample_value(&self, x: i32, y: i32, z: i32) -> f32;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/Beardifier")]
@@ -271,6 +274,12 @@ pub trait McSharedConstants {
 
     #[field("DEBUG_DISABLE_FLUID_GENERATION")]
     fn debug_disable_fluid_generation() -> bool;
+
+    #[field("DEBUG_DISABLE_ORE_VEINS")]
+    fn debug_disable_ore_veins() -> bool;
+
+    #[field("DEBUG_ORE_VEINS")]
+    fn debug_ore_veins() -> bool;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/NoiseChunk")]

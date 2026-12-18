@@ -11,6 +11,7 @@ use mocha_jvm::{
     mocha_native,
 };
 
+use crate::bindings::jdk::JavaDouble;
 use crate::bindings::mc::{McBiomeResolver, McHolder};
 use crate::modules::biome::ChunkBiomeResolver;
 use crate::modules::biome_point::{PointBiomeResolver, PointLeafState};
@@ -168,9 +169,9 @@ impl BiomeQuartCache {
         {
             return null_holder;
         }
-        let fx: f64 = (jx & 3) as f64 / 4.0;
-        let fy: f64 = (jy & 3) as f64 / 4.0;
-        let fz: f64 = (jz & 3) as f64 / 4.0;
+        let fx: f64 = (jx & 3) as f64 * 0.25;
+        let fy: f64 = (jy & 3) as f64 * 0.25;
+        let fz: f64 = (jz & 3) as f64 * 0.25;
         let fxm1: f64 = fx - 1.0;
         let fym1: f64 = fy - 1.0;
         let fzm1: f64 = fz - 1.0;
@@ -183,42 +184,77 @@ impl BiomeQuartCache {
             + (qy - self.region_min_y);
         let fiddles_base: i32 = base * 3;
         let fiddles: Array<f64> = self.fiddles;
-        let mut best: i32 = 0;
-        let mut best_distance: f64 = 64.0;
-        let mut i: i32 = 0;
-        while i < 8 {
-            let mut dx: f64 = fx;
-            let mut dy: f64 = fy;
-            let mut dz: f64 = fz;
-            let mut offset: i32 = fiddles_base;
-            if (i & 4) != 0 {
-                dx = fxm1;
-                offset = offset + stride_x;
-            }
-            if (i & 2) != 0 {
-                dy = fym1;
-                offset = offset + stride_y;
-            }
-            if (i & 1) != 0 {
-                dz = fzm1;
-                offset = offset + stride_z;
-            }
-            let f1: f64 = fiddles[offset];
-            let f2: f64 = fiddles[offset + 1];
-            let f3: f64 = fiddles[offset + 2];
-            let dz_term: f64 = dz + f3;
-            let dy_term: f64 = dy + f2;
-            let dx_term: f64 = dx + f1;
-            let distance: f64 = dz_term * dz_term + dy_term * dy_term + dx_term * dx_term;
-            if distance < best_distance {
-                best_distance = distance;
-                best = i;
-            }
-            i = i + 1;
-        }
-        let chosen_x: i32 = qx + ((best >> 2) & 1);
-        let chosen_y: i32 = qy + ((best >> 1) & 1);
-        let chosen_z: i32 = qz + (best & 1);
+        let o0: i32 = fiddles_base;
+        let o1: i32 = o0 + stride_z;
+        let o2: i32 = o0 + stride_y;
+        let o3: i32 = o2 + stride_z;
+        let o4: i32 = o0 + stride_x;
+        let o5: i32 = o4 + stride_z;
+        let o6: i32 = o4 + stride_y;
+        let o7: i32 = o6 + stride_z;
+        // Fiddles stay in [-0.45, 0.45] and corner offsets in [0, 0.75], so
+        // every squared distance is below 64 and corner 0 is a valid initial
+        // best. Finite non-negative doubles are ordered by their raw long
+        // bits, so `(bits - best_bits) >> 63` is an all-ones mask exactly when
+        // `bits < best_bits`; this keeps the strict `<` tie-breaking branchless.
+        let t0z: f64 = fz + fiddles[o0 + 2];
+        let t0y: f64 = fy + fiddles[o0 + 1];
+        let t0x: f64 = fx + fiddles[o0];
+        let mut best_bits: i64 =
+            JavaDouble::double_to_raw_long_bits((t0z * t0z + t0y * t0y) + t0x * t0x);
+        let mut best: i64 = 0;
+        let t1z: f64 = fzm1 + fiddles[o1 + 2];
+        let t1y: f64 = fy + fiddles[o1 + 1];
+        let t1x: f64 = fx + fiddles[o1];
+        let bits1: i64 = JavaDouble::double_to_raw_long_bits((t1z * t1z + t1y * t1y) + t1x * t1x);
+        let mask1: i64 = (bits1 - best_bits) >> 63;
+        best_bits = best_bits ^ ((best_bits ^ bits1) & mask1);
+        best = best ^ ((best ^ 1i64) & mask1);
+        let t2z: f64 = fz + fiddles[o2 + 2];
+        let t2y: f64 = fym1 + fiddles[o2 + 1];
+        let t2x: f64 = fx + fiddles[o2];
+        let bits2: i64 = JavaDouble::double_to_raw_long_bits((t2z * t2z + t2y * t2y) + t2x * t2x);
+        let mask2: i64 = (bits2 - best_bits) >> 63;
+        best_bits = best_bits ^ ((best_bits ^ bits2) & mask2);
+        best = best ^ ((best ^ 2i64) & mask2);
+        let t3z: f64 = fzm1 + fiddles[o3 + 2];
+        let t3y: f64 = fym1 + fiddles[o3 + 1];
+        let t3x: f64 = fx + fiddles[o3];
+        let bits3: i64 = JavaDouble::double_to_raw_long_bits((t3z * t3z + t3y * t3y) + t3x * t3x);
+        let mask3: i64 = (bits3 - best_bits) >> 63;
+        best_bits = best_bits ^ ((best_bits ^ bits3) & mask3);
+        best = best ^ ((best ^ 3i64) & mask3);
+        let t4z: f64 = fz + fiddles[o4 + 2];
+        let t4y: f64 = fy + fiddles[o4 + 1];
+        let t4x: f64 = fxm1 + fiddles[o4];
+        let bits4: i64 = JavaDouble::double_to_raw_long_bits((t4z * t4z + t4y * t4y) + t4x * t4x);
+        let mask4: i64 = (bits4 - best_bits) >> 63;
+        best_bits = best_bits ^ ((best_bits ^ bits4) & mask4);
+        best = best ^ ((best ^ 4i64) & mask4);
+        let t5z: f64 = fzm1 + fiddles[o5 + 2];
+        let t5y: f64 = fy + fiddles[o5 + 1];
+        let t5x: f64 = fxm1 + fiddles[o5];
+        let bits5: i64 = JavaDouble::double_to_raw_long_bits((t5z * t5z + t5y * t5y) + t5x * t5x);
+        let mask5: i64 = (bits5 - best_bits) >> 63;
+        best_bits = best_bits ^ ((best_bits ^ bits5) & mask5);
+        best = best ^ ((best ^ 5i64) & mask5);
+        let t6z: f64 = fz + fiddles[o6 + 2];
+        let t6y: f64 = fym1 + fiddles[o6 + 1];
+        let t6x: f64 = fxm1 + fiddles[o6];
+        let bits6: i64 = JavaDouble::double_to_raw_long_bits((t6z * t6z + t6y * t6y) + t6x * t6x);
+        let mask6: i64 = (bits6 - best_bits) >> 63;
+        best_bits = best_bits ^ ((best_bits ^ bits6) & mask6);
+        best = best ^ ((best ^ 6i64) & mask6);
+        let t7z: f64 = fzm1 + fiddles[o7 + 2];
+        let t7y: f64 = fym1 + fiddles[o7 + 1];
+        let t7x: f64 = fxm1 + fiddles[o7];
+        let bits7: i64 = JavaDouble::double_to_raw_long_bits((t7z * t7z + t7y * t7y) + t7x * t7x);
+        let mask7: i64 = (bits7 - best_bits) >> 63;
+        best = best ^ ((best ^ 7i64) & mask7);
+        let best_i: i32 = best as i32;
+        let chosen_x: i32 = qx + ((best_i >> 2) & 1);
+        let chosen_y: i32 = qy + ((best_i >> 1) & 1);
+        let chosen_z: i32 = qz + (best_i & 1);
         let region: ChunkBiomeResolver = self.region_resolver.cast::<ChunkBiomeResolver>();
         let leaf: i32 = region.leaf_index(chosen_x, chosen_y, chosen_z);
         if leaf < 0 {

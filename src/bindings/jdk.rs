@@ -373,6 +373,12 @@ pub trait JavaMath {
     fn max(x: i32, y: i32) -> i32;
 }
 
+#[mocha_bind("java/lang/Double")]
+pub trait JavaDouble {
+    #[rename("doubleToRawLongBits")]
+    fn double_to_raw_long_bits(value: f64) -> i64;
+}
+
 /// Creates a `java.lang.reflect.Proxy` implementing `interface_binary_name`
 /// (e.g. `"com.terraformersmc.modmenu.api.ConfigScreenFactory"`) backed by a
 /// zero-arg `InvocationHandler` class (`handler_internal_name`).

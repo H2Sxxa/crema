@@ -2,8 +2,8 @@
 
 use mocha_jvm::mocha_bind;
 
-use super::mc::McBlockState;
-use super::mc_worldgen::McHolder;
+use super::mc::{McBlockState, McDensityVolume};
+use super::mc_worldgen::{McDensityFunction, McDensitySamplerSet, McHolder};
 use super::mixin::JavaList;
 
 #[mocha_bind(interface = "net/minecraft/world/level/levelgen/material/rule/RuleEvaluator")]
@@ -65,6 +65,12 @@ pub trait McMaterialRuleContext {
 
     #[rename("getOrCreateRandomFactory")]
     fn get_or_create_random_factory(&self, id: McIdentifier) -> McSurfaceRandomFactory;
+
+    #[field("densitySamplers")]
+    fn density_samplers(&self) -> McDensitySamplerSet;
+
+    #[field("expectedVolume")]
+    fn expected_volume(&self) -> McDensityVolume;
 }
 
 #[mocha_bind(interface = "net/minecraft/world/level/levelgen/material/rule/MaterialRule")]
@@ -72,9 +78,7 @@ pub trait McMaterialRule {
     fn compile(&self, context: McMaterialRuleContext) -> McRuleEvaluator;
 }
 
-#[mocha_bind(
-    interface = "net/minecraft/world/level/levelgen/material/condition/MaterialCondition"
-)]
+#[mocha_bind(interface = "net/minecraft/world/level/levelgen/material/condition/MaterialCondition")]
 pub trait McMaterialCondition {
     fn compile(&self, context: McMaterialRuleContext) -> McConditionEvaluator;
 }
@@ -97,6 +101,28 @@ pub trait McConditionRule {
 pub trait McBlockRule {
     #[rename("resultState")]
     fn result_state(&self) -> McBlockState;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/material/rule/OreVeinRule")]
+pub trait McOreVeinRule {
+    #[rename("oreBlock")]
+    fn ore_block(&self) -> McBlockState;
+
+    #[rename("rawOreBlock")]
+    fn raw_ore_block(&self) -> McBlockState;
+
+    #[rename("fillerBlock")]
+    fn filler_block(&self) -> McBlockState;
+
+    #[rename("rawOreChance")]
+    fn raw_ore_chance(&self) -> f32;
+
+    fn density(&self) -> McDensityFunction;
+
+    fn richness(&self) -> McDensityFunction;
+
+    #[rename("fillerGap")]
+    fn filler_gap(&self) -> McDensityFunction;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/material/rule/MaterialRule$HolderHolder")]
@@ -209,7 +235,10 @@ pub trait McSteepCondition {}
 pub trait McResourceKey {}
 
 #[mocha_bind("net/minecraft/resources/Identifier")]
-pub trait McIdentifier {}
+pub trait McIdentifier {
+    #[rename("withDefaultNamespace")]
+    fn with_default_namespace(name: String) -> McIdentifier;
+}
 
 #[mocha_bind(interface = "net/minecraft/world/level/levelgen/VerticalAnchor")]
 pub trait McVerticalAnchor {}

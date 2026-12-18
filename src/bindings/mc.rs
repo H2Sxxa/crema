@@ -445,6 +445,9 @@ pub trait McDensityVolume {
     fn get_step_y(&self) -> i32;
     #[rename("stepBlockZ")]
     fn get_step_z(&self) -> i32;
+
+    #[rename("size")]
+    fn size(&self) -> i32;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/synth/PerlinNoise")]

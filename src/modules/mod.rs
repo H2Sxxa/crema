@@ -17,3 +17,5 @@ pub mod noise;
 pub mod occlusion;
 pub mod scheduler;
 pub mod surface;
+pub(crate) mod surface_compile;
+mod surface_ore;

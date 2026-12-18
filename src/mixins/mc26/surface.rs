@@ -204,7 +204,7 @@ impl Mc26MaterialSystemMixin {
     ) -> McRuleEvaluator {
         if CremaConfig::master_enabled() && CremaConfig::noise_enabled() {
             let evaluator: JvmObject =
-                crate::modules::surface::compile_surface_rule_object(rule, context);
+                crate::modules::surface_compile::compile_surface_rule_object(rule, context);
             if evaluator != JvmObject::null() {
                 return evaluator.cast::<McRuleEvaluator>();
             }
