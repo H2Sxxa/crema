@@ -7,7 +7,7 @@ use crate::bindings::mc::{
     McBiomeManager, McBiomeResolver, McBlock, McBlockState, McChunkAccess, McClimateSampler,
     McDensityBuffer, McDensitySampler, McDensitySamplerBound, McDensityVolume, McFluidState,
     McHeightmap, McHeightmapTypes, McInterpolatedSampler, McMutableBlockPos, McPerlinNoise,
-    McSamplerContext, McScopedDensityBuffer, McSmearedPerlinNoise,
+    McSamplerContext, McScopedDensityBuffer, McSmearedPerlinNoise, McWorldGenRegion,
 };
 use crate::bindings::mc_worldgen::{
     McAquifer, McBlocks, McDensityFunction, McDensitySamplerSet, McHolder,
@@ -786,24 +786,28 @@ impl Mc26BiomeManagerMixin {
         require: 0,
     })]
     pub fn crema_zoom_biome(&self, x: i32, y: i32, z: i32, cir: CallbackInfoReturnable) {
-        if CremaConfig::master_enabled() && CremaConfig::biome_enabled() {
-            let resolver: JvmObject = McBiomeManager::noise_biome_source(self);
-            if resolver.is_instance::<biome::PointBiomeResolver>() {
-                if self.biome_cache == JvmObject::null() {
-                    self.biome_cache = biome::BiomeQuartCache::create();
-                }
-                let cache: biome::BiomeQuartCache =
-                    self.biome_cache.cast::<biome::BiomeQuartCache>();
-                if cache.needs_prepare() {
-                    let seed: i64 = McBiomeManager::biome_zoom_seed(self);
-                    cache.prepare_region(resolver, seed, x >> 4, z >> 4, -32, 6, 128, 6);
-                }
-                let holder: McHolder = cache.resolve_zoomed(x, y, z);
-                let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
-                if holder != null_holder {
-                    CallbackInfoReturnable::set_return_value(cir, holder);
-                }
+        if self.biome_cache == JvmObject::null() {
+            if !CremaConfig::master_enabled() || !CremaConfig::biome_enabled() {
+                return;
             }
+            let mut resolver: JvmObject = McBiomeManager::noise_biome_source(self);
+            if resolver.is_instance::<McWorldGenRegion>() {
+                let region: McWorldGenRegion = resolver.cast::<McWorldGenRegion>();
+                resolver = McWorldGenRegion::uncached_biome_resolver(region);
+            }
+            if !resolver.is_instance::<biome::PointBiomeResolver>() {
+                return;
+            }
+            self.biome_cache = biome::BiomeQuartCache::create();
+            let cache: biome::BiomeQuartCache = self.biome_cache.cast::<biome::BiomeQuartCache>();
+            let seed: i64 = McBiomeManager::biome_zoom_seed(self);
+            cache.prepare_region(resolver, seed, x >> 4, z >> 4, -32, 6, 128, 6);
+        }
+        let cache: biome::BiomeQuartCache = self.biome_cache.cast::<biome::BiomeQuartCache>();
+        let holder: McHolder = cache.resolve_zoomed(x, y, z);
+        let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
+        if holder != null_holder {
+            CallbackInfoReturnable::set_return_value(cir, holder);
         }
     }
 
@@ -822,13 +826,29 @@ impl Mc26BiomeManagerMixin {
         y: i32,
         z: i32,
     ) -> McHolder {
-        if CremaConfig::master_enabled() && CremaConfig::biome_enabled() {
-            if self.biome_cache != JvmObject::null() {
-                let cache: biome::BiomeQuartCache =
-                    self.biome_cache.cast::<biome::BiomeQuartCache>();
-                return cache.resolve(resolver, x, y, z);
-            }
+        if self.biome_cache != JvmObject::null() {
+            let cache: biome::BiomeQuartCache = self.biome_cache.cast::<biome::BiomeQuartCache>();
+            return cache.resolve(resolver, x, y, z);
         }
         McBiomeResolver::get_noise_biome(resolver, x, y, z)
+    }
+}
+
+#[mocha_class(pkg!("mixin/mc26/WorldGenRegionMixin"))]
+#[annotate(Mixin {
+    targets: &["net.minecraft.server.level.WorldGenRegion"]
+})]
+pub struct Mc26WorldGenRegionMixin;
+
+#[mocha_class_impl]
+impl Mc26WorldGenRegionMixin {
+    pub fn new() -> Self {
+        Self
+    }
+
+    #[annotate(Unique)]
+    #[rename("crema$uncachedBiomeResolver")]
+    pub fn crema_uncached_biome_resolver(&self) -> McBiomeResolver {
+        McWorldGenRegion::uncached_biome_resolver_field(self)
     }
 }

@@ -45,7 +45,6 @@ pub struct BiomeQuartCache {
     values: Array<McHolder>,
     fiddles: Array<f64>,
     zoom_ready: bool,
-    prepared: bool,
 }
 
 #[mocha_class_impl]
@@ -69,16 +68,11 @@ impl BiomeQuartCache {
             values,
             fiddles,
             zoom_ready: false,
-            prepared: false,
         }
     }
 
     pub fn create() -> JvmObject {
         crate::modules::biome_quart::create_biome_quart_cache()
-    }
-
-    pub fn needs_prepare(&self) -> bool {
-        !self.prepared
     }
 
     pub fn prepare_region(
@@ -94,8 +88,6 @@ impl BiomeQuartCache {
     ) {
         let min_x: i32 = ((chunk_x << 4) - 2) >> 2;
         let min_z: i32 = ((chunk_z << 4) - 2) >> 2;
-        // Mark prepared even on fallback so a non-Crema resolver never retries per block.
-        self.prepared = true;
         self.zoom_ready = false;
         if resolver.is_instance::<PointBiomeResolver>() {
             let point: PointBiomeResolver = resolver.cast::<PointBiomeResolver>();
@@ -289,13 +281,16 @@ impl BiomeQuartCache {
         }
 
         if self.resolver != resolver {
-            self.resolver = resolver;
-            let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
-            let mut index: i32 = 0;
-            while index < Self::CACHE_SIZE {
-                self.values[index] = null_holder;
-                index = index + 1;
+            let null_resolver: McBiomeResolver = JvmObject::null().cast::<McBiomeResolver>();
+            if self.resolver != null_resolver {
+                let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
+                let mut index: i32 = 0;
+                while index < Self::CACHE_SIZE {
+                    self.values[index] = null_holder;
+                    index = index + 1;
+                }
             }
+            self.resolver = resolver;
         }
 
         let key: i64 = ((qx as i64 & 16777215i64) << 40)

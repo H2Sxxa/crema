@@ -25,6 +25,7 @@
     "mc26.InterpolatedSamplerMixin",
     "mc26.MultiNoiseBiomeSourceMixin",
     "mc26.BiomeManagerMixin",
+    "mc26.WorldGenRegionMixin",
     "mc26.MaterialSystemColumnMixin",
     "mc26.MaterialSystemMixin",
     "mc26.LightSourceScanMixin",

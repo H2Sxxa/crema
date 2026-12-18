@@ -44,6 +44,12 @@ pub struct Mc26MaterialSystemColumnMixin {
     #[annotate(Unique)]
     #[rename("crema$protoChunk")]
     proto_chunk: bool,
+    #[annotate(Unique)]
+    #[rename("crema$configChecked")]
+    config_checked: bool,
+    #[annotate(Unique)]
+    #[rename("crema$fastEnabled")]
+    fast_enabled: bool,
 }
 
 #[mocha_class_impl]
@@ -59,6 +65,8 @@ impl Mc26MaterialSystemColumnMixin {
             heightmaps_prepared: false,
             proto_checked: false,
             proto_chunk: false,
+            config_checked: false,
+            fast_enabled: false,
         }
     }
 
@@ -69,7 +77,11 @@ impl Mc26MaterialSystemColumnMixin {
         require: 0,
     })]
     pub fn crema_skip_unchanged_block(&self, y: i32, state: McBlockState, ci: CallbackInfo) {
-        if CremaConfig::master_enabled() && CremaConfig::noise_enabled() {
+        if !self.config_checked {
+            self.config_checked = true;
+            self.fast_enabled = CremaConfig::master_enabled() && CremaConfig::noise_enabled();
+        }
+        if self.fast_enabled {
             if !self.heightmaps_prepared {
                 // Let the first write prime vanilla's final heightmaps before skipping.
                 self.heightmaps_prepared = true;
@@ -102,7 +114,11 @@ impl Mc26MaterialSystemColumnMixin {
         require: 0,
     })]
     pub fn crema_set_block_fluid_empty(&self, fluid: McFluidState) -> bool {
-        if CremaConfig::master_enabled() && CremaConfig::noise_enabled() {
+        if !self.config_checked {
+            self.config_checked = true;
+            self.fast_enabled = CremaConfig::master_enabled() && CremaConfig::noise_enabled();
+        }
+        if self.fast_enabled {
             let empty: McFluidState = McFluid::default_fluid_state(McFluids::empty());
             if fluid == empty {
                 return true;
@@ -124,7 +140,11 @@ impl Mc26MaterialSystemColumnMixin {
         chunk: McChunkAccess,
         pos: McBlockPos,
     ) -> McBlockState {
-        if CremaConfig::master_enabled() && CremaConfig::noise_enabled() {
+        if !self.config_checked {
+            self.config_checked = true;
+            self.fast_enabled = CremaConfig::master_enabled() && CremaConfig::noise_enabled();
+        }
+        if self.fast_enabled {
             if !self.proto_checked {
                 self.proto_checked = true;
                 self.proto_chunk = crate::modules::surface::SurfaceRuntime::is_proto_chunk(chunk);
@@ -181,12 +201,22 @@ impl Mc26MaterialSystemColumnMixin {
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.material.MaterialSystem"],
 })]
-pub struct Mc26MaterialSystemMixin;
+pub struct Mc26MaterialSystemMixin {
+    #[annotate(Unique)]
+    #[rename("crema$configChecked")]
+    config_checked: bool,
+    #[annotate(Unique)]
+    #[rename("crema$fastEnabled")]
+    fast_enabled: bool,
+}
 
 #[mocha_class_impl]
 impl Mc26MaterialSystemMixin {
     pub fn new() -> Self {
-        Self
+        Self {
+            config_checked: false,
+            fast_enabled: false,
+        }
     }
 
     #[annotate(Redirect {
@@ -224,7 +254,11 @@ impl Mc26MaterialSystemMixin {
         require: 0,
     })]
     pub fn crema_surface_fluid_empty(&self, fluid: McFluidState) -> bool {
-        if CremaConfig::master_enabled() && CremaConfig::noise_enabled() {
+        if !self.config_checked {
+            self.config_checked = true;
+            self.fast_enabled = CremaConfig::master_enabled() && CremaConfig::noise_enabled();
+        }
+        if self.fast_enabled {
             let empty: McFluidState = McFluid::default_fluid_state(McFluids::empty());
             if fluid == empty {
                 return true;

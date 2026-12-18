@@ -856,6 +856,21 @@ pub trait McBiomeResolver {
     fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder;
 }
 
+#[mocha_bind("net/minecraft/server/level/WorldGenRegion")]
+pub trait McWorldGenRegion {
+    #[field(
+        "uncachedBiomeResolver",
+        descriptor = "Lnet/minecraft/world/level/biome/BiomeResolver;"
+    )]
+    fn uncached_biome_resolver_field(&self) -> McBiomeResolver;
+
+    #[java(
+        name = "crema$uncachedBiomeResolver",
+        descriptor = "()Lnet/minecraft/world/level/biome/BiomeResolver;"
+    )]
+    fn uncached_biome_resolver(&self) -> JvmObject;
+}
+
 #[mocha_bind("net/minecraft/world/level/biome/BiomeManager")]
 pub trait McBiomeManager {
     #[field(
