@@ -1,11 +1,10 @@
-//! MC 26.x client rendering & HUD Mixins (VisGraph, SectionCompiler, HudOverlay).
+//! MC 26.x client rendering Mixins (VisGraph, SectionCompiler, Occlusion).
 
 use mocha_jvm::{Array, JvmObject, JvmStatic, mocha_class, mocha_class_impl};
 
 use crate::bindings::mc::{
     JomlMatrix4f, McFrustum, McRenderSection, McRenderSectionRegion, McSectionPos,
 };
-use crate::bindings::mc_gui::{Mc26GuiGraphicsExtractor, MojmapDeltaTracker};
 use crate::bindings::mixin::{
     At, CallbackInfo, CallbackInfoReturnable, Inject, JavaList, McSectionBufferBuilderPack,
     McVertexSorting, Mixin,
@@ -43,7 +42,6 @@ impl Mc26VisGraphMixin {
         }
     }
 }
-
 #[mocha_class(pkg!("mixin/mc26/SectionCompilerMixin"))]
 #[annotate(Mixin {
     targets: &["net.minecraft.client.renderer.chunk.SectionCompiler"]
@@ -269,36 +267,6 @@ impl Mc26SectionOcclusionGraphMixin {
         if CremaConfig::master_enabled() {
             if CremaConfig::occlusion_enabled() {
                 Mc26OcclusionHelper::cull_frustum(frustum, out_sections);
-            }
-        }
-    }
-}
-
-#[mocha_class(pkg!("mixin/mc26/HudOverlayMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.client.gui.Hud"] })]
-pub struct Mc26HudOverlayMixin;
-
-#[mocha_class_impl]
-impl Mc26HudOverlayMixin {
-    pub fn new() -> Self {
-        Self
-    }
-
-    #[annotate(Inject {
-        method: &["extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V"],
-        at: vec![At("TAIL")],
-        cancellable: false,
-        require: 0,
-    })]
-    pub fn crema_render_hud_26(
-        &self,
-        graphics: Mc26GuiGraphicsExtractor,
-        _delta: MojmapDeltaTracker,
-        _ci: CallbackInfo,
-    ) {
-        if CremaConfig::master_enabled() {
-            if CremaConfig::hud_overlay_enabled() {
-                crate::config_screen::CremaHudOverlay::render_mc26(graphics);
             }
         }
     }

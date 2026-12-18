@@ -11,7 +11,6 @@ This page covers the cross-language architecture and serves as the index for sub
 - **Tiered Zero-JNI Panama FFM + JNI Fallback**: Eligible `#[mocha_native]` functions automatically bind via Panama FFM on Java 22+ (`Linker.Option.critical(true)` for short zero-copy heap-array kernels, `critical(false)` for nanosecond off-heap helpers, and safepoint-safe standard FFM downcalls for longer off-heap Zlib or I/O paths) and transparently fall back to JNI (`GetPrimitiveArrayCritical`) on Java 8–21 without `NoClassDefFoundError`.
 - **Declarative `#[mocha_class]` & `#[mocha_bind]`**: Rust modules with `use` imports, `static` fields, `extends`, `implements`, and annotations compile directly to `.class` bytecode. Runtime object access uses `#[mocha_bind]` (`OnceLock`-cached `jclass`/`jfieldID`/`jmethodID`).
 - **Off-Heap Shared State (`#[mocha_shared]`)**: `CremaConfig`, `CremaState`, and `CremaStats` map directly into JVM bytecode (~1 ns memory load, 0 JNI) for live in-game hot-toggling.
-- **Zero-JNI-Per-Frame HUD (`CremaHudOverlay`)**: Caches `Font` and `Component` lines in static JVM fields; steady-state frames execute pure JVM bytecode (`getstatic` + `fill`/`text`) with a 1 Hz JNI refresh.
 - **Split-Runtime Packaging & Mixin Partitioning**: `mocha pack --release` emits bytecode first, then strips the bytecode generator with `--cfg mocha_runtime`. `CremaMixinPlugin` gates `intermediary.*`, `mojmap121.*`, and `mc26.*` without premature classloading.
 
 ---

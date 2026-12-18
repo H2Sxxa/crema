@@ -3,13 +3,11 @@
 use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
 use crate::bindings::mc::McSimpleBitStorage;
-use crate::bindings::mc_gui::{MojmapDeltaTracker, MojmapGuiGraphics};
 use crate::bindings::mixin::{
     At, CallbackInfo, CallbackInfoReturnable, Inject, JavaBiConsumer, JavaInputStream, Mixin,
     MojmapBitStorage, MojmapCountConsumer, MojmapPalette, NettyByteBuf, NettyChannelHandlerContext,
 };
 use crate::config::CremaConfig;
-use crate::config_screen;
 use crate::modules::{bitstorage, compression, lighting, meshing};
 use crate::package::*;
 
@@ -44,7 +42,6 @@ impl Mojmap121BitStorageMixin {
         }
     }
 }
-
 #[mocha_class(pkg!("mixin/mojmap121/PalettedContainerCountMixin"))]
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.chunk.PalettedContainer"]
@@ -233,36 +230,6 @@ impl Mojmap121VisGraphMixin {
                 if result != JvmObject::null() {
                     CallbackInfoReturnable::set_return_value(cir, result);
                 }
-            }
-        }
-    }
-}
-
-#[mocha_class(pkg!("mixin/mojmap121/HudOverlayMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.client.gui.Gui"] })]
-pub struct Mojmap121HudOverlayMixin;
-
-#[mocha_class_impl]
-impl Mojmap121HudOverlayMixin {
-    pub fn new() -> Self {
-        Self
-    }
-
-    #[annotate(Inject {
-        method: &["render(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V"],
-        at: vec![At("TAIL")],
-        cancellable: false,
-        require: 0,
-    })]
-    pub fn crema_render_hud(
-        &self,
-        graphics: MojmapGuiGraphics,
-        _delta: MojmapDeltaTracker,
-        _ci: CallbackInfo,
-    ) {
-        if CremaConfig::master_enabled() {
-            if CremaConfig::hud_overlay_enabled() {
-                config_screen::on_hud_render(graphics, 1);
             }
         }
     }

@@ -16,7 +16,7 @@ Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**—�
 - **MC 26.3 密度函数与群系引擎**：两阶段 8-lane 向量包求值器，集成 **层次 Y-Slab 区间细分剪枝**、寄存器驻留 W^X **x86-64 AVX2+FMA 微型 JIT**，以及 Embree 风格的 **6D 群系扁平 SoA SIMD BVH**（`MultiNoiseBiomeSourceMixin`）。
 - **自适应 SIMD 光照**：单位衰减区段使用精确的 4096-bit 分层波前（6 方向 AVX2 前沿膨胀）；混合衰减区段回退到基于打包 `DataLayer` 半字节的队列无关 AVX2/SSE2 Gauss-Seidel 松弛（`vpmaxub` / `vpsubusb`），配合零 JNI FFM 天空光/方块光扫描。
 - **零拷贝 Netty 压缩与客户端 Hi-Z**：基于堆外直连 `ByteBuf` 的 `zlib-rs` SIMD 编解码（`CompressionMixin`、`CompressionDecoderMixin`）、**精确不透明立方体 3 级 AVX2 Hi-Z** 软件遮挡剔除（`SectionOcclusionGraphMixin`）、SWAR 位存储解包，以及自适应 Rayon 调度（当 MC 自身的 `Worker-Main-*` 线程已满载时自动关闭嵌套并行）。
-- **实时热开关与零每帧 JNI 性能浮层**：基于堆外共享内存的 ~1 ns 模块开关 + 1 Hz 刷新的纯 JVM `CremaHudOverlay`（无需 Cloth Config / YACL）。
+- **实时游戏内控制**：基于堆外共享内存的 ~1 ns 模块开关与 NeoForge / Fabric 原生配置界面（无需 Cloth Config / YACL）。
 
 ## 模块与参考致谢
 
@@ -31,7 +31,6 @@ Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**—�
 | **位存储与高度图** | `bitstorage_enabled` | 0-JNI FFM + SWAR | 展开的 4/5/6/8-bit 解包、调色板计数/重编码与自顶向下高度图预热 | 原创 |
 | **区块可见性与网格构建** | `meshing_enabled` | 0-JNI FFM + 64-bit BFS | 位图 `VisGraph` 洪泛填充与空段/埋藏段快速通道 | 原创 |
 | **Hi-Z 遮挡剔除** | `occlusion_enabled` | 0-JNI FFM + AVX2 3 级 Hi-Z | 按编译期不透明砖块掩码投影精确立方体面的 3 级 AVX2 Hi-Z 视锥剔除（`SectionOcclusionGraphMixin`，帧间缓存） | 原创（Hi-Z） |
-| **性能浮层** | `hud_overlay_enabled` | 纯 JVM 字节码（1 Hz 刷新） | 左上角紧凑实时统计卡片（默认关闭） | 原创 |
 | **世界生成 DAG 调度器**（可选） | `scheduler_enabled` | 纯 JVM 字节码 DAG + SpongePowered Mixin | 默认关闭、重启生效，覆盖 MC 26.3 全量 chunk-status 管线：共享节点去重、移除每任务层屏障、保持 GEN/LOAD 与 FEATURES 写序，关闭时完全走原版路径 | 原创 |
 
 > 在 `config/crema.toml` 中设置 `trace_enabled = true` 可开启 Crema 的通用 trace/诊断日志（包括 DensityDAG 编译/体积统计与 Biome BVH 编译统计）。默认 `false`；关闭时 trace 计数与日志会完全跳过。

@@ -10,7 +10,7 @@ use mocha_jvm::mocha_shared;
 
 use crate::package::*;
 
-/// Zero-JNI off-heap counters readable from JVM bytecode or in-game HUD/Config UI.
+/// Zero-JNI off-heap counters readable from JVM bytecode or the in-game Config UI.
 #[mocha_shared(class = pkg!("core/CremaStats"))]
 pub struct CremaStats {
     pub bitstorage_calls: i64,
@@ -93,7 +93,7 @@ pub fn meshing_calls() -> i64 {
 }
 
 /// Formats any counter compactly with `K` / `M` / `B` / `T` suffixes so UI
-/// labels and HUD rows stay fixed-width and never overflow.
+/// labels stay fixed-width and never overflow.
 pub fn format_compact(n: i64) -> String {
     let abs = n.unsigned_abs();
     let sign = if n < 0 { "-" } else { "" };

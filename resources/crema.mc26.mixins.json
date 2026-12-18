@@ -38,7 +38,6 @@
     "mc26.SectionCompilerMixin",
     "mc26.FrustumMixin",
     "mc26.SectionOcclusionGraphMixin",
-    "mc26.HudOverlayMixin",
     "mc26.SchedulerChunkMapMixin",
     "mc26.SchedulerHolderMixin",
     "mc26.SchedulerTaskMixin"

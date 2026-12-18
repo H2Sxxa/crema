@@ -29,7 +29,6 @@ pub struct CremaConfig {
     pub meshing_enabled: bool,
     pub occlusion_enabled: bool,
     pub dynamic_mixin_enabled: bool,
-    pub hud_overlay_enabled: bool,
     pub worker_threads: i32,
     pub trace_enabled: bool,
     pub scheduler_enabled: bool,
@@ -61,7 +60,6 @@ pub enum CremaModule {
     Meshing,
     Occlusion,
     DynamicMixin,
-    HudOverlay,
     Scheduler,
 }
 
@@ -79,7 +77,6 @@ impl CremaModule {
             Self::Meshing => CremaConfig::meshing_enabled(),
             Self::Occlusion => CremaConfig::occlusion_enabled(),
             Self::DynamicMixin => CremaConfig::dynamic_mixin_enabled(),
-            Self::HudOverlay => CremaConfig::hud_overlay_enabled(),
             Self::Scheduler => CremaConfig::scheduler_boot_enabled(),
         }
     }
@@ -94,7 +91,6 @@ impl CremaModule {
             "meshing" => Some(Self::Meshing),
             "occlusion" | "hiz" => Some(Self::Occlusion),
             "dynamic_mixin" | "mixin" => Some(Self::DynamicMixin),
-            "hud_overlay" | "overlay" | "hud" => Some(Self::HudOverlay),
             "scheduler" => Some(Self::Scheduler),
             _ => None,
         }
@@ -114,7 +110,6 @@ meshing_enabled = true
 occlusion_enabled = true
 # Requires restart: controls Mixin weaving at classload time
 dynamic_mixin_enabled = true
-hud_overlay_enabled = false
 
 # Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)
 worker_threads = 0
@@ -150,7 +145,6 @@ pub fn apply_defaults() {
     CremaConfig::set_meshing_enabled(true);
     CremaConfig::set_occlusion_enabled(true);
     CremaConfig::set_dynamic_mixin_enabled(true);
-    CremaConfig::set_hud_overlay_enabled(false);
     CremaConfig::set_worker_threads(0);
     CremaConfig::set_trace_enabled(false);
     CremaConfig::set_scheduler_enabled(false);
@@ -240,11 +234,6 @@ fn parse_and_apply(contents: &str) {
                     CremaConfig::set_dynamic_mixin_enabled(b);
                 }
             }
-            "hud_overlay_enabled" => {
-                if let Some(b) = parse_bool(val) {
-                    CremaConfig::set_hud_overlay_enabled(b);
-                }
-            }
             "worker_threads" => {
                 if let Ok(n) = val.parse::<i32>() {
                     CremaConfig::set_worker_threads(n.max(0));
@@ -293,7 +282,6 @@ meshing_enabled = {}\n\
 occlusion_enabled = {}\n\
 # Requires restart: controls Mixin weaving at classload time\n\
 dynamic_mixin_enabled = {}\n\
-hud_overlay_enabled = {}\n\n\
 # Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=8)\n\
 worker_threads = {}\n\
 # Verbose diagnostics/trace logging across Crema (default false)\n\
@@ -311,7 +299,6 @@ scheduler_threads = {}\n",
         CremaConfig::meshing_enabled(),
         CremaConfig::occlusion_enabled(),
         CremaConfig::dynamic_mixin_enabled(),
-        CremaConfig::hud_overlay_enabled(),
         CremaConfig::worker_threads(),
         CremaConfig::trace_enabled(),
         CremaConfig::scheduler_enabled(),
@@ -373,7 +360,6 @@ pub fn get_module_enabled(module_name: String) -> bool {
             Some(CremaModule::Meshing) => CremaConfig::meshing_enabled(),
             Some(CremaModule::Occlusion) => CremaConfig::occlusion_enabled(),
             Some(CremaModule::DynamicMixin) => CremaConfig::dynamic_mixin_enabled(),
-            Some(CremaModule::HudOverlay) => CremaConfig::hud_overlay_enabled(),
             Some(CremaModule::Scheduler) => CremaConfig::scheduler_enabled(),
             None => false,
         },
@@ -398,7 +384,6 @@ pub fn set_module_enabled(module_name: String, enabled: bool) -> bool {
                 CremaModule::Meshing => CremaConfig::set_meshing_enabled(enabled),
                 CremaModule::Occlusion => CremaConfig::set_occlusion_enabled(enabled),
                 CremaModule::DynamicMixin => CremaConfig::set_dynamic_mixin_enabled(enabled),
-                CremaModule::HudOverlay => CremaConfig::set_hud_overlay_enabled(enabled),
                 CremaModule::Scheduler => CremaConfig::set_scheduler_enabled(enabled),
             }
         }

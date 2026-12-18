@@ -2,12 +2,10 @@
 
 use mocha_jvm::{Array, mocha_class, mocha_class_impl};
 
-use crate::bindings::mc_gui::{FabricDrawContext, FabricRenderTickCounter};
 use crate::bindings::mixin::{
     At, CallbackInfo, Inject, Mixin, NettyByteBuf, NettyChannelHandlerContext,
 };
 use crate::config::CremaConfig;
-use crate::config_screen;
 use crate::modules::{bitstorage, compression};
 use crate::package::*;
 
@@ -37,7 +35,6 @@ impl IntermediaryBitStorageMixin {
         }
     }
 }
-
 #[mocha_class(pkg!("mixin/intermediary/CompressionMixin"))]
 #[annotate(Mixin { targets: &["net.minecraft.class_2532"] })]
 pub struct IntermediaryCompressionMixin;
@@ -66,36 +63,6 @@ impl IntermediaryCompressionMixin {
                 if compression::encode_netty_packet(self, msg, out) {
                     CallbackInfo::cancel(ci);
                 }
-            }
-        }
-    }
-}
-
-#[mocha_class(pkg!("mixin/intermediary/HudOverlayMixin"))]
-#[annotate(Mixin { targets: &["net.minecraft.class_329"] })]
-pub struct IntermediaryHudOverlayMixin;
-
-#[mocha_class_impl]
-impl IntermediaryHudOverlayMixin {
-    pub fn new() -> Self {
-        Self
-    }
-
-    #[annotate(Inject {
-        method: &["method_1753(Lnet/minecraft/class_332;Lnet/minecraft/class_9779;)V"],
-        at: vec![At("TAIL")],
-        cancellable: false,
-        require: 0,
-    })]
-    pub fn crema_render_hud(
-        &self,
-        graphics: FabricDrawContext,
-        _tick_counter: FabricRenderTickCounter,
-        _ci: CallbackInfo,
-    ) {
-        if CremaConfig::master_enabled() {
-            if CremaConfig::hud_overlay_enabled() {
-                config_screen::on_hud_render(graphics, 0);
             }
         }
     }

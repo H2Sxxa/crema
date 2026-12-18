@@ -16,7 +16,7 @@ Crema focuses on **compute-heavy scenarios where native Rust clearly outperforms
 - **MC 26.3 Density & Biome Engine**: Two-stage 8-lane packet evaluator with **Hierarchical Y-Slab Interval Subdivision**, register-resident W^X **x86-64 AVX2+FMA micro-JIT**, and an Embree-style **6D Biome Flat SoA SIMD BVH** (`MultiNoiseBiomeSourceMixin`).
 - **Adaptive SIMD Lighting**: Unit-attenuation sections use an exact 4096-bit level wavefront with 6-direction AVX2 frontier dilation; mixed-attenuation sections fall back to queue-free AVX2/SSE2 Gauss-Seidel relaxation (`vpmaxub` / `vpsubusb`) on packed `DataLayer` nibbles.
 - **Zero-Copy Netty & Client Hi-Z**: Off-heap direct `ByteBuf` `zlib-rs` SIMD encode/decode (`CompressionMixin`, `CompressionDecoderMixin`), **Exact Opaque-Cube 3-Level AVX2 Hi-Z** software occlusion culling (`SectionOcclusionGraphMixin`), SWAR bitstorage unpack, and adaptive Rayon scheduling (auto-disables nested fan-out when MC's `Worker-Main-*` threads are already active).
-- **Live Controls & Zero-JNI-Per-Frame HUD**: Off-heap shared-memory toggles (~1 ns) + pure-JVM `CremaHudOverlay` refreshed at 1 Hz (no Cloth Config / YACL).
+- **Live In-Game Controls**: Off-heap shared-memory toggles (~1 ns) and native Config Screens for NeoForge / Fabric with no Cloth Config or YACL dependency.
 
 ## Modules & References
 
@@ -31,7 +31,6 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 | **BitStorage & Heightmaps** | `bitstorage_enabled` | 0-JNI FFM + SWAR | Unrolled 4/5/6/8-bit unpack, palette count/re-encode & top-down heightmap priming | Original |
 | **VisGraph & Section Meshing** | `meshing_enabled` | 0-JNI FFM + 64-bit BFS | Bitwise `VisGraph` flood-fill & empty/buried section fast-path | Original |
 | **Hi-Z Occlusion Culling** | `occlusion_enabled` | 0-JNI FFM + AVX2 3-Level Hi-Z | Cached conservative software Voxel Hi-Z frustum culling (`SectionOcclusionGraphMixin`) | Original (Hi-Z) |
-| **HUD Overlay** | `hud_overlay_enabled` | Pure JVM bytecode (1 Hz refresh) | Compact top-left live stats card (`false` by default) | Original |
 | **Worldgen DAG Scheduler** (opt-in) | `scheduler_enabled` | Pure JVM bytecode DAG + SpongePowered Mixin | Restart-scoped, default-off scheduler for the full MC 26.3 chunk-status pipeline: deduplicates shared holders, removes per-task layer barriers, preserves GEN/LOAD and FEATURES write ordering, and keeps vanilla behavior when disabled | Original |
 
 > `trace_enabled = true` in `config/crema.toml` enables verbose trace/diagnostics across Crema, including DensityDAG compile/volume stats and Biome BVH compile stats. It is `false` by default; when disabled, trace counters and logs are skipped entirely.

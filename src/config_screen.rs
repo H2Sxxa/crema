@@ -1,5 +1,5 @@
 //! Declarative native in-game Minecraft Config Screens (Fabric Intermediary &
-//! NeoForge / MC 26.x Mojmap) and compact vertical live HUD overlay.
+//! NeoForge / MC 26.x Mojmap).
 //!
 //! Zero hand-written `ClassBuilder` / `CodeBuilder` / `RegistryNode`: all
 //! `Screen` subclasses are authored purely with `#[mocha_class]` and
@@ -12,15 +12,14 @@ use std::sync::{Mutex, OnceLock};
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JObject};
 use mocha_jvm::{
-    Array, JvmObject, JvmStatic, NativeContext, NativeError, mocha_bind, mocha_class,
-    mocha_class_impl, mocha_native,
+    Array, JvmObject, NativeContext, NativeError, mocha_class, mocha_class_impl, mocha_native,
 };
 
-use crate::bindings::jdk::{self, JInvocationHandler, JMethod, JavaSystem};
+use crate::bindings::jdk::{self, JInvocationHandler, JMethod};
 use crate::bindings::mc_gui::{
     FABRIC_GUI, FabricDrawContext, FabricScreen, FabricText, GUI_FABRIC_121, GUI_MC26,
     GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI, Mc26GuiGraphicsExtractor, MojmapComponent,
-    MojmapFont, MojmapGuiGraphics, MojmapScreen, UiRect,
+    MojmapGuiGraphics, MojmapScreen, UiRect,
 };
 use crate::config::{CremaConfig, get_module_enabled, reset_config, set_module_enabled};
 use crate::package::*;
@@ -182,57 +181,6 @@ impl ButtonPressHandler {
 }
 
 // ---------------------------------------------------------------------------
-// Zero-JNI-per-frame JVM HUD Overlay (MC 26.x)
-// ---------------------------------------------------------------------------
-
-#[mocha_class(pkg!("config/CremaHudOverlay"))]
-pub struct CremaHudOverlay;
-
-#[mocha_class_impl]
-impl CremaHudOverlay {
-    #[rename("nextRefreshMs")]
-    pub const NEXT_REFRESH_MS: JvmStatic<i64> = JvmStatic::new();
-    #[rename("font")]
-    pub const FONT: JvmStatic<MojmapFont> = JvmStatic::new();
-    #[rename("hdr")]
-    pub const HDR: JvmStatic<MojmapComponent> = JvmStatic::new();
-    #[rename("r0")]
-    pub const R0: JvmStatic<MojmapComponent> = JvmStatic::new();
-    #[rename("r1")]
-    pub const R1: JvmStatic<MojmapComponent> = JvmStatic::new();
-    #[rename("r2")]
-    pub const R2: JvmStatic<MojmapComponent> = JvmStatic::new();
-    #[rename("r3")]
-    pub const R3: JvmStatic<MojmapComponent> = JvmStatic::new();
-    #[rename("r4")]
-    pub const R4: JvmStatic<MojmapComponent> = JvmStatic::new();
-
-    pub fn render_mc26(graphics: Mc26GuiGraphicsExtractor) {
-        let now: i64 = JavaSystem::current_time_millis();
-        let font_check: MojmapFont = Self::FONT.get();
-        if font_check == JvmObject::null() {
-            crate::config_screen::refresh_hud_state_object(2);
-            Self::NEXT_REFRESH_MS.set(now + 1000i64);
-        } else if now >= Self::NEXT_REFRESH_MS.get() {
-            crate::config_screen::refresh_hud_state_object(2);
-            Self::NEXT_REFRESH_MS.set(now + 1000i64);
-        }
-        let font: MojmapFont = Self::FONT.get();
-        if font == JvmObject::null() {
-            return;
-        }
-        Mc26GuiGraphicsExtractor::fill(graphics, 6, 6, 138, 78, -1005579494);
-        Mc26GuiGraphicsExtractor::fill(graphics, 6, 6, 8, 78, -429290);
-        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::HDR.get(), 12, 10, -1);
-        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R0.get(), 12, 25, -3418655);
-        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R1.get(), 12, 35, -3418655);
-        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R2.get(), 12, 45, -3418655);
-        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R3.get(), 12, 55, -3418655);
-        Mc26GuiGraphicsExtractor::draw_text(graphics, font, Self::R4.get(), 12, 65, -3418655);
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Screen state, scroll tracking & button click dispatch
 // ---------------------------------------------------------------------------
 
@@ -272,11 +220,6 @@ const CORE_BUTTONS: &[(&str, &str, &str)] = &[
         "master",
         "crema.config.module.master",
         "crema.config.tooltip.master",
-    ),
-    (
-        "hud_overlay",
-        "crema.config.module.hud_overlay",
-        "crema.config.tooltip.hud_overlay",
     ),
     (
         "dynamic_mixin",
@@ -766,239 +709,6 @@ pub fn on_screen_render(
             Ok(())
         })
     })
-}
-
-static HUD_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-struct HudRenderCache {
-    gui_kind: i32,
-    last_refresh: std::time::Instant,
-    font: GlobalRef,
-    header: GlobalRef,
-    rows: Vec<GlobalRef>,
-}
-
-static HUD_CACHE: OnceLock<Mutex<Option<HudRenderCache>>> = OnceLock::new();
-
-fn hud_cache() -> &'static Mutex<Option<HudRenderCache>> {
-    HUD_CACHE.get_or_init(|| Mutex::new(None))
-}
-
-fn build_hud_cache(
-    env: &mut JNIEnv<'_>,
-    gui: &GuiMapping,
-    gui_kind: i32,
-) -> Result<Option<HudRenderCache>, NativeError> {
-    let font_local = gui.client_font(env)?;
-    if font_local.is_null() {
-        return Ok(None);
-    }
-    let font = env.new_global_ref(&font_local)?;
-
-    let ver_str = versions::active_version()
-        .map(|v| v.version.raw.as_str())
-        .unwrap_or("MC");
-    let ver_obj: JObject<'_> = env.new_string(ver_str)?.into();
-    let total_obj: JObject<'_> = env
-        .new_string(stats::format_compact(stats::total_native_calls()))?
-        .into();
-    let hdr_local = gui.translatable_args(env, "crema.hud.title", &[&ver_obj, &total_obj])?;
-    let header = env.new_global_ref(&hdr_local)?;
-
-    let mut rows = Vec::with_capacity(5);
-    let bs_ent: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
-    let bs_calls: JObject<'_> = env
-        .new_string(stats::format_compact(stats::bitstorage_calls()))?
-        .into();
-    let r0 = gui.translatable_args(env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
-    rows.push(env.new_global_ref(&r0)?);
-
-    let row_specs: [(&str, i64); 4] = [
-        ("crema.hud.row.noise", stats::noise_calls()),
-        ("crema.hud.row.lighting", stats::lighting_calls()),
-        ("crema.hud.row.compression", stats::compression_calls()),
-        ("crema.hud.row.meshing", stats::meshing_calls()),
-    ];
-    for (key, count) in row_specs {
-        let val: JObject<'_> = env.new_string(stats::format_compact(count))?.into();
-        let line = gui.translatable_args(env, key, &[&val])?;
-        rows.push(env.new_global_ref(&line)?);
-    }
-
-    Ok(Some(HudRenderCache {
-        gui_kind,
-        last_refresh: std::time::Instant::now(),
-        font,
-        header,
-        rows,
-    }))
-}
-
-#[mocha_bind("io/github/h2sxxa/crema/config/CremaHudOverlay")]
-trait HudOverlayFields {
-    #[field("font", setter)]
-    fn set_font(val: crate::bindings::mc_gui::MojmapFont);
-    #[field("hdr", setter)]
-    fn set_hdr(val: crate::bindings::mc_gui::MojmapComponent);
-    #[field("r0", setter)]
-    fn set_r0(val: crate::bindings::mc_gui::MojmapComponent);
-    #[field("r1", setter)]
-    fn set_r1(val: crate::bindings::mc_gui::MojmapComponent);
-    #[field("r2", setter)]
-    fn set_r2(val: crate::bindings::mc_gui::MojmapComponent);
-    #[field("r3", setter)]
-    fn set_r3(val: crate::bindings::mc_gui::MojmapComponent);
-    #[field("r4", setter)]
-    fn set_r4(val: crate::bindings::mc_gui::MojmapComponent);
-}
-
-/// Refreshes the static fields of `io.github.h2sxxa.crema.config.CremaHudOverlay` for the
-/// zero-JNI-per-frame JVM HUD overlay, invoked at most once per second (1 Hz).
-#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
-pub fn refresh_hud_state_object(ctx: &mut NativeContext, gui_kind: i32) -> Result<(), NativeError> {
-    let gui = GuiMapping::by_kind(gui_kind);
-    let mut env = ctx.env()?;
-
-    let font = gui.client_font(&mut env)?;
-    if font.is_null() {
-        return Ok(());
-    }
-
-    if !HUD_LOGGED.swap(true, Ordering::Relaxed) {
-        eprintln!("[crema] zero-JNI JVM HUD overlay active (gui_kind={gui_kind})");
-    }
-
-    let ver_str = versions::active_version()
-        .map(|v| v.version.raw.as_str())
-        .unwrap_or("MC");
-    let ver_obj: JObject<'_> = env.new_string(ver_str)?.into();
-    let total_obj: JObject<'_> = env
-        .new_string(stats::format_compact(stats::total_native_calls()))?
-        .into();
-    let header = gui.translatable_args(&mut env, "crema.hud.title", &[&ver_obj, &total_obj])?;
-    HudOverlayFields::set_hdr(&mut env, &header)?;
-
-    let bs_ent: JObject<'_> = env.new_string(stats::format_bitstorage_entries())?.into();
-    let bs_calls: JObject<'_> = env
-        .new_string(stats::format_compact(stats::bitstorage_calls()))?
-        .into();
-    let r0 = gui.translatable_args(&mut env, "crema.hud.row.bitstorage", &[&bs_ent, &bs_calls])?;
-    HudOverlayFields::set_r0(&mut env, &r0)?;
-
-    fn fmt_row<'a>(
-        env: &mut JNIEnv<'a>,
-        gui: &GuiMapping,
-        key: &str,
-        count: i64,
-    ) -> Result<JObject<'a>, NativeError> {
-        let val: JObject<'_> = env.new_string(stats::format_compact(count))?.into();
-        gui.translatable_args(env, key, &[&val])
-    }
-    let r1 = fmt_row(&mut env, gui, "crema.hud.row.noise", stats::noise_calls())?;
-    HudOverlayFields::set_r1(&mut env, &r1)?;
-    let r2 = fmt_row(
-        &mut env,
-        gui,
-        "crema.hud.row.lighting",
-        stats::lighting_calls(),
-    )?;
-    HudOverlayFields::set_r2(&mut env, &r2)?;
-    let r3 = fmt_row(
-        &mut env,
-        gui,
-        "crema.hud.row.compression",
-        stats::compression_calls(),
-    )?;
-    HudOverlayFields::set_r3(&mut env, &r3)?;
-    let r4 = fmt_row(
-        &mut env,
-        gui,
-        "crema.hud.row.meshing",
-        stats::meshing_calls(),
-    )?;
-    HudOverlayFields::set_r4(&mut env, &r4)?;
-
-    // Publish `font` last so `CremaHudOverlay` never sees null lines when `font != null`.
-    HudOverlayFields::set_font(&mut env, &font)?;
-    Ok(())
-}
-
-/// Renders the compact vertical live performance HUD card in the top-left corner.
-///
-/// Disabled by default (`hud_overlay_enabled = false`). Text `Component`s and `Font`
-/// are cached as `GlobalRef`s and refreshed once per second (1 Hz) so steady-state
-/// rendering performs zero Java `String` / `Component` allocations per frame.
-#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
-pub fn on_hud_render(
-    ctx: &mut NativeContext,
-    graphics_obj: JvmObject,
-    gui_kind: i32,
-) -> Result<(), NativeError> {
-    if !CremaConfig::master_enabled() || !CremaConfig::hud_overlay_enabled() {
-        return Ok(());
-    }
-    let gui = GuiMapping::by_kind(gui_kind);
-    let mut env = ctx.env()?;
-    let res = graphics_obj.with_jobject(|graphics| {
-        if graphics.is_null() {
-            return Ok::<_, NativeError>(());
-        }
-
-        if !HUD_LOGGED.swap(true, Ordering::Relaxed) {
-            eprintln!("[crema] HUD overlay rendering active (gui_kind={gui_kind})");
-        }
-
-        let mut guard = match hud_cache().lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let needs_refresh = match guard.as_ref() {
-            Some(c) => {
-                c.gui_kind != gui_kind
-                    || c.last_refresh.elapsed() >= std::time::Duration::from_secs(1)
-            }
-            None => true,
-        };
-        if needs_refresh {
-            *guard = build_hud_cache(&mut env, gui, gui_kind)?;
-        }
-        let Some(cache) = guard.as_ref() else {
-            return Ok(());
-        };
-
-        let (x1, y1, x2, y2) = (6, 6, 138, 88);
-        gui.fill_rect(&mut env, graphics, x1, y1, x2, y2, 0xC410_131A)?;
-        gui.fill_rect(&mut env, graphics, x1, y1, x1 + 2, y2, 0xFFF9_7316)?;
-
-        let font = cache.font.as_obj();
-        gui.draw_left_text(
-            &mut env,
-            graphics,
-            font,
-            cache.header.as_obj(),
-            x1 + 6,
-            y1 + 4,
-            0xFFFF_FFFF,
-        )?;
-        for (idx, line) in cache.rows.iter().enumerate() {
-            let ry = y1 + 19 + (idx as i32) * 10;
-            gui.draw_left_text(
-                &mut env,
-                graphics,
-                font,
-                line.as_obj(),
-                x1 + 6,
-                ry,
-                0xFFCB_D5E1,
-            )?;
-        }
-
-        Ok(())
-    });
-    if let Err(err) = res {
-        eprintln!("[crema] HUD overlay error: {}", err.message());
-    }
-    Ok(())
 }
 
 #[mocha_native(class = CONFIG_SCREEN_BRIDGE)]

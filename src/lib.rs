@@ -84,7 +84,7 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     config_ui::try_register_loader_config_screen(ctx, &loader);
 
     eprintln!(
-        "[crema] initialized loader={loader} mc={} profile={} mapping={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} hud_overlay={} worker_threads={} trace={} scheduler={} scheduler_threads={}",
+        "[crema] initialized loader={loader} mc={} profile={} mapping={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} worker_threads={} trace={} scheduler={} scheduler_threads={}",
         ver_info.version.raw,
         ver_info.profile_id,
         ver_info.mapping.as_str(),
@@ -97,7 +97,6 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
         CremaModule::Meshing.is_enabled(),
         CremaModule::Occlusion.is_enabled(),
         CremaModule::DynamicMixin.is_enabled(),
-        CremaModule::HudOverlay.is_enabled(),
         CremaConfig::worker_threads(),
         CremaConfig::trace_enabled(),
         CremaConfig::scheduler_enabled(),

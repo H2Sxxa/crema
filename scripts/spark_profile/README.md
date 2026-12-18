@@ -382,7 +382,6 @@ LightingNative.propagate_block_light_sources_object  incl=6.02s
 BitStorageNative.prime_heightmaps_object             incl=3.67s
 BiomeNative.create_chunk_biome_resolver_object       incl=3.35s
 MeshingNative.resolve_vis_graph_object               incl=104ms
-CremaHudOverlay.render_mc26                          incl=1.36s
 ```
 
 This rules out "wrong instance / Mixin not loaded at all / Crema not started".

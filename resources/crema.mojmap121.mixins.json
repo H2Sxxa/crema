@@ -11,8 +11,7 @@
     "mojmap121.CompressionMixin",
     "mojmap121.RegionDecompressMixin",
     "mojmap121.LightSourceScanMixin",
-    "mojmap121.VisGraphMixin",
-    "mojmap121.HudOverlayMixin"
+    "mojmap121.VisGraphMixin"
   ],
   "injectors": {
     "defaultRequire": 0
