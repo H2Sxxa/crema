@@ -60,7 +60,12 @@ fn biome_bvh_avx2_matches_brute_force_7d() {
         w[i] = -0.1;
     }
     let mut out = vec![-1i32; n];
-    bvh.resolve_batch(&ClimateBatch::new(&t, &h, &c, &e, &d, &w), &mut out);
+    let mut out_leaves = vec![-1i32; n];
+    bvh.resolve_batch(
+        &ClimateBatch::new(&t, &h, &c, &e, &d, &w),
+        &mut out,
+        &mut out_leaves,
+    );
 
     for i in 0..n {
         let q = [
