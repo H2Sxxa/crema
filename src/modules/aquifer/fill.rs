@@ -1,9 +1,9 @@
 //! Native block-state writer for `NoiseBasedChunkGenerator#doFill`.
 //!
 //! One coarse JNI call per chunk resolves palette IDs per section and writes
-//! every non-air block directly into `SimpleBitStorage`. Heightmaps and fluid
-//! post-processing stay in the JVM fill loop so their column-major order is
-//! unchanged.
+//! every non-air block directly into `SimpleBitStorage`. A fused column pass
+//! updates both `doFill` heightmaps, plans touched sections, and compacts fluid
+//! post-processing marks into the existing density buffer for JVM replay.
 
 use std::cell::RefCell;
 
@@ -13,15 +13,24 @@ use mocha_jvm::{
     JvmObject, NativeContext, NativeError, with_array_critical, with_array_critical_mut,
 };
 
+use super::heightmap::HeightmapPair;
 use crate::bindings::mc::{
-    McBlock, McChunkAccess, McLevelChunkSection, McPalette, McPaletteResize,
-    McPalettedContainer, McPalettedContainerData, McSimpleBitStorage,
+    McBlock, McBlockState, McChunkAccess, McFluidState, McLevelChunkSection, McMutableBlockPos,
+    McPalette, McPaletteResize, McPalettedContainer, McPalettedContainerData, McSimpleBitStorage,
 };
 use crate::bindings::mc_worldgen::McBlocks;
 use crate::config::CremaModule;
 
+#[derive(Clone, Copy, Default)]
+struct SectionPlan {
+    mask: u8,
+    setup: [u16; 3],
+}
+
 thread_local! {
     static FILL_VALUES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static FILL_MARKS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    static FILL_SECTION_PLANS: RefCell<Vec<SectionPlan>> = const { RefCell::new(Vec::new()) };
 }
 
 fn write_section_storage(
@@ -60,11 +69,7 @@ fn write_section_storage(
                     let index = (column_base + (y - min_y)) as usize;
                     let kind = (values[index] as i32) & 3;
                     let id = if kind == 0 {
-                        if default_is_air {
-                            -1
-                        } else {
-                            ids[0]
-                        }
+                        if default_is_air { -1 } else { ids[0] }
                     } else if kind == 2 {
                         ids[1]
                     } else if kind == 3 {
@@ -99,7 +104,11 @@ fn fill_blocks(
     size_x: i32,
     size_y: i32,
     size_z: i32,
+    marks: &mut Vec<u32>,
 ) -> Result<bool, NativeError> {
+    if size_x > 16 || size_z > 16 || (min_x & 15) != 0 || (min_z & 15) != 0 {
+        return Ok(false);
+    }
     let air_block = McBlocks::air(env)?;
     let water_block = McBlocks::water(env)?;
     let lava_block = McBlocks::lava(env)?;
@@ -107,55 +116,89 @@ fn fill_blocks(
     let water: JObject<'_> = McBlock::default_block_state(env, &water_block)?;
     let lava: JObject<'_> = McBlock::default_block_state(env, &lava_block)?;
     let default_is_air = env.is_same_object(default, &air)?;
+    let default_fluid = McBlockState::get_fluid_state(env, default)?;
+    let water_fluid = McBlockState::get_fluid_state(env, &water)?;
+    let lava_fluid = McBlockState::get_fluid_state(env, &lava)?;
+    let default_has_fluid = !McFluidState::is_empty(env, &default_fluid)?;
+    let water_has_fluid = !McFluidState::is_empty(env, &water_fluid)?;
+    let lava_has_fluid = !McFluidState::is_empty(env, &lava_fluid)?;
     let min_section_y = McChunkAccess::get_min_section_y(env, chunk)?;
-
-    let mut section_y = min_y >> 4;
+    let section_base = min_y >> 4;
     let max_section_y = (min_y + size_y - 1) >> 4;
-    while section_y <= max_section_y {
-        let y_start = (section_y << 4).max(min_y);
-        let y_end = ((section_y << 4) + 15).min(min_y + size_y - 1);
-        let mut need = [false; 3];
-        let mut setup = [(0i32, 0i32, 0i32); 3];
+    let section_count = (max_section_y - section_base + 1) as usize;
+    if section_base < min_section_y
+        || max_section_y - min_section_y >= McChunkAccess::get_sections_count(env, chunk)?
+    {
+        return Ok(false);
+    }
 
-        let mut iz = 0;
-        while iz < size_z {
-            let local_z = (min_z + iz) & 15;
-            let mut ix = 0;
-            while ix < size_x {
-                let local_x = (min_x + ix) & 15;
-                let column_base = (iz * size_x + ix) * size_y;
-                let mut y = y_start;
-                while y <= y_end {
-                    let index = (column_base + (y - min_y)) as usize;
-                    let kind = (values[index] as i32) & 3;
-                    if kind == 0 {
-                        if !default_is_air && !need[0] {
-                            need[0] = true;
-                            setup[0] = (local_x, y & 15, local_z);
-                        }
-                    } else if kind == 2 && !need[1] {
-                        need[1] = true;
-                        setup[1] = (local_x, y & 15, local_z);
-                    } else if kind == 3 && !need[2] {
-                        need[2] = true;
-                        setup[2] = (local_x, y & 15, local_z);
-                    }
-                    y += 1;
+    let Some(mut heightmaps) = HeightmapPair::new(env, chunk, [default, &water, &lava], min_y)?
+    else {
+        return Ok(false);
+    };
+
+    // The heightmap pass already walks every column top-down, so collect each
+    // touched section's state mask and one setup position in that same pass.
+    FILL_SECTION_PLANS.with(|plans_cell| -> Result<bool, NativeError> {
+        let mut plans = plans_cell.borrow_mut();
+        plans.clear();
+        plans.resize(section_count, SectionPlan::default());
+
+        let pos = McMutableBlockPos::new(env)?;
+        heightmaps.update_and_collect(
+            env,
+            chunk,
+            &pos,
+            values,
+            min_y,
+            size_x,
+            size_y,
+            size_z,
+            default_is_air,
+            default_has_fluid,
+            water_has_fluid,
+            lava_has_fluid,
+            marks,
+            |kind, y, local_x, local_z| {
+                let kind_index = if kind == 0 {
+                    0usize
+                } else if kind == 2 {
+                    1
+                } else {
+                    2
+                };
+                let plan = &mut plans[((y >> 4) - section_base) as usize];
+                let bit = 1u8 << kind_index;
+                if plan.mask & bit == 0 {
+                    plan.mask |= bit;
+                    plan.setup[kind_index] =
+                        ((local_x as u16) << 8) | (((y & 15) as u16) << 4) | local_z as u16;
                 }
-                ix += 1;
-            }
-            iz += 1;
-        }
+            },
+        )?;
 
-        if need.iter().any(|needed| *needed) {
-            let section =
-                McChunkAccess::get_section(env, chunk, section_y - min_section_y)?;
-            let states = [default, &water, &lava];
+        let states = [default, &water, &lava];
+        let no_resize = McPaletteResize::no_resize_expected(env)?;
+        for (plan_index, plan) in plans.iter().enumerate() {
+            if plan.mask == 0 {
+                continue;
+            }
+            let section_y = section_base + plan_index as i32;
+            let section = McChunkAccess::get_section(env, chunk, section_y - min_section_y)?;
             for kind in 0..3 {
-                if need[kind] {
-                    let (x, y, z) = setup[kind];
+                if plan.mask & (1u8 << kind) != 0 {
+                    let setup = plan.setup[kind];
+                    let x = ((setup >> 8) & 15) as i32;
+                    let y = ((setup >> 4) & 15) as i32;
+                    let z = (setup & 15) as i32;
                     let _ = McLevelChunkSection::set_block_state(
-                        env, &section, x, y, z, states[kind], false,
+                        env,
+                        &section,
+                        x,
+                        y,
+                        z,
+                        states[kind],
+                        false,
                     )?;
                 }
             }
@@ -164,18 +207,30 @@ fn fill_blocks(
             let data = McPalettedContainer::data(env, &container)?;
             let palette = McPalettedContainerData::palette(env, &data)?;
             let storage = McPalettedContainerData::storage(env, &data)?;
-            let no_resize = McPaletteResize::no_resize_expected(env)?;
             let mut ids = [0i32; 3];
             for kind in 0..3 {
-                if need[kind] {
+                if plan.mask & (1u8 << kind) != 0 {
                     ids[kind] = McPalette::id_for(env, &palette, states[kind], &no_resize)?;
                 }
             }
 
+            let y_start = (section_y << 4).max(min_y);
+            let y_end = ((section_y << 4) + 15).min(min_y + size_y - 1);
             if McSimpleBitStorage::is_instance(env, &storage)? {
                 write_section_storage(
-                    env, &storage, values, min_x, min_y, min_z, size_x, size_y, size_z,
-                    y_start, y_end, default_is_air, ids,
+                    env,
+                    &storage,
+                    values,
+                    min_x,
+                    min_y,
+                    min_z,
+                    size_x,
+                    size_y,
+                    size_z,
+                    y_start,
+                    y_end,
+                    default_is_air,
+                    ids,
                 )?;
             } else if McPalette::get_size(env, &palette)? > 1 {
                 let mut iz = 0;
@@ -190,11 +245,7 @@ fn fill_blocks(
                             let index = (column_base + (y - min_y)) as usize;
                             let kind = (values[index] as i32) & 3;
                             let state = if kind == 0 {
-                                if default_is_air {
-                                    None
-                                } else {
-                                    Some(default)
-                                }
+                                if default_is_air { None } else { Some(default) }
                             } else if kind == 2 {
                                 Some(&water)
                             } else if kind == 3 {
@@ -204,7 +255,13 @@ fn fill_blocks(
                             };
                             if let Some(state) = state {
                                 let _ = McLevelChunkSection::set_block_state(
-                                    env, &section, local_x, y & 15, local_z, state, false,
+                                    env,
+                                    &section,
+                                    local_x,
+                                    y & 15,
+                                    local_z,
+                                    state,
+                                    false,
                                 )?;
                             }
                             y += 1;
@@ -216,9 +273,9 @@ fn fill_blocks(
             }
             McLevelChunkSection::recalc_block_counts(env, &section)?;
         }
-        section_y += 1;
-    }
-    Ok(true)
+        heightmaps.apply(env)?;
+        Ok(true)
+    })
 }
 
 pub(super) fn fill_blocks_impl(
@@ -232,13 +289,9 @@ pub(super) fn fill_blocks_impl(
     size_y: i32,
     size_z: i32,
     default_obj: JvmObject,
-) -> Result<bool, NativeError> {
-    if !CremaModule::Noise.is_enabled()
-        || size_x <= 0
-        || size_y <= 0
-        || size_z <= 0
-    {
-        return Ok(false);
+) -> Result<i32, NativeError> {
+    if !CremaModule::Noise.is_enabled() || size_x <= 0 || size_y <= 0 || size_z <= 0 {
+        return Ok(-1);
     }
     let mut env = ctx.env()?;
     FILL_VALUES.with(|cell| {
@@ -249,21 +302,32 @@ pub(super) fn fill_blocks_impl(
                 values.extend_from_slice(src);
             })
         })?;
-        chunk_obj.with_jobject(|chunk| {
-            default_obj.with_jobject(|default| {
-                fill_blocks(
-                    &mut env,
-                    chunk,
-                    default,
-                    &values,
-                    min_x,
-                    min_y,
-                    min_z,
-                    size_x,
-                    size_y,
-                    size_z,
-                )
-            })
+        FILL_MARKS.with(|mark_cell| {
+            let mut marks = mark_cell.borrow_mut();
+            marks.clear();
+            let filled = chunk_obj.with_jobject(|chunk| {
+                default_obj.with_jobject(|default| {
+                    fill_blocks(
+                        &mut env, chunk, default, &values, min_x, min_y, min_z, size_x, size_y,
+                        size_z, &mut marks,
+                    )
+                })
+            })?;
+            if !filled {
+                return Ok::<_, NativeError>(-1);
+            }
+            let count = marks.len();
+            if count > values.len() {
+                return Ok(-1);
+            }
+            values_obj.with_jobject(|array| {
+                with_array_critical_mut::<f32, _>(&mut env, array, |dst| {
+                    for (index, &packed) in marks.iter().enumerate() {
+                        dst[index] = packed as f32;
+                    }
+                })
+            })?;
+            Ok(count as i32)
         })
     })
 }

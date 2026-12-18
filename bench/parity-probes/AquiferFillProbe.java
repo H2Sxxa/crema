@@ -1,3 +1,5 @@
+import io.github.h2sxxa.crema.core.CremaConfig;
+import io.github.h2sxxa.crema.core.CremaNative;
 import io.github.h2sxxa.crema.engine.JvmAquiferFill;
 
 import java.util.Collections;
@@ -43,6 +45,9 @@ public final class AquiferFillProbe {
     }
 
     public static void main(String[] args) throws Exception {
+        CremaNative.on_loader_init("neoforge");
+        CremaConfig.set_master_enabled(true);
+        CremaConfig.set_noise_enabled(true);
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
 
@@ -57,14 +62,17 @@ public final class AquiferFillProbe {
 
         int totalMismatches = 0;
         totalMismatches += runCase(
-                "random-stone", factory, 3, -2, -64, 384, Blocks.STONE.defaultBlockState(), 1L);
+                "random-stone", factory, 3, -2, -64, 384, Blocks.STONE.defaultBlockState(), 1L, 0);
         totalMismatches += runCase(
-                "primed-water", factory, -4, 5, -64, 384, Blocks.WATER.defaultBlockState(), 2L);
+                "primed-water", factory, -4, 5, -64, 384, Blocks.WATER.defaultBlockState(), 2L, 0);
         totalMismatches += runCase(
-                "default-air", factory, 0, 0, 0, 256, Blocks.AIR.defaultBlockState(), 3L);
+                "default-air", factory, 0, 0, 0, 256, Blocks.AIR.defaultBlockState(), 3L, 0);
         totalMismatches += runCase(
                 "default-cave-air", factory, 1, 1, -32, 320,
-                Blocks.CAVE_AIR.defaultBlockState(), 4L);
+                Blocks.CAVE_AIR.defaultBlockState(), 4L, 0);
+        totalMismatches += runCase(
+                "preseed-heightmap-scan", factory, -2, 3, -64, 384,
+                Blocks.STONE.defaultBlockState(), 5L, 1);
 
         System.out.println("total mismatches=" + totalMismatches);
         if (totalMismatches != 0) {
@@ -80,7 +88,8 @@ public final class AquiferFillProbe {
             int minY,
             int height,
             BlockState defaultBlock,
-            long seed) {
+            long seed,
+            int scenario) {
         int minX = chunkX * 16;
         int minZ = chunkZ * 16;
         ProtoChunk vanilla = newChunk(factory, chunkX, chunkZ, minY, height);
@@ -92,6 +101,9 @@ public final class AquiferFillProbe {
         primeHeightmaps(crema, minY, height);
 
         float[] codes = buildCodes(new Random(seed * 0x9E3779B97F4A7C15L), minY, height);
+        if (scenario == 1) {
+            applyHeightmapScanScenario(codes, minY, height);
+        }
         vanillaFill(vanilla, codes, minX, minY, minZ, defaultBlock);
         boolean filled = JvmAquiferFill.fill(
                 crema, codes, minX, minY, minZ, SIZE_X, height, SIZE_Z, defaultBlock);
@@ -197,6 +209,28 @@ public final class AquiferFillProbe {
                 "%s: blocks=%d marks=%d mismatches=%d%n",
                 name, checkedBlocks, marks, mismatches);
         return mismatches;
+    }
+
+    private static void applyHeightmapScanScenario(
+            float[] codes,
+            int minY,
+            int sizeY) {
+        int ix = 2;
+        int iz = 2;
+        int base = minY + Math.min(120, sizeY - 2);
+        int baseIndex = (iz * SIZE_X + ix) * sizeY;
+        for (int iy = 0; iy < sizeY; iy++) {
+            int y = minY + iy;
+            int code;
+            if (y > base) {
+                code = 1;
+            } else if (y == base) {
+                code = 2;
+            } else {
+                code = 0;
+            }
+            codes[baseIndex + iy] = code;
+        }
     }
 
     private static PalettedContainerFactory createFactory(Holder<Biome> plains) {

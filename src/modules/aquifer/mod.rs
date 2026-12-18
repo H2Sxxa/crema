@@ -12,6 +12,7 @@
 
 pub mod carver;
 mod fill;
+mod heightmap;
 mod random;
 mod sampler;
 
@@ -27,7 +28,7 @@ pub fn fill_blocks_native(
     size_y: i32,
     size_z: i32,
     default_obj: JvmObject,
-) -> Result<bool, NativeError> {
+) -> Result<i32, NativeError> {
     fill::fill_blocks_impl(
         ctx,
         chunk_obj,

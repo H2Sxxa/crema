@@ -625,6 +625,7 @@ public final class TerrainBench {
         private final BiomeResolver resolver;
         private final long zoomSeed;
         private BiomeQuartCache cache;
+        private boolean prepared;
 
         private ZoomBiomeManager(BiomeResolver resolver, long zoomSeed) {
             super(resolver, zoomSeed);
@@ -643,7 +644,8 @@ public final class TerrainBench {
             if (cache == null) {
                 cache = (BiomeQuartCache) BiomeQuartCache.create();
             }
-            if (cache.needs_prepare()) {
+            if (!prepared) {
+                prepared = true;
                 long prepareStart = System.nanoTime();
                 cache.prepare_region(
                         resolver, zoomSeed, x >> 4, z >> 4, -32, 6, 128, 6);
