@@ -157,9 +157,9 @@ impl Mc26MaterialSystemColumnMixin {
                 }
                 let min_y: i32 = self.min_y;
                 let section_index: i32 = (y - min_y) >> 4;
-                let sections: Array<McLevelChunkSection> = McChunkAccess::sections(chunk);
                 if section_index >= 0 && section_index < self.section_count {
                     if !self.cache_valid || section_index != self.cached_section_index {
+                        let sections: Array<McLevelChunkSection> = McChunkAccess::sections(chunk);
                         self.cache_valid = true;
                         self.cached_section_index = section_index;
                         let section: McLevelChunkSection = sections[section_index];

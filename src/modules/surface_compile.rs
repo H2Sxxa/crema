@@ -1,12 +1,14 @@
 //! Native compiler for the flat surface material-rule evaluator.
 //!
-//! The compiler walks the rule tree once per chunk and emits a packed opcode
-//! stream plus condition, state, and leaf tables consumed by
-//! `CremaSurfaceRuleEvaluator`.
+//! The compiler walks the rule tree once per chunk, enforcing depth and
+//! instruction limits during the walk, and emits a packed opcode stream plus
+//! condition, state, and leaf tables consumed by `CremaSurfaceRuleEvaluator`.
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JObject, JValue};
-use mocha_jvm::{CachedClass, JvmObject, NativeContext, NativeError, mocha_native};
+use mocha_jvm::{
+    CachedClass, JvmObject, NativeContext, NativeError, mocha_native, with_array_critical,
+};
 
 use crate::bindings::mc::{
     McAbovePreliminarySurfaceCondition, McBiomeCondition, McBlockRule, McBlockState, McCaveSurface,
@@ -148,53 +150,6 @@ impl RuleBuilder {
 
 fn to_global_ref(env: &mut JNIEnv<'_>, obj: &JObject<'_>) -> Result<GlobalRef, NativeError> {
     Ok(env.new_global_ref(obj)?)
-}
-
-fn count_rule(
-    env: &mut JNIEnv<'_>,
-    rule: &JObject<'_>,
-    depth: usize,
-    total: &mut usize,
-) -> Result<bool, NativeError> {
-    if depth > MAX_DEPTH || *total > MAX_INSTRUCTIONS {
-        return Ok(false);
-    }
-
-    if McSequenceRule::is_instance(env, rule)? {
-        let sequence = McSequenceRule::sequence(env, rule)?;
-        let len = JavaList::size(env, &sequence)?;
-        let mut index: i32 = 0;
-        while index < len {
-            let item = JavaList::get(env, &sequence, index)?;
-            let ok = count_rule(env, &item, depth + 1, total)?;
-            if !ok {
-                return Ok(false);
-            }
-            index = index + 1;
-        }
-        return Ok(true);
-    }
-
-    if McConditionRule::is_instance(env, rule)? {
-        *total = *total + 1;
-        if *total > MAX_INSTRUCTIONS {
-            return Ok(false);
-        }
-        let then_run = McConditionRule::then_run(env, rule)?;
-        return count_rule(env, &then_run, depth + 1, total);
-    }
-
-    if McMaterialRuleHolder::is_instance(env, rule)? {
-        let holder = McMaterialRuleHolder::holder(env, rule)?;
-        let inner = McHolder::value(env, &holder)?;
-        if inner.is_null() {
-            return Ok(false);
-        }
-        return count_rule(env, &inner, depth + 1, total);
-    }
-
-    *total = *total + 1;
-    Ok(*total <= MAX_INSTRUCTIONS)
 }
 
 fn compile_condition(
@@ -384,18 +339,52 @@ fn compile_condition(
     Ok(-1)
 }
 
-fn sample_ore_vein_volume<'local>(
-    env: &mut JNIEnv<'local>,
-    samplers: &JObject<'_>,
-    expected_volume: &JObject<'_>,
-    function: &JObject<'_>,
-) -> Result<(JObject<'local>, JObject<'local>), NativeError> {
-    let sampler = McDensitySamplerSet::get(env, samplers, function)?;
-    let size = McDensityVolume::size(env, expected_volume)?;
-    let buffer = McDensityBuffer::create_unpooled(env, size)?;
-    McDensitySamplerBound::sample_volume(env, &sampler, &buffer, expected_volume)?;
-    let values = McDensityBuffer::values(env, &buffer)?;
-    Ok((sampler, values))
+/// Scans the sampled density volume and returns the inclusive block-Y range
+/// that contains at least one `density > 0` sample. An empty `(1, 0)` range
+/// means no sample in the volume can enter a vein; `(i32::MIN, i32::MAX)`
+/// disables the early-out if the array is unexpectedly short.
+fn scan_positive_y_range(
+    env: &mut JNIEnv<'_>,
+    values_obj: &JObject<'_>,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_y: i32,
+) -> Result<(i32, i32), NativeError> {
+    let sx = size_x as usize;
+    let sy = size_y as usize;
+    let sz = size_z as usize;
+    let total = sx.saturating_mul(sy).saturating_mul(sz);
+    let range = with_array_critical::<f32, _>(env, values_obj, |values| {
+        if values.len() < total {
+            return (i32::MIN, i32::MAX);
+        }
+        let mut min_iy: i32 = i32::MAX;
+        let mut max_iy: i32 = i32::MIN;
+        for iz in 0..sz {
+            for ix in 0..sx {
+                let base = (iz * sx + ix) * sy;
+                let column = &values[base..base + sy];
+                for (iy, value) in column.iter().enumerate() {
+                    if *value > 0.0f32 {
+                        let iy = iy as i32;
+                        if iy < min_iy {
+                            min_iy = iy;
+                        }
+                        if iy > max_iy {
+                            max_iy = iy;
+                        }
+                    }
+                }
+            }
+        }
+        if min_iy > max_iy {
+            (1, 0)
+        } else {
+            (min_y.saturating_add(min_iy), min_y.saturating_add(max_iy))
+        }
+    })?;
+    Ok(range)
 }
 
 fn compile_ore_vein(
@@ -426,10 +415,15 @@ fn compile_ore_vein(
     let richness_function = McOreVeinRule::richness(env, rule)?;
     let filler_gap_function = McOreVeinRule::filler_gap(env, rule)?;
     let samplers = McMaterialRuleContext::density_samplers(env, context)?;
-    let (density_sampler, density_values) =
-        sample_ore_vein_volume(env, &samplers, &expected_volume, &density_function)?;
-    let (richness_sampler, richness_values) =
-        sample_ore_vein_volume(env, &samplers, &expected_volume, &richness_function)?;
+    // Density is queried for every block, so keep the batched volume snapshot.
+    // Richness and filler-gap only run inside a rare vein hit and are sampled
+    // on demand instead of eagerly filling two full 3D volumes per chunk.
+    let density_sampler = McDensitySamplerSet::get(env, &samplers, &density_function)?;
+    let size = McDensityVolume::size(env, &expected_volume)?;
+    let buffer = McDensityBuffer::create_unpooled(env, size)?;
+    McDensitySamplerBound::sample_volume(env, &density_sampler, &buffer, &expected_volume)?;
+    let density_values = McDensityBuffer::values(env, &buffer)?;
+    let richness_sampler = McDensitySamplerSet::get(env, &samplers, &richness_function)?;
     let filler_gap_sampler = McDensitySamplerSet::get(env, &samplers, &filler_gap_function)?;
     let min_x = McDensityVolume::min_x(env, &expected_volume)?;
     let min_y = McDensityVolume::min_y(env, &expected_volume)?;
@@ -437,6 +431,8 @@ fn compile_ore_vein(
     let size_x = McDensityVolume::size_x(env, &expected_volume)?;
     let size_y = McDensityVolume::size_y(env, &expected_volume)?;
     let size_z = McDensityVolume::size_z(env, &expected_volume)?;
+    let (positive_min_y, positive_max_y) =
+        scan_positive_y_range(env, &density_values, size_x, size_y, size_z, min_y)?;
 
     let ore_block = McOreVeinRule::ore_block(env, rule)?;
     let raw_ore_block = McOreVeinRule::raw_ore_block(env, rule)?;
@@ -446,7 +442,7 @@ fn compile_ore_vein(
     let evaluator_class = ENGINE_ORE_VEIN_EVALUATOR_CLASS.get(env, ENGINE_ORE_VEIN_EVALUATOR)?;
     let evaluator = env.new_object(
         evaluator_class,
-        "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;FLnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;[F[FIIIIIIJJ)V",
+        "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;FLnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;[FIIIIIIIIJJ)V",
         &[
             JValue::Object(&ore_block),
             JValue::Object(&raw_ore_block),
@@ -456,13 +452,14 @@ fn compile_ore_vein(
             JValue::Object(&richness_sampler),
             JValue::Object(&filler_gap_sampler),
             JValue::Object(&density_values),
-            JValue::Object(&richness_values),
             JValue::Int(min_x),
             JValue::Int(min_y),
             JValue::Int(min_z),
             JValue::Int(size_x),
             JValue::Int(size_y),
             JValue::Int(size_z),
+            JValue::Int(positive_min_y),
+            JValue::Int(positive_max_y),
             JValue::Long(seed_lo),
             JValue::Long(seed_hi),
         ],
@@ -475,20 +472,32 @@ fn compile_rule(
     rule: &JObject<'_>,
     context: &JObject<'_>,
     builder: &mut RuleBuilder,
-) -> Result<(), NativeError> {
+    depth: usize,
+    total: &mut usize,
+) -> Result<bool, NativeError> {
+    if depth > MAX_DEPTH {
+        return Ok(false);
+    }
+
     if McSequenceRule::is_instance(env, rule)? {
         let sequence = McSequenceRule::sequence(env, rule)?;
         let len = JavaList::size(env, &sequence)?;
         let mut index: i32 = 0;
         while index < len {
             let item = JavaList::get(env, &sequence, index)?;
-            compile_rule(env, &item, context, builder)?;
+            if !compile_rule(env, &item, context, builder, depth + 1, total)? {
+                return Ok(false);
+            }
             index = index + 1;
         }
-        return Ok(());
+        return Ok(true);
     }
 
     if McConditionRule::is_instance(env, rule)? {
+        *total = *total + 1;
+        if *total >= MAX_INSTRUCTIONS {
+            return Ok(false);
+        }
         let condition = McConditionRule::if_true(env, rule)?;
         let compiled = compile_condition(env, &condition, context, builder, 0, false)?;
         let condition_index = if compiled >= 0 {
@@ -501,18 +510,25 @@ fn compile_rule(
         let pc = builder.emit(OP_CONDITION, condition_index, 0);
 
         let then_run = McConditionRule::then_run(env, rule)?;
-        compile_rule(env, &then_run, context, builder)?;
+        if !compile_rule(env, &then_run, context, builder, depth + 1, total)? {
+            return Ok(false);
+        }
         builder.patch_jump(pc, builder.code.len() as i32);
-        return Ok(());
+        return Ok(true);
     }
 
     if McMaterialRuleHolder::is_instance(env, rule)? {
         let holder = McMaterialRuleHolder::holder(env, rule)?;
         let inner = McHolder::value(env, &holder)?;
         if inner.is_null() {
-            return Ok(());
+            return Ok(false);
         }
-        return compile_rule(env, &inner, context, builder);
+        return compile_rule(env, &inner, context, builder, depth + 1, total);
+    }
+
+    *total = *total + 1;
+    if *total >= MAX_INSTRUCTIONS {
+        return Ok(false);
     }
 
     if McBlockRule::is_instance(env, rule)? {
@@ -520,7 +536,7 @@ fn compile_rule(
         let state_index = builder.states.len() as i32;
         builder.states.push(to_global_ref(env, &state)?);
         builder.emit(OP_BLOCK, state_index, 0);
-        return Ok(());
+        return Ok(true);
     }
 
     if McOreVeinRule::is_instance(env, rule)? {
@@ -528,7 +544,7 @@ fn compile_rule(
             let leaf_index = builder.leaves.len() as i32;
             builder.leaves.push(evaluator);
             builder.emit(OP_LEAF, leaf_index, 0);
-            return Ok(());
+            return Ok(true);
         }
     }
 
@@ -536,7 +552,7 @@ fn compile_rule(
     let leaf_index = builder.leaves.len() as i32;
     builder.leaves.push(to_global_ref(env, &evaluator)?);
     builder.emit(OP_LEAF, leaf_index, 0);
-    Ok(())
+    Ok(true)
 }
 
 #[mocha_native(class = pkg!("engine/SurfaceRuleNative"))]
@@ -551,27 +567,21 @@ pub fn compile_surface_rule_object(
 
     let mut env = ctx.env()?;
     let mut total: usize = 0;
-    let counted = rule.with_jobject(|jrule| count_rule(&mut env, jrule, 0, &mut total));
-    match counted {
-        Ok(true) if total + 1 <= MAX_INSTRUCTIONS => {}
-        Ok(_) => return Ok(JvmObject::null()),
+    let mut builder = RuleBuilder::new();
+    let compiled = rule.with_jobject(|jrule| {
+        context.with_jobject(|jcontext| {
+            compile_rule(&mut env, jrule, jcontext, &mut builder, 0, &mut total)
+        })
+    });
+    match compiled {
+        Ok(true) => {}
+        Ok(false) => return Ok(JvmObject::null()),
         Err(_) => {
             if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
             }
             return Ok(JvmObject::null());
         }
-    }
-
-    let mut builder = RuleBuilder::new();
-    let compiled = rule.with_jobject(|jrule| {
-        context.with_jobject(|jcontext| compile_rule(&mut env, jrule, jcontext, &mut builder))
-    });
-    if compiled.is_err() {
-        if env.exception_check().unwrap_or(false) {
-            let _ = env.exception_clear();
-        }
-        return Ok(JvmObject::null());
     }
     let code = env.new_int_array(builder.code.len() as i32)?;
     env.set_int_array_region(&code, 0, &builder.code)?;
