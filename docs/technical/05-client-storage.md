@@ -1,0 +1,8 @@
+# 2.5 Meshing, Occlusion, BitStorage & Compression
+
+Back to [Technical Details](../TECHNICAL_DETAILS.md).
+
+- **Meshing & Client Occlusion (`meshing.rs`, `occlusion.rs`)**: 64-bit bitwise `VisGraph#resolve()`, $O(\text{palette})$ empty/buried `SectionCompiler` fast-path, and 0-JNI **Exact Opaque-Cube 3-Level AVX2 Hi-Z** (`128×72 → 32×18 → 8×5`, `SectionOcclusionGraphMixin` + non-Mixin `CremaOcclusionHelper` with 30-frame static-camera caching). At `SectionCompiler#compile` HEAD, `capture_section_bricks_object` records a `4×4×4` mask of fully `BlockState#isSolidRender()` `4³` bricks per section; the culler collapses full `16³` sections and `8³` octants into single cubes, projects each cube's three camera-facing faces at their maximum corner clip `w` into the linear-`w` depth pyramid (auto-gated when `< 8` stamped cubes), and tests candidates with conservatively expanded AABBs (`[-0.5, 16.5]`) and nearest corner `w`.
+- **Adaptive Rayon Scheduler (`pool.rs`)**: Tracks concurrent native calls via `ACTIVE_NATIVE_TASKS`; fans out onto a bounded `crema-worker` pool (reserving cores for client rendering) on single-chunk bursts and runs sequentially on the caller's thread when MC's `Worker-Main-*` pool is already busy across chunks.
+- **BitStorage (`bitstorage.rs`)**: Specialized 4/5/6/8-bit SWAR unpack (`unpack_bit_storage_raw`), zero-GC histogram count, and fused multi-heightmap priming (`HeightmapPrimeMixin`).
+- **Compression (`compression.rs`)**: Pure-Rust `zlib-rs` SIMD deflate/inflate with safepoint-safe zero-copy off-heap Netty direct `ByteBuf` paths (`CompressionMixin`, `CompressionDecoderMixin`) and region storage (`RegionDecompressMixin`, `RegionCompressMixin`).
