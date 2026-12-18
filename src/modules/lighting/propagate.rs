@@ -100,7 +100,7 @@ pub fn propagate_section_light_raw(opacity: &[i8], emission: &[i8], nibble_data:
 /// Falls back cleanly (`Ok(false)`) if any emitting section contains blocks with
 /// `useShapeForLightOcclusion() == true` or missing light storage.
 #[mocha_native(class = ENGINE_LIGHTING)]
-pub fn propagate_block_light_sources_object(
+pub fn propagate_block_light_sources_section_legacy(
     ctx: &mut NativeContext,
     engine_obj: JvmObject,
     chunk_pos_obj: JvmObject,
@@ -327,4 +327,28 @@ pub fn propagate_block_light_sources_object(
             Ok(false)
         }
     }
+}
+
+/// Whole-column entrypoint used by the MC 26.3 Mixin.
+///
+/// The per-section implementation above is retained only as a reference fallback;
+/// production propagation goes through [`super::chunk::propagate_block_light_chunk`],
+/// which solves all sections and hands only the outer chunk boundary to vanilla.
+#[mocha_native(class = ENGINE_LIGHTING)]
+pub fn propagate_block_light_sources_object(
+    ctx: &mut NativeContext,
+    engine_obj: JvmObject,
+    chunk_pos_obj: JvmObject,
+) -> Result<bool, NativeError> {
+    super::chunk::propagate_block_light_chunk(ctx, engine_obj, chunk_pos_obj)
+}
+
+/// MC 26.3 `SkyLightEngine#propagateLightSources(ChunkPos)` entrypoint.
+#[mocha_native(class = ENGINE_LIGHTING)]
+pub fn propagate_sky_light_sources_object(
+    ctx: &mut NativeContext,
+    engine_obj: JvmObject,
+    chunk_pos_obj: JvmObject,
+) -> Result<bool, NativeError> {
+    super::sky::propagate_sky_light_chunk(ctx, engine_obj, chunk_pos_obj)
 }

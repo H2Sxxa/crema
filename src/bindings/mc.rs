@@ -5,7 +5,7 @@
 //! `get_field_unchecked`, `call_method_unchecked`) — zero manual `jfieldID`
 //! or `jmethodID` boilerplate.
 
-use mocha_jvm::{Array, JvmObject, mocha_bind};
+use mocha_jvm::{mocha_bind, Array, JvmObject};
 
 use super::jdk::JavaBitSet;
 
@@ -299,6 +299,9 @@ pub trait McBlockState {
     #[rename("propagatesSkylightDown")]
     fn propagates_skylight_down(&self) -> bool;
 
+    #[rename("canOcclude")]
+    fn can_occlude(&self) -> bool;
+
     #[rename("useShapeForLightOcclusion")]
     fn use_shape_for_light_occlusion(&self) -> bool;
 
@@ -354,6 +357,12 @@ pub trait McChunkSkyLightSources {
 
     #[field("heightmap", descriptor = "Lnet/minecraft/util/BitStorage;")]
     fn heightmap(&self) -> JvmObject;
+
+    #[rename("getLowestSourceY")]
+    fn get_lowest_source_y(&self, x: i32, z: i32) -> i32;
+
+    #[rename("getHighestLowestSourceY")]
+    fn get_highest_lowest_source_y(&self) -> i32;
 }
 
 #[mocha_bind("net/minecraft/core/BlockPos$MutableBlockPos")]
@@ -540,6 +549,55 @@ pub trait McInterpolatedSampler {
 // MC 26.3 LightEngine / DataLayer / SectionPos / BlockPos (Lighting BFS)
 // ---------------------------------------------------------------------------
 
+#[mocha_bind("io/github/h2sxxa/crema/engine/CremaLightPaletteHelper")]
+pub trait McCremaLightPaletteHelper {
+    fn fill_sections(
+        storage: McLayerLightSectionStorage,
+        chunk: McChunkAccess,
+        chunk_x: i32,
+        chunk_z: i32,
+        min_section_y: i32,
+        section_count: i32,
+        out: Array<i32>,
+        block_size: i32,
+    ) -> i32;
+}
+
+#[mocha_bind("io/github/h2sxxa/crema/engine/CremaLightBoundaryHelper")]
+pub trait McCremaLightBoundaryHelper {
+    fn extract_face(
+        storage: McLayerLightSectionStorage,
+        chunk: McChunkAccess,
+        neighbor_x: i32,
+        neighbor_z: i32,
+        target_min_section_y: i32,
+        target_sections: i32,
+        face: i32,
+        out: Array<i8>,
+    ) -> i32;
+}
+
+#[mocha_bind("io/github/h2sxxa/crema/engine/CremaLightLayerHelper")]
+pub trait McCremaLightLayerHelper {
+    fn read_sections(
+        storage: McLayerLightSectionStorage,
+        chunk_x: i32,
+        chunk_z: i32,
+        min_section_y: i32,
+        section_count: i32,
+        out: Array<i8>,
+    ) -> i32;
+
+    fn write_sections(
+        storage: McLayerLightSectionStorage,
+        chunk_x: i32,
+        chunk_z: i32,
+        min_section_y: i32,
+        section_count: i32,
+        input: Array<i8>,
+    ) -> i32;
+}
+
 #[mocha_bind("net/minecraft/world/level/chunk/DataLayer")]
 pub trait McDataLayer {
     #[rename("getData")]
@@ -551,8 +609,26 @@ pub trait McLayerLightSectionStorage {
     #[rename("storingLightForSection")]
     fn storing_light_for_section(&self, section_pos: i64) -> bool;
 
+    #[rename("lightOnInSection")]
+    fn light_on_in_section(&self, section_pos: i64) -> bool;
+
     #[rename("getDataLayerToWrite")]
     fn get_data_layer_to_write(&self, section_pos: i64) -> McDataLayer;
+
+    #[rename("getDataLayer")]
+    fn get_data_layer(&self, section_pos: i64, updating: bool) -> McDataLayer;
+
+    #[rename("crema$getDataLayer")]
+    fn crema_get_data_layer(&self, section_pos: i64, updating: bool) -> McDataLayer;
+
+    #[rename("crema$getDataLayerToWrite")]
+    fn crema_get_data_layer_to_write(&self, section_pos: i64) -> McDataLayer;
+
+    #[rename("crema$storingLightForSection")]
+    fn crema_storing_light_for_section(&self, section_pos: i64) -> bool;
+
+    #[rename("markSectionAndNeighborsAsAffected")]
+    fn mark_section_and_neighbors_as_affected(&self, section_pos: i64);
 }
 
 #[mocha_bind("net/minecraft/world/level/lighting/LightEngine$QueueEntry")]
@@ -576,8 +652,26 @@ pub trait McLightEngine {
     #[rename("getChunk")]
     fn get_chunk(&self, cx: i32, cz: i32) -> McLightChunk;
 
+    #[rename("setLightEnabled")]
+    fn set_light_enabled(&self, chunk_pos: McChunkPos, enabled: bool);
+
     #[rename("enqueueIncrease")]
     fn enqueue_increase(&self, block_pos: i64, entry: i64);
+}
+
+#[mocha_bind("net/minecraft/world/level/lighting/SkyLightEngine")]
+pub trait McSkyLightEngine {
+    #[rename("getChunkSources")]
+    fn get_chunk_sources(&self, cx: i32, cz: i32) -> McChunkSkyLightSources;
+}
+
+#[mocha_bind("net/minecraft/world/level/lighting/SkyLightSectionStorage")]
+pub trait McSkyLightSectionStorage {
+    #[rename("getTopSectionY")]
+    fn get_top_section_y(&self, zero_node: i64) -> i32;
+
+    #[rename("getBottomSectionY")]
+    fn get_bottom_section_y(&self) -> i32;
 }
 
 #[mocha_bind("net/minecraft/core/SectionPos")]
