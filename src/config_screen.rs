@@ -286,8 +286,12 @@ fn state_badge_text<'local>(
     )
 }
 
-fn text_obj<'local>(env: &mut JNIEnv<'local>, value: &str) -> Result<JObject<'local>, NativeError> {
-    Ok(env.new_string(value)?.into())
+fn text_obj<'local>(
+    env: &mut JNIEnv<'local>,
+    gui: &GuiMapping,
+    value: &str,
+) -> Result<JObject<'local>, NativeError> {
+    gui.literal(env, value)
 }
 
 pub(crate) fn diagnostics_sections<'local>(
@@ -306,15 +310,15 @@ pub(crate) fn diagnostics_sections<'local>(
     let environment = vec![
         (
             gui.translatable(env, "crema.config.diagnostics.mc_version")?,
-            text_obj(env, mc_ver)?,
+            text_obj(env, gui, mc_ver)?,
         ),
         (
             gui.translatable(env, "crema.config.diagnostics.profile")?,
-            text_obj(env, profile)?,
+            text_obj(env, gui, profile)?,
         ),
         (
             gui.translatable(env, "crema.config.diagnostics.mapping")?,
-            text_obj(env, mapping)?,
+            text_obj(env, gui, mapping)?,
         ),
     ];
 
@@ -348,7 +352,7 @@ pub(crate) fn diagnostics_sections<'local>(
     for (label_key, value) in counters {
         calls.push((
             gui.translatable(env, label_key)?,
-            text_obj(env, &value)?,
+            text_obj(env, gui, &value)?,
         ));
     }
 

@@ -82,6 +82,7 @@ pub struct GuiMapping {
     pub text_class: &'static str,
     pub text_desc: &'static str,
     pub mutable_text_desc: &'static str,
+    pub text_literal: &'static str,
     pub translatable_no_args: &'static str,
     pub translatable_args: &'static str,
     pub init_method: &'static str,
@@ -134,6 +135,7 @@ pub const FABRIC_GUI: GuiMapping = GuiMapping {
     text_class: "net/minecraft/class_2561",
     text_desc: "Lnet/minecraft/class_2561;",
     mutable_text_desc: "Lnet/minecraft/class_5250;",
+    text_literal: "method_43470",
     translatable_no_args: "method_43471",
     translatable_args: "method_43469",
     init_method: "method_25426",
@@ -186,6 +188,7 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
     text_class: "net/minecraft/network/chat/Component",
     text_desc: "Lnet/minecraft/network/chat/Component;",
     mutable_text_desc: "Lnet/minecraft/network/chat/MutableComponent;",
+    text_literal: "literal",
     translatable_no_args: "translatable",
     translatable_args: "translatable",
     init_method: "init",
@@ -285,6 +288,23 @@ impl GuiMapping {
                 self.translatable_no_args,
                 &desc,
                 &[JValue::Object(&jkey)],
+            )?
+            .l()?)
+    }
+
+    pub fn literal<'local>(
+        &self,
+        env: &mut JNIEnv<'local>,
+        value: &str,
+    ) -> Result<JObject<'local>, NativeError> {
+        let jvalue = env.new_string(value)?;
+        let desc = format!("(Ljava/lang/String;){}", self.mutable_text_desc);
+        Ok(env
+            .call_static_method(
+                self.text_class,
+                self.text_literal,
+                &desc,
+                &[JValue::Object(&jvalue)],
             )?
             .l()?)
     }
