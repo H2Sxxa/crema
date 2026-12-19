@@ -39,6 +39,7 @@ pub fn trilinear_interpolate_volume_f32(
     {
         return;
     }
+    let layout = crate::versions::density_layout();
 
     let inv_xz = 1.0f32 / (cell_xz as f32);
     let inv_y = 1.0f32 / (cell_y as f32);
@@ -123,8 +124,7 @@ pub fn trilinear_interpolate_volume_f32(
     let max_cz = c_sz - 1;
 
     let eval_col = |col_idx: usize, col: &mut [f32]| {
-        let iz = col_idx / d_sx;
-        let ix = col_idx % d_sx;
+        let (ix, iz) = layout.column_coords(col_idx, d_sx, d_sz);
 
         let rel_x = (d_min_x + ix as i32 - c_min_x).max(0) as usize;
         let cx0 = (rel_x / cell_xz).min(max_cx);
@@ -137,10 +137,10 @@ pub fn trilinear_interpolate_volume_f32(
         let fz = (rel_z % cell_xz) as f32 * inv_xz;
 
         let bases = [
-            (cz0 * c_sx + cx0) * c_sy,
-            (cz0 * c_sx + cx1) * c_sy,
-            (cz1 * c_sx + cx0) * c_sy,
-            (cz1 * c_sx + cx1) * c_sy,
+            layout.volume_index(cx0, 0, cz0, c_sx, c_sy, c_sz),
+            layout.volume_index(cx1, 0, cz0, c_sx, c_sy, c_sz),
+            layout.volume_index(cx0, 0, cz1, c_sx, c_sy, c_sz),
+            layout.volume_index(cx1, 0, cz1, c_sx, c_sy, c_sz),
         ];
         let frac = (fx, fz);
 

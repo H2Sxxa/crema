@@ -143,12 +143,21 @@ pub(super) fn compile_spline_function<'local>(
     state: &mut DagCompileState<'local>,
     depth: usize,
 ) -> Result<Option<u16>, NativeError> {
-    let sp_obj = get_obj_field(
-        env,
-        node,
-        "sampler",
-        "Lnet/minecraft/util/BoundedFloatFunction;",
-    )?;
+    let sp_obj = match get_obj_field(env, node, "spline", "Lnet/minecraft/util/CubicSpline$Multipoint;")
+    {
+        Ok(sp_obj) => sp_obj,
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            get_obj_field(
+                env,
+                node,
+                "sampler",
+                "Lnet/minecraft/util/BoundedFloatFunction;",
+            )?
+        }
+    };
     let Some(compiled_sp) = compile_spline_node(env, &sp_obj, state, depth + 1)? else {
         return Ok(None);
     };

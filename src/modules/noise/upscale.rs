@@ -22,12 +22,37 @@ const MODE_COSINE: i32 = 2;
 const MODE_CUBIC: i32 = 3;
 const MODE_B_SPLINE_CUBIC: i32 = 4;
 
+#[derive(Clone, Copy, Debug)]
+pub struct UpscaleAxisSpec {
+    pub mode: i32,
+    pub cell_size: i32,
+}
+
 #[derive(Clone, Copy)]
-struct Plan {
-    mode: i32,
-    output_count: i32,
-    min_output: i32,
-    cell_size: i32,
+pub(crate) struct AxisPlan {
+    pub(crate) mode: i32,
+    pub(crate) output_count: i32,
+    pub(crate) min_output: i32,
+    pub(crate) cell_size: i32,
+    pub(crate) cell_sample_count: i32,
+    pub(crate) cell_sample_min_block: i32,
+    pub(crate) cell_sample_step: i32,
+    pub(crate) exactly_aligned: bool,
+}
+
+impl AxisPlan {
+    fn from_raw(mode: i32, output_count: i32, min_output: i32, cell_size: i32) -> Self {
+        Self {
+            mode,
+            output_count,
+            min_output,
+            cell_size,
+            cell_sample_count: 0,
+            cell_sample_min_block: 0,
+            cell_sample_step: 0,
+            exactly_aligned: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +89,95 @@ fn sample_count(mode: i32) -> Option<usize> {
         MODE_CUBIC | MODE_B_SPLINE_CUBIC => Some(4),
         _ => None,
     }
+}
+
+#[inline]
+fn mode_sampling(mode: i32) -> Option<(i32, i32, bool)> {
+    match mode {
+        MODE_NEAREST => Some((0, 0, true)),
+        MODE_LINEAR | MODE_COSINE => Some((0, 1, true)),
+        MODE_CUBIC => Some((1, 2, true)),
+        MODE_B_SPLINE_CUBIC => Some((1, 2, false)),
+        _ => None,
+    }
+}
+
+#[inline]
+fn is_multiple_of(value: i32, divisor: i32) -> bool {
+    value % divisor == 0
+}
+
+/// Mirrors `UpscaleFunction$Axis#planUpsample` for one axis of a density volume.
+pub(crate) fn plan_upsample(
+    axis: UpscaleAxisSpec,
+    min_block: i32,
+    size: i32,
+    step_block: i32,
+) -> Option<AxisPlan> {
+    let (samples_before, samples_after, exact_value_on_vertex) = mode_sampling(axis.mode)?;
+    if !(1..=MAX_CELL_SIZE as i32).contains(&axis.cell_size) || size <= 0 || step_block <= 0 {
+        return None;
+    }
+    let local_cell_size = if size == 1 {
+        axis.cell_size
+    } else {
+        step_block
+    };
+    let max_block = min_block.checked_add((size - 1).checked_mul(local_cell_size)?)?;
+    let min_multiple = is_multiple_of(min_block, axis.cell_size);
+    let max_multiple = is_multiple_of(max_block, axis.cell_size);
+    let local_multiple = is_multiple_of(local_cell_size, axis.cell_size);
+
+    if local_multiple && min_multiple && exact_value_on_vertex {
+        return Some(AxisPlan {
+            mode: MODE_NEAREST,
+            output_count: size,
+            min_output: 0,
+            cell_size: 1,
+            cell_sample_count: size,
+            cell_sample_min_block: min_block,
+            cell_sample_step: local_cell_size,
+            exactly_aligned: true,
+        });
+    }
+    if !is_multiple_of(axis.cell_size, local_cell_size) {
+        return None;
+    }
+
+    let first_cell = min_block.div_euclid(axis.cell_size);
+    let last_cell = max_block.div_euclid(axis.cell_size);
+    let first_sample = first_cell - samples_before;
+    let trim_vertex = if exact_value_on_vertex && max_multiple {
+        1
+    } else {
+        0
+    };
+    let last_sample = last_cell + (samples_after - trim_vertex).max(0);
+    let min_cell_output_blocks = first_cell
+        .checked_mul(axis.cell_size)?
+        .checked_sub(min_block)?;
+    let (min_output, output_cell_size) = if local_cell_size == 1 || size == 1 {
+        (min_cell_output_blocks, axis.cell_size)
+    } else {
+        if !is_multiple_of(min_cell_output_blocks, local_cell_size) {
+            return None;
+        }
+        (
+            min_cell_output_blocks / local_cell_size,
+            axis.cell_size / local_cell_size,
+        )
+    };
+
+    Some(AxisPlan {
+        mode: axis.mode,
+        output_count: last_cell - first_cell + 1,
+        min_output,
+        cell_size: output_cell_size,
+        cell_sample_count: last_sample - first_sample + 1,
+        cell_sample_min_block: first_sample.checked_mul(axis.cell_size)?,
+        cell_sample_step: axis.cell_size,
+        exactly_aligned: false,
+    })
 }
 
 #[inline(always)]
@@ -198,7 +312,7 @@ fn fill_cell_y(
     mut output_index: usize,
     min_y: i32,
     max_y: i32,
-    plan_y: Plan,
+    plan_y: AxisPlan,
     axis: UpscaleAxis,
     table_y: &[Coeff; MAX_CELL_SIZE],
 ) {
@@ -243,8 +357,8 @@ fn fill_cell_zy(
     max_z: i32,
     min_y: i32,
     max_y: i32,
-    plan_y: Plan,
-    plan_z: Plan,
+    plan_y: AxisPlan,
+    plan_z: AxisPlan,
     axis: UpscaleAxis,
     table_y: &[Coeff; MAX_CELL_SIZE],
     table_z: &[Coeff; MAX_CELL_SIZE],
@@ -303,9 +417,9 @@ fn fill_cell(
     cell_x: i32,
     cell_y: i32,
     cell_z: i32,
-    plan_x: Plan,
-    plan_y: Plan,
-    plan_z: Plan,
+    plan_x: AxisPlan,
+    plan_y: AxisPlan,
+    plan_z: AxisPlan,
     axis: UpscaleAxis,
     table_x: &[Coeff; MAX_CELL_SIZE],
     table_y: &[Coeff; MAX_CELL_SIZE],
@@ -356,7 +470,7 @@ fn fill_cell(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn upscale_volume_f32(
+pub(crate) fn upscale_volume_f32(
     input: &[f32],
     output: &mut [f32],
     input_size_x: i32,
@@ -365,9 +479,9 @@ fn upscale_volume_f32(
     output_size_x: i32,
     output_size_y: i32,
     output_size_z: i32,
-    plan_x: Plan,
-    plan_y: Plan,
-    plan_z: Plan,
+    plan_x: AxisPlan,
+    plan_y: AxisPlan,
+    plan_z: AxisPlan,
 ) -> bool {
     if input_size_x <= 0
         || input_size_y <= 0
@@ -558,24 +672,9 @@ pub fn upscale_volume_raw(
         output_size_x,
         output_size_y,
         output_size_z,
-        Plan {
-            mode: mode_x,
-            output_count: output_count_x,
-            min_output: min_output_x,
-            cell_size: cell_size_x,
-        },
-        Plan {
-            mode: mode_y,
-            output_count: output_count_y,
-            min_output: min_output_y,
-            cell_size: cell_size_y,
-        },
-        Plan {
-            mode: mode_z,
-            output_count: output_count_z,
-            min_output: min_output_z,
-            cell_size: cell_size_z,
-        },
+        AxisPlan::from_raw(mode_x, output_count_x, min_output_x, cell_size_x),
+        AxisPlan::from_raw(mode_y, output_count_y, min_output_y, cell_size_y),
+        AxisPlan::from_raw(mode_z, output_count_z, min_output_z, cell_size_z),
     );
     if ok {
         stats::record_noise();

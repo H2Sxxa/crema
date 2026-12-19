@@ -43,6 +43,8 @@ fn write_section_storage(
     size_x: i32,
     size_y: i32,
     size_z: i32,
+    stride_x: usize,
+    stride_z: usize,
     y_start: i32,
     y_end: i32,
     default_is_air: bool,
@@ -63,10 +65,11 @@ fn write_section_storage(
             let mut ix = 0;
             while ix < size_x {
                 let local_x = (min_x + ix) & 15;
-                let column_base = (iz * size_x + ix) * size_y;
+                let column_base = (ix as usize * stride_x + iz as usize * stride_z)
+                    * size_y as usize;
                 let mut y = y_start;
                 while y <= y_end {
-                    let index = (column_base + (y - min_y)) as usize;
+                    let index = column_base + (y - min_y) as usize;
                     let kind = (values[index] as i32) & 3;
                     let id = if kind == 0 {
                         if default_is_air { -1 } else { ids[0] }
@@ -136,6 +139,8 @@ fn fill_blocks(
     else {
         return Ok(false);
     };
+    let (stride_x, stride_z) =
+        crate::versions::density_layout().column_strides(size_x as usize, size_z as usize);
 
     // The heightmap pass already walks every column top-down, so collect each
     // touched section's state mask and one setup position in that same pass.
@@ -227,6 +232,8 @@ fn fill_blocks(
                     size_x,
                     size_y,
                     size_z,
+                    stride_x,
+                    stride_z,
                     y_start,
                     y_end,
                     default_is_air,
@@ -239,10 +246,11 @@ fn fill_blocks(
                     let mut ix = 0;
                     while ix < size_x {
                         let local_x = (min_x + ix) & 15;
-                        let column_base = (iz * size_x + ix) * size_y;
+                        let column_base = (ix as usize * stride_x + iz as usize * stride_z)
+                            * size_y as usize;
                         let mut y = y_start;
                         while y <= y_end {
-                            let index = (column_base + (y - min_y)) as usize;
+                            let index = column_base + (y - min_y) as usize;
                             let kind = (values[index] as i32) & 3;
                             let state = if kind == 0 {
                                 if default_is_air { None } else { Some(default) }

@@ -1,6 +1,7 @@
 //! Full-column fused noise evaluation.
 
 use super::prepare::{PreparedLayer, build_dot_tables, prepare_face};
+use crate::versions::DensityLayout;
 
 #[inline(always)]
 fn apply_cell_coeff(
@@ -187,11 +188,12 @@ pub(super) fn eval_prepared_column(
     layers: &[PreparedLayer],
     use_avx2: bool,
     size_x: usize,
+    size_z: usize,
+    layout: DensityLayout,
     col_idx: usize,
     col: &mut [f32],
 ) {
-    let iz = col_idx / size_x;
-    let ix = col_idx % size_x;
+    let (ix, iz) = layout.column_coords(col_idx, size_x, size_z);
     if use_avx2 {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         // SAFETY: Runtime feature check confirmed AVX2 + FMA support.

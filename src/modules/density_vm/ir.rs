@@ -7,6 +7,7 @@ use mocha_jvm::jni::objects::GlobalRef;
 
 use crate::modules::noise::NoiseLayerSpec;
 use crate::modules::noise::SimplexPerm;
+use crate::modules::noise::UpscaleAxisSpec;
 
 use super::jit::JitKernel;
 
@@ -128,7 +129,9 @@ impl CompiledSpline {
                 let d1 = derivatives[lo + 1];
                 let p = d0 * span - (v1 - v0);
                 let q = -d1 * span + (v1 - v0);
-                v0 + t * (v1 - v0) + t * (1.0 - t) * (p * (1.0 - t) + q * t)
+                let base = v0 + t * (v1 - v0);
+                let slope = p + t * (q - p);
+                base + t * (1.0 - t) * slope
             }
         }
     }
@@ -250,6 +253,12 @@ pub enum DagOp {
         sub_dag: Arc<CompiledDag>,
         cell_xz: i32,
         cell_y: i32,
+    },
+    /// MC 26.4 `UpscaleFunction$Sampler` / `NearestNeighborSampler`: sample the
+    /// input on a coarse cell lattice, then upscale to the output volume.
+    Upscaled {
+        sub_dag: Arc<CompiledDag>,
+        axes: [UpscaleAxisSpec; 3],
     },
     /// Fixed-coordinate slice (`SliceFunction$XzSampler` / `YSampler` / `XSampler` / `ZSampler`).
     Slice {
@@ -388,7 +397,7 @@ impl CompiledDag {
 /// `InterpolatedFunction` needs a coarse volume and is therefore only volume-evaluable.
 pub fn insts_point_evaluable(insts: &[DagInst]) -> bool {
     insts.iter().all(|inst| match &inst.op {
-        DagOp::Interpolated { .. } | DagOp::Beardifier => false,
+        DagOp::Interpolated { .. } | DagOp::Upscaled { .. } | DagOp::Beardifier => false,
         DagOp::Slice { sub_dag, .. }
         | DagOp::FindTopSurface {
             density: sub_dag, ..

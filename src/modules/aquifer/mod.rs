@@ -241,18 +241,21 @@ pub fn aquifer_compute_substance_batch(
             if slice.len() < count as usize {
                 return false;
             }
+            let (stride_x, stride_z) = crate::versions::density_layout()
+                .column_strides(size_x as usize, size_z as usize);
             for iz in 0..size_z {
                 let z = min_z + iz;
                 for ix in 0..size_x {
                     let x = min_x + ix;
-                    let base = (iz * size_x + ix) * size_y;
-                    let end = base + size_y;
+                    let base = (ix as usize * stride_x + iz as usize * stride_z)
+                        * size_y as usize;
+                    let end = base + size_y as usize;
                     if sampler
                         .compute_substance_column(
                             x,
                             min_y,
                             z,
-                            &mut slice[base as usize..end as usize],
+                            &mut slice[base..end],
                         )
                         .is_err()
                     {

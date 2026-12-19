@@ -24,6 +24,7 @@ pub(crate) fn visit_op_inputs(op: &DagOp, mut f: impl FnMut(u16)) {
         | DagOp::GradientClamped { .. }
         | DagOp::Noise { .. }
         | DagOp::Interpolated { .. }
+        | DagOp::Upscaled { .. }
         | DagOp::Slice { .. }
         | DagOp::ShiftBNoise { .. }
         | DagOp::DistanceToPoint { .. }
@@ -130,6 +131,7 @@ pub(crate) fn visit_op_inputs_mut(op: &mut DagOp, mut f: impl FnMut(&mut u16)) {
         | DagOp::GradientClamped { .. }
         | DagOp::Noise { .. }
         | DagOp::Interpolated { .. }
+        | DagOp::Upscaled { .. }
         | DagOp::Slice { .. }
         | DagOp::ShiftBNoise { .. }
         | DagOp::DistanceToPoint { .. }

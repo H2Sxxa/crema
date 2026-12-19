@@ -351,29 +351,25 @@ fn scan_positive_y_range(
     size_z: i32,
     min_y: i32,
 ) -> Result<(i32, i32), NativeError> {
-    let sx = size_x as usize;
     let sy = size_y as usize;
-    let sz = size_z as usize;
-    let total = sx.saturating_mul(sy).saturating_mul(sz);
+    let total = (size_x as usize)
+        .saturating_mul(sy)
+        .saturating_mul(size_z as usize);
     let range = with_array_critical::<f32, _>(env, values_obj, |values| {
         if values.len() < total {
             return (i32::MIN, i32::MAX);
         }
         let mut min_iy: i32 = i32::MAX;
         let mut max_iy: i32 = i32::MIN;
-        for iz in 0..sz {
-            for ix in 0..sx {
-                let base = (iz * sx + ix) * sy;
-                let column = &values[base..base + sy];
-                for (iy, value) in column.iter().enumerate() {
-                    if *value > 0.0f32 {
-                        let iy = iy as i32;
-                        if iy < min_iy {
-                            min_iy = iy;
-                        }
-                        if iy > max_iy {
-                            max_iy = iy;
-                        }
+        for column in values[..total].chunks_exact(sy) {
+            for (iy, value) in column.iter().enumerate() {
+                if *value > 0.0f32 {
+                    let iy = iy as i32;
+                    if iy < min_iy {
+                        min_iy = iy;
+                    }
+                    if iy > max_iy {
+                        max_iy = iy;
                     }
                 }
             }
@@ -433,6 +429,9 @@ fn compile_ore_vein(
     let size_z = McDensityVolume::size_z(env, &expected_volume)?;
     let (positive_min_y, positive_max_y) =
         scan_positive_y_range(env, &density_values, size_x, size_y, size_z, min_y)?;
+    let layout = crate::versions::density_layout();
+    let x_stride = layout.column_stride_x(size_z as usize) as i32;
+    let z_stride = layout.column_stride_z(size_x as usize) as i32;
 
     let ore_block = McOreVeinRule::ore_block(env, rule)?;
     let raw_ore_block = McOreVeinRule::raw_ore_block(env, rule)?;
@@ -442,7 +441,7 @@ fn compile_ore_vein(
     let evaluator_class = ENGINE_ORE_VEIN_EVALUATOR_CLASS.get(env, ENGINE_ORE_VEIN_EVALUATOR)?;
     let evaluator = env.new_object(
         evaluator_class,
-        "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;FLnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;[FIIIIIIIIJJ)V",
+        "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;FLnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;Lnet/minecraft/world/level/levelgen/densityfunction/DensitySampler$Bound;[FIIIIIIIIIIJJ)V",
         &[
             JValue::Object(&ore_block),
             JValue::Object(&raw_ore_block),
@@ -458,6 +457,8 @@ fn compile_ore_vein(
             JValue::Int(size_x),
             JValue::Int(size_y),
             JValue::Int(size_z),
+            JValue::Int(x_stride),
+            JValue::Int(z_stride),
             JValue::Int(positive_min_y),
             JValue::Int(positive_max_y),
             JValue::Long(seed_lo),

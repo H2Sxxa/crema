@@ -199,6 +199,10 @@ fn compile_node<'local>(
         "net.minecraft.world.level.levelgen.densityfunction.op.InterpolatedFunction$Sampler" => {
             shape::compile_interpolated(env, node, state, depth)?
         }
+        "net.minecraft.world.level.levelgen.densityfunction.op.upscale.UpscaleFunction$Sampler"
+        | "net.minecraft.world.level.levelgen.densityfunction.op.upscale.UpscaleFunction$NearestNeighborSampler" => {
+            shape::compile_upscaled(env, node, &cname, state, depth)?
+        }
         "net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction$XzSampler"
         | "net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction$YSampler"
         | "net.minecraft.world.level.levelgen.densityfunction.op.SliceFunction$XSampler"

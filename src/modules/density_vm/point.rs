@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 
 use crate::modules::noise::{VolumeGrid, eval_noise_layers_point, eval_noise_layers_point_shifted};
+use crate::versions::DensityLayout;
 
 use super::ir::{CompiledDag, DagOp};
 use super::scalar::{apply_binary, apply_distance, apply_round, apply_unary, eval_interval_index};
@@ -35,6 +36,7 @@ pub(super) fn supports_point_eval(dag: &CompiledDag) -> bool {
                     && *cell_y > 0
                     && visit(sub_dag, depth + 1, true)
             }
+            DagOp::Upscaled { .. } => false,
             DagOp::Slice { sub_dag, .. } => visit(sub_dag, depth + 1, inside_interpolated),
             DagOp::FindTopSurface { density, .. } => visit(density, depth + 1, inside_interpolated),
             _ => true,
@@ -76,20 +78,39 @@ fn supports_point_eval_cached(dag: &CompiledDag) -> bool {
 }
 
 /// Pointwise evaluation for tiny volumes, avoiding slab/prepared setup.
-pub(super) fn eval_dag_points_small(dag: &CompiledDag, dst: &mut [f32], grid: VolumeGrid) {
+pub(super) fn eval_dag_points_small(
+    dag: &CompiledDag,
+    dst: &mut [f32],
+    grid: VolumeGrid,
+    layout: DensityLayout,
+) {
     let (size_x, size_y, size_z) = (grid.size.x, grid.size.y, grid.size.z);
     let (min_x, min_y, min_z) = (grid.min.x, grid.min.y, grid.min.z);
     let (step_x, step_y, step_z) = (grid.step.x, grid.step.y, grid.step.z);
     let mut pool = Vec::new();
     let mut idx = 0usize;
-    for iz in 0..size_z {
+    let mut emit_column = |ix: usize, iz: usize| {
+        let x = min_x + (ix as i32) * step_x;
         let z = min_z + (iz as i32) * step_z;
-        for ix in 0..size_x {
-            let x = min_x + (ix as i32) * step_x;
-            for iy in 0..size_y {
-                let y = min_y + (iy as i32) * step_y;
-                dst[idx] = eval_dag_point(dag, x, y, z, 0, &mut pool);
-                idx += 1;
+        for iy in 0..size_y {
+            let y = min_y + (iy as i32) * step_y;
+            dst[idx] = eval_dag_point(dag, x, y, z, 0, &mut pool);
+            idx += 1;
+        }
+    };
+    match layout {
+        DensityLayout::Zxy => {
+            for iz in 0..size_z {
+                for ix in 0..size_x {
+                    emit_column(ix, iz);
+                }
+            }
+        }
+        DensityLayout::Xzy => {
+            for ix in 0..size_x {
+                for iz in 0..size_z {
+                    emit_column(ix, iz);
+                }
             }
         }
     }
@@ -364,6 +385,7 @@ fn eval_dag_point_into(
                 cell_xz,
                 cell_y,
             } => eval_interpolated_point(sub_dag, *cell_xz, *cell_y, x, y, z, depth, pool),
+            DagOp::Upscaled { .. } => unreachable!("UpscaleFunction is not point-evaluable"),
             DagOp::Beardifier => 0.0,
         };
         scalars[idx] = value;

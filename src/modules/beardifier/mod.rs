@@ -649,6 +649,9 @@ fn write_volume(
 
     let size_x = volume.size_x as usize;
     let size_y = volume.size_y as usize;
+    let size_z = volume.size_z as usize;
+    let (stride_x, stride_z) =
+        crate::versions::density_layout().column_strides(size_x, size_z);
     let min_y = volume.min_y;
     let step_y = volume.step_y;
     let max_yi = max_yi as usize;
@@ -658,7 +661,7 @@ fn write_volume(
         let block_z = volume.min_z.wrapping_add(zi.wrapping_mul(volume.step_z));
         for xi in min_xi..=max_xi {
             let block_x = volume.min_x.wrapping_add(xi.wrapping_mul(volume.step_x));
-            let column = (zi as usize * size_x + xi as usize) * size_y;
+            let column = (xi as usize * stride_x + zi as usize * stride_z) * size_y;
 
             for piece in pieces {
                 if piece.terrain_adjustment == NONE {

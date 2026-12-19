@@ -188,12 +188,15 @@ impl HeightmapPair {
     {
         let ocean_opaque = self.ocean.opaque;
         let surface_opaque = self.surface.opaque;
+        let (stride_x, stride_z) =
+            crate::versions::density_layout().column_strides(size_x as usize, size_z as usize);
         let mut iz = 0i32;
         while iz < size_z {
             let mut ix = 0i32;
             while ix < size_x {
-                let column_base = (iz * size_x + ix) * size_y;
-                let column = &values[column_base as usize..(column_base + size_y) as usize];
+                let column_base =
+                    (ix as usize * stride_x + iz as usize * stride_z) * size_y as usize;
+                let column = &values[column_base..column_base + size_y as usize];
                 let height_index = (iz as usize) * 16 + ix as usize;
                 let mut ocean_height = self.ocean.heights[height_index];
                 let mut surface_height = self.surface.heights[height_index];

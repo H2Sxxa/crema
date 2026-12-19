@@ -6,10 +6,12 @@ use std::sync::{Arc, Weak};
 
 use crate::modules::beardifier::BeardifierData;
 use crate::modules::noise::{NoiseScale, PreparedNoiseStack, Vec3, VolumeGrid};
+use crate::versions::DensityLayout;
 
 use super::super::ir::{CompiledDag, DagOp};
 use super::eval_compiled_dag;
 use super::interp::{InterpGeometry, PreparedInterpGroup, PreparedInterpolated};
+use super::upscale::eval_upscaled_volume;
 
 pub(super) enum PreparedNode<'a> {
     None,
@@ -195,6 +197,7 @@ pub(super) fn prepare_nodes<'a>(
     union_live: &[bool],
     total: usize,
     beardifier: Option<&BeardifierData>,
+    layout: DensityLayout,
 ) -> Vec<PreparedNode<'a>> {
     let (size_x, size_y, size_z) = (grid.size.x, grid.size.y, grid.size.z);
     let (min_x, min_y, min_z) = (grid.min.x, grid.min.y, grid.min.z);
@@ -259,7 +262,7 @@ pub(super) fn prepare_nodes<'a>(
                     let (c_sx, c_sz) = (exact_c_sx, exact_c_sz);
                     let coarse_grid = grid_at(exact_min_cx, exact_min_cz, c_sx, c_sz);
                     let coarse = if single_column {
-                        let mut buf = Vec::with_capacity(c_sx * c_sy * c_sz);
+                        let mut buf = vec![0.0f32; c_sx * c_sy * c_sz];
                         for iz in 0..c_sz {
                             for ix in 0..c_sx {
                                 let column = eval_coarse_column(
@@ -272,7 +275,10 @@ pub(super) fn prepare_nodes<'a>(
                                     *cell_y,
                                     beardifier,
                                 );
-                                buf.extend_from_slice(&column);
+                                let base =
+                                    layout.volume_index(ix, 0, iz, c_sx, c_sy, c_sz);
+                                let len = column.len().min(c_sy);
+                                buf[base..base + len].copy_from_slice(&column[..len]);
                             }
                         }
                         Arc::new(buf)
@@ -286,6 +292,7 @@ pub(super) fn prepare_nodes<'a>(
                             grid,
                             *cell_xz as usize,
                             *cell_y as usize,
+                            layout,
                         ),
                     ));
                 } else {
@@ -316,6 +323,14 @@ pub(super) fn prepare_nodes<'a>(
                 let mut slice_buf = vec![0.0f32; slice_grid.total()];
                 eval_compiled_dag(sub_dag, &mut slice_buf, slice_grid, beardifier);
                 prepared.push(PreparedNode::FullVolume(slice_buf));
+            }
+            DagOp::Upscaled { sub_dag, axes } => {
+                prepared.push(PreparedNode::FullVolume(eval_upscaled_volume(
+                    sub_dag,
+                    axes,
+                    grid,
+                    beardifier,
+                )));
             }
             DagOp::Noise {
                 layers,

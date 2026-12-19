@@ -34,6 +34,8 @@ pub struct OreVeinEvaluator {
     size_x: i32,
     size_y: i32,
     size_z: i32,
+    x_stride: i32,
+    z_stride: i32,
     positive_min_y: i32,
     positive_max_y: i32,
     seed_lo: i64,
@@ -59,6 +61,8 @@ impl OreVeinEvaluator {
         size_x: i32,
         size_y: i32,
         size_z: i32,
+        x_stride: i32,
+        z_stride: i32,
         positive_min_y: i32,
         positive_max_y: i32,
         seed_lo: i64,
@@ -79,6 +83,8 @@ impl OreVeinEvaluator {
             size_x,
             size_y,
             size_z,
+            x_stride,
+            z_stride,
             positive_min_y,
             positive_max_y,
             seed_lo,
@@ -127,7 +133,7 @@ impl OreVeinEvaluator {
             && relative_y < self.size_y
             && relative_z < self.size_z
         {
-            ((relative_z * self.size_x) + relative_x) * self.size_y + relative_y
+            (relative_x * self.x_stride + relative_z * self.z_stride) * self.size_y + relative_y
         } else {
             -1
         };

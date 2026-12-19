@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::modules::noise::{VolumeGrid, lerp_f32};
+use crate::versions::DensityLayout;
 
 /// Per-column constants for 8-lane trilinear interpolation.
 #[derive(Clone, Copy)]
@@ -105,6 +106,7 @@ impl PreparedInterpolated {
         dst_grid: VolumeGrid,
         cell_xz: usize,
         cell_y: usize,
+        layout: DensityLayout,
     ) -> Self {
         let (c_sx, c_sy, c_sz) = (coarse_grid.size.x, coarse_grid.size.y, coarse_grid.size.z);
         let d_sx = dst_grid.size.x;
@@ -115,8 +117,7 @@ impl PreparedInterpolated {
 
         let mut columns = Vec::with_capacity(d_sx * d_sz);
         for col in 0..d_sx * d_sz {
-            let ix = col % d_sx;
-            let iz = col / d_sx;
+            let (ix, iz) = layout.column_coords(col, d_sx, d_sz);
             let rel_x = (dst_grid.min.x + ix as i32 - coarse_grid.min.x).max(0) as usize;
             let rel_z = (dst_grid.min.z + iz as i32 - coarse_grid.min.z).max(0) as usize;
             let cx0 = (rel_x / cell_xz).min(max_cx);
@@ -124,10 +125,10 @@ impl PreparedInterpolated {
             let cz0 = (rel_z / cell_xz).min(max_cz);
             let cz1 = (cz0 + 1).min(max_cz);
             columns.push(InterpColumn {
-                base00: ((cz0 * c_sx + cx0) * c_sy) as u32,
-                base10: ((cz0 * c_sx + cx1) * c_sy) as u32,
-                base01: ((cz1 * c_sx + cx0) * c_sy) as u32,
-                base11: ((cz1 * c_sx + cx1) * c_sy) as u32,
+                base00: layout.volume_index(cx0, 0, cz0, c_sx, c_sy, c_sz) as u32,
+                base10: layout.volume_index(cx1, 0, cz0, c_sx, c_sy, c_sz) as u32,
+                base01: layout.volume_index(cx0, 0, cz1, c_sx, c_sy, c_sz) as u32,
+                base11: layout.volume_index(cx1, 0, cz1, c_sx, c_sy, c_sz) as u32,
                 fx: (rel_x % cell_xz) as f32 * inv_xz,
                 fz: (rel_z % cell_xz) as f32 * inv_xz,
             });

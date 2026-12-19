@@ -25,6 +25,124 @@ pub struct McVersion {
     pub raw: String,
 }
 
+/// Linear memory layout used by Minecraft's `DensityVolume` / `DensityBuffer`.
+///
+/// Minecraft 26.3 stores columns as `(z * size_x + x)` while 26.4 stores them
+/// as `(x * size_z + z)`. All native volume kernels read the active layout once
+/// at their entry point and use the corresponding stride formulas instead of
+/// branching per voxel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DensityLayout {
+    /// MC 26.3: `index = (z * size_x + x) * size_y + y`.
+    Zxy,
+    /// MC 26.4: `index = (x * size_z + z) * size_y + y`.
+    Xzy,
+}
+
+impl DensityLayout {
+    /// Returns the `(x, z)` column strides in column units.
+    #[inline(always)]
+    pub const fn column_strides(self, size_x: usize, size_z: usize) -> (usize, usize) {
+        match self {
+            Self::Zxy => (1, size_x),
+            Self::Xzy => (size_z, 1),
+        }
+    }
+
+    #[inline(always)]
+    pub const fn column_stride_x(self, size_z: usize) -> usize {
+        match self {
+            Self::Zxy => 1,
+            Self::Xzy => size_z,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn column_stride_z(self, size_x: usize) -> usize {
+        match self {
+            Self::Zxy => size_x,
+            Self::Xzy => 1,
+        }
+    }
+
+    /// Converts `(x, z)` within a volume to its column index.
+    #[inline(always)]
+    pub const fn column_index(
+        self,
+        x: usize,
+        z: usize,
+        size_x: usize,
+        size_z: usize,
+    ) -> usize {
+        let (stride_x, stride_z) = self.column_strides(size_x, size_z);
+        x * stride_x + z * stride_z
+    }
+
+    /// Converts a sequential column index back to `(x, z)`.
+    #[inline(always)]
+    pub const fn column_coords(
+        self,
+        column: usize,
+        size_x: usize,
+        size_z: usize,
+    ) -> (usize, usize) {
+        match self {
+            Self::Zxy => (column % size_x, column / size_x),
+            Self::Xzy => (column / size_z, column % size_z),
+        }
+    }
+
+    /// Converts `(x, y, z)` within a volume to its linear buffer index.
+    #[inline(always)]
+    pub const fn volume_index(
+        self,
+        x: usize,
+        y: usize,
+        z: usize,
+        size_x: usize,
+        size_y: usize,
+        size_z: usize,
+    ) -> usize {
+        let (stride_x, stride_z) = self.column_strides(size_x, size_z);
+        (x * stride_x + z * stride_z) * size_y + y
+    }
+}
+
+/// Distance formula used by `Climate$Parameter#distance(long)` when traversing
+/// the biome climate search tree.
+///
+/// MC 26.4 adds `1` to the upper-bound branch (`target - max + 1`), while 26.3
+/// uses `target - max`. The value is selected once from the active version and
+/// folded into the BVH instead of branching per query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClimateDistanceMetric {
+    Mc263,
+    Mc264,
+}
+
+impl ClimateDistanceMetric {
+    /// Offset added to the upper-bound branch of `Climate$Parameter.distance`.
+    #[inline(always)]
+    pub const fn upper_bound_shift(self) -> i32 {
+        match self {
+            Self::Mc263 => 0,
+            Self::Mc264 => 1,
+        }
+    }
+}
+
+/// Interface flavor implemented by native biome resolvers.
+///
+/// MC 26.4 split `BiomeResolver` into `BiomeResolver` and
+/// `NoiseBiomeResolver`. Internal callers select the generated subclass from
+/// this active-version value so accessory caches never instantiate a 26.3
+/// object while running on 26.4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BiomeResolverAbi {
+    Mc263,
+    Mc264,
+}
+
 impl McVersion {
     pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
@@ -62,6 +180,21 @@ pub trait VersionProfile: Sync {
 
     /// Returns `true` if this profile applies to `version`.
     fn matches(&self, version: &McVersion) -> bool;
+
+    /// Volume memory layout used by this version.
+    fn density_layout(&self) -> DensityLayout {
+        DensityLayout::Zxy
+    }
+
+    /// Distance metric used by the biome climate R-tree search.
+    fn climate_distance_metric(&self) -> ClimateDistanceMetric {
+        ClimateDistanceMetric::Mc263
+    }
+
+    /// Interface flavor implemented by generated biome resolver objects.
+    fn biome_resolver_abi(&self) -> BiomeResolverAbi {
+        BiomeResolverAbi::Mc263
+    }
 }
 
 /// Ordered registry of built-in version profiles.
@@ -76,6 +209,9 @@ static PROFILES: &[&dyn VersionProfile] = &[
 pub struct ActiveVersionInfo {
     pub version: McVersion,
     pub profile_id: &'static str,
+    pub density_layout: DensityLayout,
+    pub climate_distance_metric: ClimateDistanceMetric,
+    pub biome_resolver_abi: BiomeResolverAbi,
 }
 
 static ACTIVE_VERSION: OnceLock<ActiveVersionInfo> = OnceLock::new();
@@ -91,10 +227,16 @@ pub fn init_version_profile(ctx: &mut NativeContext) -> &'static ActiveVersionIn
             Some(profile) => ActiveVersionInfo {
                 version,
                 profile_id: profile.id(),
+                density_layout: profile.density_layout(),
+                climate_distance_metric: profile.climate_distance_metric(),
+                biome_resolver_abi: profile.biome_resolver_abi(),
             },
             None => ActiveVersionInfo {
                 version,
                 profile_id: "generic",
+                density_layout: DensityLayout::Zxy,
+                climate_distance_metric: ClimateDistanceMetric::Mc263,
+                biome_resolver_abi: BiomeResolverAbi::Mc263,
             },
         }
     })
@@ -103,6 +245,35 @@ pub fn init_version_profile(ctx: &mut NativeContext) -> &'static ActiveVersionIn
 /// Returns the active version info if initialized.
 pub fn active_version() -> Option<&'static ActiveVersionInfo> {
     ACTIVE_VERSION.get()
+}
+
+/// Returns the active `DensityBuffer` layout. Falls back to the 26.3 layout
+/// before loader initialization so early callers remain conservative.
+#[inline]
+pub fn density_layout() -> DensityLayout {
+    ACTIVE_VERSION
+        .get()
+        .map_or(DensityLayout::Zxy, |info| info.density_layout)
+}
+
+/// Returns the active biome climate distance metric. Falls back to the 26.3
+/// metric before loader initialization so early callers remain conservative.
+#[inline]
+pub fn climate_distance_metric() -> ClimateDistanceMetric {
+    ACTIVE_VERSION
+        .get()
+        .map_or(ClimateDistanceMetric::Mc263, |info| {
+            info.climate_distance_metric
+        })
+}
+
+/// Returns the active biome resolver interface flavor. Falls back to the 26.3
+/// ABI before loader initialization so early callers remain conservative.
+#[inline]
+pub fn biome_resolver_abi() -> BiomeResolverAbi {
+    ACTIVE_VERSION
+        .get()
+        .map_or(BiomeResolverAbi::Mc263, |info| info.biome_resolver_abi)
 }
 
 fn detect_mc_version(ctx: &mut NativeContext) -> McVersion {

@@ -9,6 +9,7 @@ use crate::bindings::mc::{McDensityBuffer, McDensityVolume};
 use crate::config::CremaModule;
 use crate::package::*;
 use crate::stats;
+use crate::versions::density_layout;
 
 use super::{NoiseScale, Vec3, VolumeGrid};
 
@@ -100,6 +101,7 @@ pub fn add_noise_stack_to_volume_f32(
     if total == 0 || layers.is_empty() || values.len() < total {
         return;
     }
+    let layout = density_layout();
 
     let prepared: Vec<PreparedLayer<'_>> = layers
         .iter()
@@ -122,12 +124,28 @@ pub fn add_noise_stack_to_volume_f32(
                 .par_chunks_mut(size_y)
                 .enumerate()
                 .for_each(|(col_idx, col)| {
-                    eval_prepared_column(&prepared, use_avx2, size_x, col_idx, col);
+                    eval_prepared_column(
+                        &prepared,
+                        use_avx2,
+                        size_x,
+                        size_z,
+                        layout,
+                        col_idx,
+                        col,
+                    );
                 });
         });
     } else {
         for (col_idx, col) in values[..total].chunks_mut(size_y).enumerate() {
-            eval_prepared_column(&prepared, use_avx2, size_x, col_idx, col);
+            eval_prepared_column(
+                &prepared,
+                use_avx2,
+                size_x,
+                size_z,
+                layout,
+                col_idx,
+                col,
+            );
         }
     }
 }

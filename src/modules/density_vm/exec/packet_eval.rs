@@ -3,6 +3,7 @@
 use crate::modules::noise::{
     ColumnLayer, FaceCarry, eval_noise_layers_point, eval_noise_layers_point_shifted,
 };
+use crate::versions::DensityLayout;
 
 use super::super::ir::{CompiledDag, DagOp};
 use super::super::point::find_top_surface;
@@ -36,6 +37,8 @@ pub(super) struct PacketCtx<'a, 'p> {
     pub(super) step_y: i32,
     pub(super) size_x: usize,
     pub(super) size_y: usize,
+    pub(super) size_z: usize,
+    pub(super) layout: DensityLayout,
     pub(super) max_y: usize,
     pub(super) col_idx: usize,
     pub(super) col_base: usize,
@@ -56,7 +59,8 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
         columns: &[ColumnLayer],
     ) -> [f32; 8] {
         let (bx, bz, min_y, step_y) = (self.bx, self.bz, self.min_y, self.step_y);
-        let (size_x, size_y, max_y) = (self.size_x, self.size_y, self.max_y);
+        let (size_x, size_y, size_z, max_y) =
+            (self.size_x, self.size_y, self.size_z, self.max_y);
         let (col_idx, col_base, ix, iz) = (self.col_idx, self.col_base, self.ix, self.iz);
         let dag = self.dag;
         match &dag.insts[r].op {
@@ -69,6 +73,10 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
                 PreparedNode::FullVolume(buf) => load_packet8(buf, col_base, iy0, size_y),
                 _ => [0.0f32; 8],
             },
+            DagOp::Upscaled { .. } => match &self.prepared[r] {
+                PreparedNode::FullVolume(buf) => load_packet8(buf, col_base, iy0, size_y),
+                _ => [0.0f32; 8],
+            },
             DagOp::Slice {
                 fixed_x,
                 fixed_y,
@@ -78,9 +86,10 @@ impl<'a, 'p> PacketCtx<'a, 'p> {
                 PreparedNode::FullVolume(buf) => {
                     let sx = if fixed_x.is_some() { 1 } else { size_x };
                     let sy = if fixed_y.is_some() { 1 } else { size_y };
+                    let sz = if fixed_z.is_some() { 1 } else { size_z };
                     let qx = if fixed_x.is_some() { 0 } else { ix };
                     let qz = if fixed_z.is_some() { 0 } else { iz };
-                    let base = (qz * sx + qx) * sy;
+                    let base = self.layout.volume_index(qx, 0, qz, sx, sy, sz);
                     if fixed_y.is_some() {
                         [buf[base]; 8]
                     } else {

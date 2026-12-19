@@ -329,6 +329,7 @@ pub fn analyze_dag_intervals(
                 Interval::new(0.0, hi)
             }
             DagOp::Round { .. } | DagOp::FindTopSurface { .. } => Interval::UNBOUNDED,
+            DagOp::Upscaled { .. } => Interval::UNBOUNDED,
             DagOp::EndIsland { .. } => Interval::new(-0.84375, 0.5625),
             DagOp::Beardifier => {
                 if beardifier_active {
@@ -655,7 +656,7 @@ pub fn analyze_dag_intervals(
                 live[*upper as usize] = true;
             }
             DagOp::EndIsland { .. } | DagOp::Beardifier => {}
-            DagOp::Interpolated { .. } | DagOp::Slice { .. } => {}
+            DagOp::Interpolated { .. } | DagOp::Upscaled { .. } | DagOp::Slice { .. } => {}
         }
     }
 

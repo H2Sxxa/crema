@@ -16,6 +16,7 @@ mod packet_eval;
 mod prepare;
 mod scalar_eval;
 mod schedule;
+mod upscale;
 
 use packet_eval::PacketCtx;
 use prepare::{PreparedNode, prepare_nodes};
@@ -27,6 +28,7 @@ use crate::modules::noise::{ColumnLayer, FaceCarry, Vec3, VolumeGrid};
 use super::interval::{IntervalPlan, analyze_dag_intervals};
 use super::ir::{CompiledDag, DagOp, DagStep};
 use crate::modules::beardifier::BeardifierData;
+use crate::versions::density_layout;
 
 thread_local! {
     static VM_SLOTS: RefCell<Vec<[f32; 8]>> = RefCell::new(Vec::with_capacity(256));
@@ -48,13 +50,15 @@ impl NoiseScratch {
     }
 }
 
-/// Evaluates an entire [`CompiledDag`] into `dst` (layout `(iz * size_x + ix) * size_y + iy`).
+/// Evaluates an entire [`CompiledDag`] into `dst` using the active Minecraft
+/// `DensityBuffer` layout.
 pub(crate) fn eval_compiled_dag(
     dag: &CompiledDag,
     dst: &mut [f32],
     grid: VolumeGrid,
     beardifier: Option<&BeardifierData>,
 ) {
+    let layout = density_layout();
     let (size_x, size_y, size_z) = (grid.size.x, grid.size.y, grid.size.z);
     let (min_x, min_y, min_z) = (grid.min.x, grid.min.y, grid.min.z);
     let (step_x, step_y, step_z) = (grid.step.x, grid.step.y, grid.step.z);
@@ -63,7 +67,7 @@ pub(crate) fn eval_compiled_dag(
         return;
     }
     if total <= 64 && dag.insts.len() <= 16 && super::point::supports_point_eval(dag) {
-        super::point::eval_dag_points_small(dag, dst, grid);
+        super::point::eval_dag_points_small(dag, dst, grid, layout);
         return;
     }
     // 0. Hierarchical Interval Arithmetic pruning (`libfive`-style Y-slab subdivision):
@@ -146,7 +150,7 @@ pub(crate) fn eval_compiled_dag(
         live
     };
 
-    let prepared = prepare_nodes(dag, grid, &union_live, total, beardifier);
+    let prepared = prepare_nodes(dag, grid, &union_live, total, beardifier, layout);
 
     // A grouped interpolated node is emitted once at its leader register. If
     // per-slab liveness kept only a non-leader member, force the leader into
@@ -201,8 +205,7 @@ pub(crate) fn eval_compiled_dag(
     let root_is_2d = dag.insts[root].y_invariant;
 
     let eval_col = |col_idx: usize, col_out: &mut [f32]| {
-        let iz = col_idx / size_x;
-        let ix = col_idx % size_x;
+        let (ix, iz) = layout.column_coords(col_idx, size_x, size_z);
         let bx = min_x + (ix as i32) * step_x;
         let bz = min_z + (iz as i32) * step_z;
         let col_base = col_idx * size_y;
@@ -250,6 +253,8 @@ pub(crate) fn eval_compiled_dag(
                         min_y,
                         size_x,
                         size_y,
+                        size_z,
+                        layout,
                         col_idx,
                         ix,
                         iz,
@@ -264,6 +269,8 @@ pub(crate) fn eval_compiled_dag(
                         step_y,
                         size_x,
                         size_y,
+                        size_z,
+                        layout,
                         max_y,
                         col_idx,
                         col_base,

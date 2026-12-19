@@ -100,12 +100,22 @@ impl<'a> PreparedNoiseStack<'a> {
     pub(crate) fn eval_volume(&self, dst: &mut [f32], grid: VolumeGrid) {
         let size_x = grid.size.x;
         let size_y = grid.size.y;
+        let size_z = grid.size.z;
         let total = grid.total();
         if total == 0 || dst.len() < total || size_y == 0 {
             return;
         }
+        let layout = crate::versions::density_layout();
         for (col_idx, col) in dst[..total].chunks_exact_mut(size_y).enumerate() {
-            super::column::eval_prepared_column(&self.layers, self.use_avx2, size_x, col_idx, col);
+            super::column::eval_prepared_column(
+                &self.layers,
+                self.use_avx2,
+                size_x,
+                size_z,
+                layout,
+                col_idx,
+                col,
+            );
         }
     }
 

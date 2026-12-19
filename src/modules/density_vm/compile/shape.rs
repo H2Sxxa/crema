@@ -7,7 +7,7 @@ use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{JByteArray, JObject};
 
 use crate::modules::density_vm::ir::{DagOp, DistanceMetric, RoundKind, insts_point_evaluable};
-use crate::modules::noise::SimplexPerm;
+use crate::modules::noise::{SimplexPerm, UpscaleAxisSpec};
 
 use super::spline::compile_sub_dag;
 use super::state::DagCompileState;
@@ -69,6 +69,92 @@ pub(super) fn compile_interpolated<'local>(
         },
         false,
     )))
+}
+
+fn read_upscale_axis<'local>(
+    env: &mut JNIEnv<'local>,
+    axis: &JObject<'local>,
+    state: &mut DagCompileState<'local>,
+    label: &str,
+) -> Result<Option<UpscaleAxisSpec>, NativeError> {
+    if axis.is_null() {
+        state.unsupported_class = Some(format!("UpscaleFunction$Axis(null {label})"));
+        return Ok(None);
+    }
+    let mode_obj = get_obj_field(
+        env,
+        axis,
+        "mode",
+        "Lnet/minecraft/world/level/levelgen/densityfunction/op/upscale/UpscaleFunction$Mode;",
+    )?;
+    if mode_obj.is_null() {
+        state.unsupported_class = Some(format!("UpscaleFunction$Axis(null {label} mode)"));
+        return Ok(None);
+    }
+    let mode = env.call_method(&mode_obj, "ordinal", "()I", &[])?.i()?;
+    let cell_size = env.get_field(axis, "cellSize", "I")?.i()?;
+    if !(0..=4).contains(&mode) || !(1..=64).contains(&cell_size) {
+        state.unsupported_class = Some(format!(
+            "UpscaleFunction$Axis({label} mode={mode}, cellSize={cell_size})"
+        ));
+        return Ok(None);
+    }
+    Ok(Some(UpscaleAxisSpec { mode, cell_size }))
+}
+
+pub(super) fn compile_upscaled<'local>(
+    env: &mut JNIEnv<'local>,
+    node: &JObject<'local>,
+    cname: &str,
+    state: &mut DagCompileState<'local>,
+    depth: usize,
+) -> Result<Option<u16>, NativeError> {
+    let input_obj = get_obj_field(env, node, "input", DS_DESC)?;
+    let axes = if cname.ends_with("NearestNeighborSampler") {
+        let x = env.get_field(node, "cellSizeX", "I")?.i()?;
+        let y = env.get_field(node, "cellSizeY", "I")?.i()?;
+        let z = env.get_field(node, "cellSizeZ", "I")?.i()?;
+        if [x, y, z].iter().any(|size| !(1..=64).contains(size)) {
+            state.unsupported_class = Some(format!(
+                "UpscaleFunction$NearestNeighborSampler(cellSize={x}/{y}/{z})"
+            ));
+            return Ok(None);
+        }
+        [
+            UpscaleAxisSpec {
+                mode: 0,
+                cell_size: x,
+            },
+            UpscaleAxisSpec {
+                mode: 0,
+                cell_size: y,
+            },
+            UpscaleAxisSpec {
+                mode: 0,
+                cell_size: z,
+            },
+        ]
+    } else {
+        let axis_desc =
+            "Lnet/minecraft/world/level/levelgen/densityfunction/op/upscale/UpscaleFunction$Axis;";
+        let x_obj = get_obj_field(env, node, "x", axis_desc)?;
+        let y_obj = get_obj_field(env, node, "y", axis_desc)?;
+        let z_obj = get_obj_field(env, node, "z", axis_desc)?;
+        let Some(x) = read_upscale_axis(env, &x_obj, state, "x")? else {
+            return Ok(None);
+        };
+        let Some(y) = read_upscale_axis(env, &y_obj, state, "y")? else {
+            return Ok(None);
+        };
+        let Some(z) = read_upscale_axis(env, &z_obj, state, "z")? else {
+            return Ok(None);
+        };
+        [x, y, z]
+    };
+    let Some(sub_dag) = compile_sub_dag(env, &input_obj, depth + 1, state)? else {
+        return Ok(None);
+    };
+    Ok(Some(state.push(DagOp::Upscaled { sub_dag, axes }, false)))
 }
 
 pub(super) fn compile_slice<'local>(

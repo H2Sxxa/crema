@@ -42,6 +42,14 @@ enum ChunkBiomeResolverFlavor {
 }
 
 impl ChunkBiomeResolverFlavor {
+    #[inline]
+    fn active() -> Self {
+        match crate::versions::biome_resolver_abi() {
+            crate::versions::BiomeResolverAbi::Mc263 => Self::Mc263,
+            crate::versions::BiomeResolverAbi::Mc264 => Self::Mc264,
+        }
+    }
+
     fn class(self) -> (&'static str, &'static CachedClass) {
         match self {
             Self::Mc263 => (ENGINE_BIOME_RESOLVER, &ENGINE_BIOME_RESOLVER_CLASS),
@@ -82,10 +90,12 @@ pub struct ChunkBiomeResolverCore {
     min_y: i32,
     #[rename("minZ")]
     min_z: i32,
-    #[rename("sizeX")]
-    size_x: i32,
     #[rename("sizeY")]
     size_y: i32,
+    #[rename("xStride")]
+    x_stride: i32,
+    #[rename("zStride")]
+    z_stride: i32,
     palette: mocha_jvm::Array<McHolder>,
     indices: mocha_jvm::Array<i32>,
     leaves: mocha_jvm::Array<i32>,
@@ -97,8 +107,9 @@ impl ChunkBiomeResolverCore {
         min_x: i32,
         min_y: i32,
         min_z: i32,
-        size_x: i32,
         size_y: i32,
+        x_stride: i32,
+        z_stride: i32,
         palette: mocha_jvm::Array<McHolder>,
         indices: mocha_jvm::Array<i32>,
         leaves: mocha_jvm::Array<i32>,
@@ -107,8 +118,9 @@ impl ChunkBiomeResolverCore {
             min_x,
             min_y,
             min_z,
-            size_x,
             size_y,
+            x_stride,
+            z_stride,
             palette,
             indices,
             leaves,
@@ -117,22 +129,25 @@ impl ChunkBiomeResolverCore {
 
     #[rename("getNoiseBiome")]
     pub fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
-        let idx: i32 =
-            ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y + (y - self.min_y);
+        let idx: i32 = ((x - self.min_x) * self.x_stride + (z - self.min_z) * self.z_stride)
+            * self.size_y
+            + (y - self.min_y);
         self.palette[self.indices[idx]]
     }
 
     #[rename("getBiome")]
     pub fn get_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
-        let idx: i32 =
-            ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y + (y - self.min_y);
+        let idx: i32 = ((x - self.min_x) * self.x_stride + (z - self.min_z) * self.z_stride)
+            * self.size_y
+            + (y - self.min_y);
         self.palette[self.indices[idx]]
     }
 
     #[rename("crema$leafIndex")]
     pub fn leaf_index(&self, x: i32, y: i32, z: i32) -> i32 {
-        let idx: i32 =
-            ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y + (y - self.min_y);
+        let idx: i32 = ((x - self.min_x) * self.x_stride + (z - self.min_z) * self.z_stride)
+            * self.size_y
+            + (y - self.min_y);
         self.leaves[idx]
     }
 }
@@ -142,13 +157,14 @@ pub struct ChunkBiomeResolver;
 
 #[mocha_class_impl]
 impl ChunkBiomeResolver {
-    #[super_args(8)]
+    #[super_args(9)]
     pub fn new(
         min_x: i32,
         min_y: i32,
         min_z: i32,
-        size_x: i32,
         size_y: i32,
+        x_stride: i32,
+        z_stride: i32,
         palette: mocha_jvm::Array<McHolder>,
         indices: mocha_jvm::Array<i32>,
         leaves: mocha_jvm::Array<i32>,
@@ -166,13 +182,14 @@ pub struct ChunkBiomeResolver264;
 
 #[mocha_class_impl]
 impl ChunkBiomeResolver264 {
-    #[super_args(8)]
+    #[super_args(9)]
     pub fn new(
         min_x: i32,
         min_y: i32,
         min_z: i32,
-        size_x: i32,
         size_y: i32,
+        x_stride: i32,
+        z_stride: i32,
         palette: mocha_jvm::Array<McHolder>,
         indices: mocha_jvm::Array<i32>,
         leaves: mocha_jvm::Array<i32>,
@@ -517,6 +534,10 @@ fn read_param_space_7d(
     if len != 7 {
         return Ok(None);
     }
+    // MC 26.4's `Parameter#distance` adds 1 to the upper branch
+    // (`target - max + 1`). Fold that into the stored upper bound (`max - 1`)
+    // once at compile time so both versions keep the same zero-overhead kernel.
+    let upper_shift = crate::versions::climate_distance_metric().upper_bound_shift();
     let mut mn = [0i32; 7];
     let mut mx = [0i32; 7];
     const SAFE_LIM: i64 = (i32::MAX / 4) as i64;
@@ -531,7 +552,7 @@ fn read_param_space_7d(
             return Ok(None);
         }
         mn[d] = lo as i32;
-        mx[d] = hi as i32;
+        mx[d] = hi as i32 - upper_shift;
     }
     Ok(Some((mn, mx)))
 }
@@ -822,15 +843,19 @@ fn create_chunk_biome_resolver_native<'local>(
 
     let (class_name, class_cache) = flavor.class();
     let resolver_cls = class_cache.get(env, class_name)?;
+    let layout = crate::versions::density_layout();
+    let x_stride = layout.column_stride_x(size_z as usize) as i32;
+    let z_stride = layout.column_stride_z(size_x as usize) as i32;
     let resolver = env.new_object(
         resolver_cls,
-        "(IIIII[Lnet/minecraft/core/Holder;[I[I)V",
+        "(IIIIII[Lnet/minecraft/core/Holder;[I[I)V",
         &[
             JValue::Int(min_x),
             JValue::Int(min_y),
             JValue::Int(min_z),
-            JValue::Int(size_x),
             JValue::Int(size_y),
+            JValue::Int(x_stride),
+            JValue::Int(z_stride),
             JValue::Object(palette_arr_ref.as_obj()),
             JValue::Object(&j_indices),
             JValue::Object(&j_leaves),
@@ -869,7 +894,7 @@ pub fn create_chunk_biome_resolver_object(
         size_x,
         size_y,
         size_z,
-        ChunkBiomeResolverFlavor::Mc263,
+        ChunkBiomeResolverFlavor::active(),
     )
 }
 
@@ -990,7 +1015,7 @@ fn get_prepared_point_region<'local>(
         size_x,
         size_y,
         size_z,
-        ChunkBiomeResolverFlavor::Mc263,
+        ChunkBiomeResolverFlavor::active(),
     )?
     else {
         return Ok(None);

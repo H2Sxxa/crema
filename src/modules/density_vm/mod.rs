@@ -35,7 +35,7 @@ use crate::stats;
 
 const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 
-fn describe_pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
+pub(crate) fn describe_pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
     if !env.exception_check().unwrap_or(false) {
         return None;
     }

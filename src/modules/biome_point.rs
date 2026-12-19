@@ -42,6 +42,14 @@ enum PointBiomeResolverFlavor {
 }
 
 impl PointBiomeResolverFlavor {
+    #[inline]
+    fn active() -> Self {
+        match crate::versions::biome_resolver_abi() {
+            crate::versions::BiomeResolverAbi::Mc263 => Self::Mc263,
+            crate::versions::BiomeResolverAbi::Mc264 => Self::Mc264,
+        }
+    }
+
     fn class(self) -> (&'static str, &'static CachedClass) {
         match self {
             Self::Mc263 => (
@@ -771,7 +779,7 @@ pub fn create_point_biome_resolver_object(
         ctx,
         source_obj,
         sampler_obj,
-        PointBiomeResolverFlavor::Mc263,
+        PointBiomeResolverFlavor::active(),
     )
 }
 
@@ -824,7 +832,12 @@ fn create_point_biome_resolver_object_with_flavor(
     match result {
         Ok(obj) if !obj.is_null() => Ok(JvmObject::from_local(obj)),
         Ok(_) => Ok(JvmObject::null()),
-        Err(_) => {
+        Err(error) => {
+            if crate::trace::enabled() {
+                let detail = crate::modules::density_vm::describe_pending_exception(&mut env)
+                    .unwrap_or_else(|| error.to_string());
+                eprintln!("[crema] biome point resolver native fallback: {detail}");
+            }
             if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
             }
