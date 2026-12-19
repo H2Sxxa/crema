@@ -28,6 +28,7 @@ pub(crate) struct ViewFrame<'a> {
     pub items: &'a [ConfigItem],
     pub category_title_key: &'a str,
     pub max_scroll: i32,
+    pub sidebar_max_scroll: i32,
 }
 
 pub(crate) fn prepare(
@@ -39,7 +40,10 @@ pub(crate) fn prepare(
     mouse_y: i32,
     scroll_target: f32,
     max_scroll: i32,
-) -> i32 {
+    sidebar_scroll_target: f32,
+    sidebar_max_scroll: i32,
+    dark: bool,
+) -> (i32, i32) {
     let dt = motion_state.tick();
     if motion_state.last_category != active {
         motion_state.last_category = active;
@@ -63,18 +67,34 @@ pub(crate) fn prepare(
     }
     let scroll_px = motion_state.scroll.value.round() as i32;
 
-    let nav_pill_target = (layout.nav_y + active * NAV_ITEM_STRIDE + NAV_ITEM_HEIGHT / 2) as f32;
+    motion_state.sidebar_scroll.set_target(sidebar_scroll_target);
+    motion_state
+        .sidebar_scroll
+        .update(dt, SCROLL_SPRING_STIFFNESS, SCROLL_SPRING_DAMPING);
+    if motion_state.sidebar_scroll.value < 0.0 {
+        motion_state.sidebar_scroll.value = 0.0;
+        motion_state.sidebar_scroll.velocity = 0.0;
+    } else if motion_state.sidebar_scroll.value > sidebar_max_scroll as f32 {
+        motion_state.sidebar_scroll.value = sidebar_max_scroll as f32;
+        motion_state.sidebar_scroll.velocity = 0.0;
+    }
+    let sidebar_scroll_px = motion_state.sidebar_scroll.value.round() as i32;
+
+    let nav_pill_target = (layout.nav_y + active * NAV_ITEM_STRIDE + NAV_ITEM_HEIGHT / 2
+        - sidebar_scroll_px) as f32;
     motion_state.nav_pill_y.set_target(nav_pill_target);
     motion_state.nav_pill_y.update(dt, 300.0, 28.0);
 
     for (i, _) in CATEGORIES.iter().enumerate() {
+        let item_y = layout.nav_y + (i as i32) * NAV_ITEM_STRIDE - sidebar_scroll_px;
+        let visible = item_y + NAV_ITEM_HEIGHT > layout.nav_y && item_y < layout.nav_bottom;
         let rect = UiRect::new(
             layout.nav_x,
-            layout.nav_y + (i as i32) * NAV_ITEM_STRIDE,
+            item_y,
             layout.nav_w,
             NAV_ITEM_HEIGHT,
         );
-        let target = if m3::contains(rect, mouse_x, mouse_y) {
+        let target = if visible && m3::contains(rect, mouse_x, mouse_y) {
             1.0
         } else {
             0.0
@@ -127,8 +147,19 @@ pub(crate) fn prepare(
     };
     motion_state.done_hover.set_target(done_target);
     motion_state.done_hover.update(dt, 320.0, 34.0);
+    let theme_target = if m3::contains(layout.theme_rect, mouse_x, mouse_y) {
+        1.0
+    } else {
+        0.0
+    };
+    motion_state.theme_hover.set_target(theme_target);
+    motion_state.theme_hover.update(dt, 320.0, 34.0);
+    motion_state
+        .theme_pos
+        .set_target(if dark { 0.0 } else { 1.0 });
+    motion_state.theme_pos.update(dt, 260.0, 30.0);
 
-    scroll_px
+    (scroll_px, sidebar_scroll_px)
 }
 
 pub(crate) fn draw<'local>(
@@ -141,36 +172,21 @@ pub(crate) fn draw<'local>(
     let gui = frame.gui;
     let layout = frame.layout;
     let mut batch = GuiBatch::new(frame.gui_kind, font);
+    let palette = m3::Palette::mix(
+        m3::Palette::dark(),
+        m3::Palette::light(),
+        motion_state.theme_pos.value.clamp(0.0, 1.0),
+    );
 
-    batch.fill(0, 0, frame.width, frame.height, m3::SURFACE);
+    batch.fill(0, 0, frame.width, frame.height, palette.surface);
     batch.fill(
         0,
         0,
         layout.sidebar.w,
         frame.height,
-        m3::SURFACE_CONTAINER_LOW,
+        palette.surface_container_low,
     );
-    if layout.divider_x >= 0 {
-        batch.fill(
-            layout.divider_x,
-            0,
-            layout.divider_x + 1,
-            frame.height,
-            m3::OUTLINE_VARIANT,
-        );
-    }
-
-    let nav_title = gui.translatable(env, "crema.config.nav.title")?;
-    batch.text_left(&nav_title, layout.nav_x + 14, 20, m3::PRIMARY);
-    let nav_subtitle = gui.translatable(env, "crema.config.nav.subtitle")?;
-    batch.text_left(&nav_subtitle, layout.nav_x + 14, 36, m3::ON_SURFACE_VARIANT);
-    batch.fill(
-        layout.nav_x + 4,
-        52,
-        layout.nav_x + layout.nav_w - 4,
-        53,
-        m3::OUTLINE_VARIANT,
-    );
+    let sidebar_scroll_px = motion_state.sidebar_scroll.value.round() as i32;
 
     let nav_slide = |index: usize| -> i32 {
         let local = ((motion_state.reveal - index as f32 * 0.055) / 0.5).clamp(0.0, 1.0);
@@ -183,11 +199,15 @@ pub(crate) fn draw<'local>(
         }
         let hover = motion_state.nav_hover[i].value.clamp(0.0, 1.0);
         if hover > 0.01 {
-            let fill = m3::mix_color(m3::SURFACE_CONTAINER_LOW, m3::SURFACE_CONTAINER_HIGH, hover);
+            let fill = m3::mix_color(
+                palette.surface_container_low,
+                palette.surface_container_high,
+                hover,
+            );
             m3::fill_rounded(
                 &mut batch,
                 layout.nav_x + nav_slide(i),
-                layout.nav_y + (i as i32) * NAV_ITEM_STRIDE,
+                layout.nav_y + (i as i32) * NAV_ITEM_STRIDE - sidebar_scroll_px,
                 layout.nav_w,
                 NAV_ITEM_HEIGHT,
                 m3::RADIUS,
@@ -199,10 +219,14 @@ pub(crate) fn draw<'local>(
     let active_hover = motion_state.nav_hover[frame.active as usize]
         .value
         .clamp(0.0, 1.0);
-    let pill_fill = m3::mix_color(m3::SECONDARY_CONTAINER, m3::ON_SURFACE, active_hover * 0.08);
+    let pill_fill = m3::mix_color(
+        palette.secondary_container,
+        palette.on_surface,
+        active_hover * 0.08,
+    );
     let pill_center = motion_state.nav_pill_y.value.round() as i32;
     let pill_x = layout.nav_x + nav_slide(frame.active as usize);
-    m3::fill_rounded(
+    m3::fill_bordered(
         &mut batch,
         pill_x,
         pill_center - NAV_ITEM_HEIGHT / 2,
@@ -210,12 +234,14 @@ pub(crate) fn draw<'local>(
         NAV_ITEM_HEIGHT,
         m3::RADIUS,
         pill_fill,
+        palette.border,
+        m3::CONTROL_BORDER,
     );
 
     for (i, nav_category) in CATEGORIES.iter().enumerate() {
         let slide = nav_slide(i);
         let x = layout.nav_x + slide;
-        let y = layout.nav_y + (i as i32) * NAV_ITEM_STRIDE;
+        let y = layout.nav_y + (i as i32) * NAV_ITEM_STRIDE - sidebar_scroll_px;
         let is_active = i as i32 == frame.active;
         let hover = motion_state.nav_hover[i].value.clamp(0.0, 1.0);
         let press = motion_state.nav_press(i);
@@ -227,14 +253,14 @@ pub(crate) fn draw<'local>(
                 layout.nav_w,
                 NAV_ITEM_HEIGHT,
                 m3::RADIUS,
-                m3::with_alpha(m3::PRIMARY, press * 0.14),
+                m3::with_alpha(palette.primary, press * 0.14),
             );
         }
 
         let icon_color = if is_active {
-            m3::PRIMARY
+            palette.primary
         } else {
-            m3::mix_color(m3::OUTLINE, m3::ON_SURFACE_VARIANT, hover)
+            m3::mix_color(palette.outline, palette.on_surface_variant, hover)
         };
         m3::draw_nav_icon(
             &mut batch,
@@ -245,11 +271,85 @@ pub(crate) fn draw<'local>(
         );
         let label = gui.translatable(env, nav_category.title_key)?;
         let text_color = if is_active {
-            m3::ON_SECONDARY_CONTAINER
+            palette.on_secondary_container
         } else {
-            m3::mix_color(m3::ON_SURFACE_VARIANT, m3::ON_SURFACE, hover)
+            m3::mix_color(palette.on_surface_variant, palette.on_surface, hover)
         };
         batch.text_left(&label, x + 26, y + (NAV_ITEM_HEIGHT - 8) / 2, text_color);
+    }
+
+    // Repaint sidebar chrome over scrolled nav items to clip them at the
+    // header and the pinned theme row without a mapping-specific scissor.
+    batch.fill(
+        0,
+        0,
+        layout.sidebar.w,
+        layout.nav_y,
+        palette.surface_container_low,
+    );
+    batch.fill(
+        0,
+        layout.nav_bottom,
+        layout.sidebar.w,
+        frame.height,
+        palette.surface_container_low,
+    );
+    if layout.divider_x >= 0 {
+        batch.fill(
+            layout.divider_x,
+            0,
+            layout.divider_x + 1,
+            frame.height,
+            palette.outline_variant,
+        );
+    }
+
+    let nav_title = gui.translatable(env, "crema.config.nav.title")?;
+    batch.text_left(&nav_title, layout.nav_x + 14, 20, palette.primary);
+    let nav_subtitle = gui.translatable(env, "crema.config.nav.subtitle")?;
+    batch.text_left(
+        &nav_subtitle,
+        layout.nav_x + 14,
+        36,
+        palette.on_surface_variant,
+    );
+    batch.fill(
+        layout.nav_x + 4,
+        52,
+        layout.nav_x + layout.nav_w - 4,
+        53,
+        palette.outline_variant,
+    );
+
+    let sidebar_view_h = layout.nav_bottom - layout.nav_y;
+    if frame.sidebar_max_scroll > 0 && sidebar_view_h > 16 {
+        let sidebar_bar_x = layout.nav_x + layout.nav_w + 3;
+        m3::fill_rounded(
+            &mut batch,
+            sidebar_bar_x,
+            layout.nav_y,
+            3,
+            sidebar_view_h,
+            1,
+            palette.outline_variant,
+        );
+        let content_h = CATEGORIES.len() as i32 * NAV_ITEM_STRIDE
+            - (NAV_ITEM_STRIDE - NAV_ITEM_HEIGHT);
+        let thumb_h = ((sidebar_view_h * sidebar_view_h) / content_h.max(1))
+            .clamp(18, sidebar_view_h);
+        let ratio = (motion_state.sidebar_scroll.value / frame.sidebar_max_scroll as f32)
+            .clamp(0.0, 1.0);
+        let thumb_y =
+            layout.nav_y + (((sidebar_view_h - thumb_h) as f32) * ratio).round() as i32;
+        m3::fill_rounded(
+            &mut batch,
+            sidebar_bar_x,
+            thumb_y,
+            3,
+            thumb_h,
+            1,
+            palette.primary,
+        );
     }
 
     let scroll_px = motion_state.scroll.value.round() as i32;
@@ -264,43 +364,59 @@ pub(crate) fn draw<'local>(
         let press = motion_state.card_press(item.anim_id);
         let enabled = get_module_enabled(item.key.to_string());
 
-        let fill = m3::mix_color(m3::SURFACE_CONTAINER, m3::SURFACE_CONTAINER_HIGH, hover);
-        m3::fill_rounded(&mut batch, rect.x, rect.y, rect.w, rect.h, m3::RADIUS, fill);
+        let fill = m3::mix_color(
+            palette.surface_container,
+            palette.surface_container_high,
+            hover,
+        );
+        m3::fill_bordered(
+            &mut batch,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            m3::RADIUS,
+            fill,
+            palette.border,
+            m3::CARD_BORDER,
+        );
         if press > 0.01 {
             m3::fill_rounded(
                 &mut batch,
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                m3::RADIUS,
-                m3::with_alpha(m3::PRIMARY, press * 0.12),
+                rect.x + m3::CARD_BORDER,
+                rect.y + m3::CARD_BORDER,
+                rect.w - m3::CARD_BORDER * 2,
+                rect.h - m3::CARD_BORDER * 2,
+                (m3::RADIUS - m3::CARD_BORDER).max(0),
+                m3::with_alpha(palette.primary, press * 0.12),
             );
         }
 
+        let text_top = rect.y + (ROW_CARD_HEIGHT - 24) / 2;
         let label = gui.translatable(env, item.label_key)?;
         let label_color = if enabled {
-            m3::ON_SURFACE
+            palette.on_surface
         } else {
-            m3::mix_color(m3::ON_SURFACE_VARIANT, m3::ON_SURFACE, hover * 0.55)
+            m3::mix_color(palette.on_surface_variant, palette.on_surface, hover * 0.55)
         };
-        batch.text_left(&label, rect.x + 14, rect.y + 5, label_color);
+        batch.text_left(&label, rect.x + 14, text_top, label_color);
         let badge = state_badge_text(env, gui, item.key)?;
         let badge_color = if enabled {
-            m3::PRIMARY
+            palette.primary
         } else {
-            m3::mix_color(m3::OUTLINE, m3::ON_SURFACE_VARIANT, hover)
+            m3::mix_color(palette.outline, palette.on_surface_variant, hover)
         };
-        batch.text_left(&badge, rect.x + 14, rect.y + 21, badge_color);
+        batch.text_left(&badge, rect.x + 14, text_top + 16, badge_color);
 
         let switch_x = rect.x + rect.w - 14 - m3::SWITCH_W;
-        let switch_y = rect.y + ROW_CARD_HEIGHT - 5 - m3::SWITCH_H;
+        let switch_y = rect.y + (ROW_CARD_HEIGHT - m3::SWITCH_H) / 2;
         m3::draw_switch(
             &mut batch,
             switch_x,
             switch_y,
             motion_state.switch_pos[item.anim_id].value,
             hover,
+            &palette,
         );
     }
 
@@ -312,36 +428,46 @@ pub(crate) fn draw<'local>(
         0,
         frame.width,
         layout.list_top,
-        m3::SURFACE,
+        palette.surface,
     );
     batch.fill(
         layout.sidebar.w,
         layout.list_bottom,
         frame.width,
         frame.height,
-        m3::SURFACE,
+        palette.surface,
     );
 
     let title_slide = motion::slide_offset(motion_state.category_time, 0.0, 0.18, 10.0);
     let env_slide = motion::slide_offset(motion_state.category_time, 0.025, 0.18, 10.0);
     let stats_slide = motion::slide_offset(motion_state.category_time, 0.05, 0.18, 10.0);
     let title = gui.translatable(env, frame.category_title_key)?;
-    batch.text_left(&title, layout.column_x + title_slide, 14, m3::ON_SURFACE);
+    batch.text_left(
+        &title,
+        layout.column_x + title_slide,
+        14,
+        palette.on_surface,
+    );
     let env_line = env_text(env, gui)?;
     batch.text_left(
         &env_line,
         layout.column_x + env_slide,
         31,
-        m3::ON_SURFACE_VARIANT,
+        palette.on_surface_variant,
     );
     let stats_line = stats_text(env, gui)?;
-    batch.text_left(&stats_line, layout.column_x + stats_slide, 46, m3::PRIMARY);
+    batch.text_left(
+        &stats_line,
+        layout.column_x + stats_slide,
+        46,
+        palette.primary,
+    );
     batch.fill(
         layout.column_x,
         layout.header_divider_y,
         layout.column_x + layout.column_w,
         layout.header_divider_y + 1,
-        m3::OUTLINE_VARIANT,
+        palette.outline_variant,
     );
 
     let view_h = layout.list_bottom - layout.list_top;
@@ -355,12 +481,20 @@ pub(crate) fn draw<'local>(
             3,
             view_h,
             1,
-            m3::OUTLINE_VARIANT,
+            palette.outline_variant,
         );
         let thumb_h = ((view_h * view_h) / total_h.max(1)).clamp(24, view_h);
         let ratio = (motion_state.scroll.value / frame.max_scroll as f32).clamp(0.0, 1.0);
         let thumb_y = layout.list_top + (((view_h - thumb_h) as f32) * ratio).round() as i32;
-        m3::fill_rounded(&mut batch, scrollbar_x, thumb_y, 3, thumb_h, 1, m3::PRIMARY);
+        m3::fill_rounded(
+            &mut batch,
+            scrollbar_x,
+            thumb_y,
+            3,
+            thumb_h,
+            1,
+            palette.primary,
+        );
     }
 
     batch.fill(
@@ -368,7 +502,7 @@ pub(crate) fn draw<'local>(
         layout.footer_divider_y,
         layout.column_x + layout.column_w,
         layout.footer_divider_y + 1,
-        m3::OUTLINE_VARIANT,
+        palette.outline_variant,
     );
     let reset_text = gui.translatable(env, "crema.config.reset")?;
     m3::draw_button(
@@ -378,6 +512,7 @@ pub(crate) fn draw<'local>(
         false,
         motion_state.reset_hover.value,
         motion_state.reset_press(),
+        &palette,
     );
     let done_text = gui.translatable(env, "crema.config.done")?;
     m3::draw_button(
@@ -387,6 +522,7 @@ pub(crate) fn draw<'local>(
         true,
         motion_state.done_hover.value,
         0.0,
+        &palette,
     );
     m3::fill_rounded(
         &mut batch,
@@ -395,7 +531,52 @@ pub(crate) fn draw<'local>(
         3,
         18,
         1,
-        m3::PRIMARY,
+        palette.primary,
+    );
+
+    // Sidebar theme toggle: label on the left, animated switch on the right.
+    let theme_press = motion_state.theme_press();
+    let theme_hover = motion_state.theme_hover.value.clamp(0.0, 1.0);
+    if theme_hover > 0.01 {
+        m3::fill_rounded(
+            &mut batch,
+            layout.theme_rect.x,
+            layout.theme_rect.y,
+            layout.theme_rect.w,
+            layout.theme_rect.h,
+            m3::RADIUS,
+            m3::mix_color(
+                palette.surface_container_low,
+                palette.surface_container,
+                theme_hover,
+            ),
+        );
+    }
+    if theme_press > 0.01 {
+        m3::fill_rounded(
+            &mut batch,
+            layout.theme_rect.x,
+            layout.theme_rect.y,
+            layout.theme_rect.w,
+            layout.theme_rect.h,
+            m3::RADIUS,
+            m3::with_alpha(palette.primary, theme_press * 0.14),
+        );
+    }
+    let theme_label = gui.translatable(env, "crema.config.theme")?;
+    batch.text_left(
+        &theme_label,
+        layout.theme_rect.x + 14,
+        layout.theme_rect.y + (layout.theme_rect.h - 8) / 2,
+        m3::mix_color(palette.on_surface_variant, palette.on_surface, theme_hover),
+    );
+    m3::draw_switch(
+        &mut batch,
+        layout.theme_rect.x + layout.theme_rect.w - 10 - m3::SWITCH_W,
+        layout.theme_rect.y + (layout.theme_rect.h - m3::SWITCH_H) / 2,
+        motion_state.theme_pos.value,
+        theme_hover,
+        &palette,
     );
 
     batch.flush(env, graphics)?;

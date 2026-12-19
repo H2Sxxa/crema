@@ -21,7 +21,9 @@ use crate::bindings::mc_gui::{
     GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI, Mc26GuiGraphicsExtractor, MojmapComponent,
     MojmapGuiGraphics, MojmapScreen, UiRect,
 };
-use crate::config::{CremaConfig, get_module_enabled, reset_config, set_module_enabled};
+use crate::config::{
+    CremaConfig, get_module_enabled, reset_config, set_module_enabled, set_ui_theme_dark,
+};
 use crate::package::*;
 use crate::{stats, versions};
 
@@ -33,7 +35,7 @@ mod view;
 
 use layout::{
     CATEGORIES, ConfigItem, Layout, NAV_ITEM_HEIGHT, NAV_ITEM_STRIDE, ROW_CARD_HEIGHT, ROW_STRIDE,
-    compute_layout, content_height,
+    compute_layout, content_height, sidebar_max_scroll,
 };
 
 const BUTTON_PROXY_HANDLER: &str = pkg!("config/CremaButtonPressHandler");
@@ -68,12 +70,12 @@ impl FabricConfigScreen {
     #[rename("method_25401")]
     pub fn mouse_scrolled(
         &self,
-        _mouse_x: f64,
-        _mouse_y: f64,
+        mouse_x: f64,
+        mouse_y: f64,
         _scroll_x: f64,
         scroll_y: f64,
     ) -> bool {
-        crate::config_screen::on_screen_scroll(scroll_y)
+        crate::config_screen::on_screen_scroll(mouse_x, mouse_y, scroll_y)
     }
 
     #[rename("method_25419")]
@@ -104,12 +106,12 @@ impl MojmapConfigScreen {
     #[rename("mouseScrolled")]
     pub fn mouse_scrolled(
         &self,
-        _mouse_x: f64,
-        _mouse_y: f64,
+        mouse_x: f64,
+        mouse_y: f64,
         _scroll_x: f64,
         scroll_y: f64,
     ) -> bool {
-        crate::config_screen::on_screen_scroll(scroll_y)
+        crate::config_screen::on_screen_scroll(mouse_x, mouse_y, scroll_y)
     }
 
     #[rename("onClose")]
@@ -147,12 +149,12 @@ impl Mc26ConfigScreen {
     #[rename("mouseScrolled")]
     pub fn mouse_scrolled(
         &self,
-        _mouse_x: f64,
-        _mouse_y: f64,
+        mouse_x: f64,
+        mouse_y: f64,
         _scroll_x: f64,
         scroll_y: f64,
     ) -> bool {
-        crate::config_screen::on_screen_scroll(scroll_y)
+        crate::config_screen::on_screen_scroll(mouse_x, mouse_y, scroll_y)
     }
 
     #[rename("onClose")]
@@ -195,6 +197,7 @@ enum ButtonAction {
     Done {
         gui_kind: i32,
     },
+    ToggleTheme,
 }
 
 struct ToggleButtonRef {
@@ -204,11 +207,20 @@ struct ToggleButtonRef {
     content_y: i32,
 }
 
+struct NavButtonRef {
+    button: GlobalRef,
+    index: i32,
+}
+
 static ACTIVE_PARENT: OnceLock<Mutex<Option<GlobalRef>>> = OnceLock::new();
 static BUTTON_ACTIONS: OnceLock<Mutex<HashMap<i32, ButtonAction>>> = OnceLock::new();
 static TOGGLE_BUTTONS: OnceLock<Mutex<Vec<ToggleButtonRef>>> = OnceLock::new();
+static NAV_BUTTONS: OnceLock<Mutex<Vec<NavButtonRef>>> = OnceLock::new();
 static SCROLL_TARGET: AtomicI32 = AtomicI32::new(0);
 static MAX_SCROLL: AtomicI32 = AtomicI32::new(0);
+static SIDEBAR_SCROLL_TARGET: AtomicI32 = AtomicI32::new(0);
+static SIDEBAR_MAX_SCROLL: AtomicI32 = AtomicI32::new(0);
+static SIDEBAR_WIDTH: AtomicI32 = AtomicI32::new(0);
 static ACTIVE_CATEGORY: AtomicI32 = AtomicI32::new(0);
 
 fn active_parent_slot() -> &'static Mutex<Option<GlobalRef>> {
@@ -221,6 +233,10 @@ fn action_map() -> &'static Mutex<HashMap<i32, ButtonAction>> {
 
 fn toggle_buttons() -> &'static Mutex<Vec<ToggleButtonRef>> {
     TOGGLE_BUTTONS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn nav_buttons() -> &'static Mutex<Vec<NavButtonRef>> {
+    NAV_BUTTONS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn active_category() -> i32 {
@@ -236,6 +252,16 @@ fn update_max_scroll(layout: &Layout, items: &[ConfigItem]) -> i32 {
     let target = SCROLL_TARGET.load(Ordering::Relaxed);
     if target > max_scroll {
         SCROLL_TARGET.store(max_scroll, Ordering::Relaxed);
+    }
+    max_scroll
+}
+
+fn update_sidebar_scroll(layout: &Layout) -> i32 {
+    let max_scroll = sidebar_max_scroll(layout);
+    SIDEBAR_MAX_SCROLL.store(max_scroll, Ordering::Relaxed);
+    let target = SIDEBAR_SCROLL_TARGET.load(Ordering::Relaxed);
+    if target > max_scroll {
+        SIDEBAR_SCROLL_TARGET.store(max_scroll, Ordering::Relaxed);
     }
     max_scroll
 }
@@ -302,12 +328,24 @@ fn env_text<'local>(
     gui.translatable_args(env, "crema.config.env", &[&v, &p, &m])
 }
 
+enum ButtonMeta {
+    None,
+    Nav {
+        index: i32,
+    },
+    Card {
+        key: &'static str,
+        category: i32,
+        content_y: i32,
+    },
+}
+
 struct ButtonSpec<'a> {
     text: &'a JObject<'a>,
     tooltip_key: Option<&'static str>,
     rect: UiRect,
     action: ButtonAction,
-    tile_meta: Option<(&'static str, i32, i32)>,
+    meta: ButtonMeta,
 }
 
 fn register_button(
@@ -329,18 +367,40 @@ fn register_button(
     if let Ok(mut map) = action_map().lock() {
         map.insert(hash, spec.action);
     }
-    if let Some((key, category, content_y)) = spec.tile_meta {
-        let global = env.new_global_ref(&button)?;
-        if let Ok(mut list) = toggle_buttons().lock() {
-            list.push(ToggleButtonRef {
-                button: global,
-                key,
-                category,
-                content_y,
-            });
+    match spec.meta {
+        ButtonMeta::None => {}
+        ButtonMeta::Nav { index } => {
+            let global = env.new_global_ref(&button)?;
+            if let Ok(mut list) = nav_buttons().lock() {
+                list.push(NavButtonRef {
+                    button: global,
+                    index,
+                });
+            }
+        }
+        ButtonMeta::Card {
+            key,
+            category,
+            content_y,
+        } => {
+            let global = env.new_global_ref(&button)?;
+            if let Ok(mut list) = toggle_buttons().lock() {
+                list.push(ToggleButtonRef {
+                    button: global,
+                    key,
+                    category,
+                    content_y,
+                });
+            }
         }
     }
     Ok(())
+}
+
+fn visible_span(y: i32, height: i32, top: i32, bottom: i32) -> Option<(i32, i32)> {
+    let clipped_top = y.max(top);
+    let clipped_bottom = (y + height).min(bottom);
+    (clipped_bottom > clipped_top).then_some((clipped_top, clipped_bottom - clipped_top))
 }
 
 fn sync_scrolled_buttons(env: &mut JNIEnv<'_>, gui: &GuiMapping, layout: &Layout, scroll: i32) {
@@ -348,10 +408,40 @@ fn sync_scrolled_buttons(env: &mut JNIEnv<'_>, gui: &GuiMapping, layout: &Layout
     if let Ok(list) = toggle_buttons().lock() {
         for entry in list.iter() {
             let row_y = layout.list_top + entry.content_y - scroll;
-            let visible = entry.category == active
-                && row_y >= layout.list_top
-                && row_y + ROW_CARD_HEIGHT <= layout.list_bottom;
-            let _ = gui.set_widget_y_and_visible(env, entry.button.as_obj(), row_y, visible);
+            let span = (entry.category == active)
+                .then(|| visible_span(row_y, ROW_CARD_HEIGHT, layout.list_top, layout.list_bottom))
+                .flatten();
+            let (y, height, visible) = match span {
+                Some((y, height)) => (y, height, true),
+                None => (row_y, 1, false),
+            };
+            let _ = gui.set_widget_bounds_and_visible(
+                env,
+                entry.button.as_obj(),
+                y,
+                height,
+                visible,
+            );
+        }
+    }
+}
+
+fn sync_nav_buttons(env: &mut JNIEnv<'_>, gui: &GuiMapping, layout: &Layout, scroll: i32) {
+    if let Ok(list) = nav_buttons().lock() {
+        for entry in list.iter() {
+            let item_y = layout.nav_y + entry.index * NAV_ITEM_STRIDE - scroll;
+            let (y, height, visible) =
+                match visible_span(item_y, NAV_ITEM_HEIGHT, layout.nav_y, layout.nav_bottom) {
+                    Some((y, height)) => (y, height, true),
+                    None => (item_y, 1, false),
+                };
+            let _ = gui.set_widget_bounds_and_visible(
+                env,
+                entry.button.as_obj(),
+                y,
+                height,
+                visible,
+            );
         }
     }
 }
@@ -376,11 +466,7 @@ pub fn register_screen_parent(
 }
 
 #[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
-pub fn on_screen_scroll(scroll_y: f64) -> bool {
-    let max_scroll = MAX_SCROLL.load(Ordering::Relaxed);
-    if max_scroll <= 0 {
-        return false;
-    }
+pub fn on_screen_scroll(mouse_x: f64, _mouse_y: f64, scroll_y: f64) -> bool {
     let delta = if scroll_y > 0.0 {
         -SCROLL_STEP_PX
     } else if scroll_y < 0.0 {
@@ -389,6 +475,20 @@ pub fn on_screen_scroll(scroll_y: f64) -> bool {
         0
     };
     if delta == 0 {
+        return false;
+    }
+
+    let sidebar_w = SIDEBAR_WIDTH.load(Ordering::Relaxed);
+    let sidebar_max = SIDEBAR_MAX_SCROLL.load(Ordering::Relaxed);
+    if sidebar_max > 0 && mouse_x < sidebar_w as f64 {
+        let cur = SIDEBAR_SCROLL_TARGET.load(Ordering::Relaxed);
+        let next = (cur + delta).clamp(0, sidebar_max);
+        SIDEBAR_SCROLL_TARGET.store(next, Ordering::Relaxed);
+        return true;
+    }
+
+    let max_scroll = MAX_SCROLL.load(Ordering::Relaxed);
+    if max_scroll <= 0 {
         return false;
     }
     let cur = SCROLL_TARGET.load(Ordering::Relaxed);
@@ -416,7 +516,12 @@ pub fn on_screen_init(
     if let Ok(mut list) = toggle_buttons().lock() {
         list.clear();
     }
+    if let Ok(mut list) = nav_buttons().lock() {
+        list.clear();
+    }
     SCROLL_TARGET.store(0, Ordering::Relaxed);
+    SIDEBAR_SCROLL_TARGET.store(0, Ordering::Relaxed);
+    SIDEBAR_MAX_SCROLL.store(0, Ordering::Relaxed);
     ACTIVE_CATEGORY.store(0, Ordering::Relaxed);
 
     screen_obj.with_jobject(|screen| {
@@ -424,11 +529,20 @@ pub fn on_screen_init(
 
         let (width, height) = gui.screen_dimensions(&mut env, screen)?;
         let layout = compute_layout(width, height);
+        SIDEBAR_WIDTH.store(layout.sidebar.w, Ordering::Relaxed);
+        update_sidebar_scroll(&layout);
         update_max_scroll(&layout, CATEGORIES[0].items);
 
         {
             let mut motion_state = motion::lock();
             motion_state.reset((layout.nav_y + NAV_ITEM_HEIGHT / 2) as f32);
+            motion_state
+                .theme_pos
+                .snap(if CremaConfig::ui_dark_enabled() {
+                    0.0
+                } else {
+                    1.0
+                });
             for category in CATEGORIES {
                 for item in category.items {
                     motion_state
@@ -439,6 +553,51 @@ pub fn on_screen_init(
 
         let press_proxy =
             jdk::new_proxy_instance(&mut env, gui.button_press_iface, BUTTON_PROXY_HANDLER)?;
+
+        // Register pinned controls first so clipped cards or nav items can
+        // never steal clicks from the footer and theme toggle.
+        let reset_text = gui.translatable(&mut env, "crema.config.reset")?;
+        register_button(
+            &mut env,
+            gui,
+            screen,
+            &press_proxy,
+            ButtonSpec {
+                text: &reset_text,
+                tooltip_key: Some("crema.config.tooltip.reset"),
+                rect: layout.reset_rect,
+                action: ButtonAction::ResetDefaults { gui_kind },
+                meta: ButtonMeta::None,
+            },
+        )?;
+        let done_text = gui.translatable(&mut env, "crema.config.done")?;
+        register_button(
+            &mut env,
+            gui,
+            screen,
+            &press_proxy,
+            ButtonSpec {
+                text: &done_text,
+                tooltip_key: None,
+                rect: layout.done_rect,
+                action: ButtonAction::Done { gui_kind },
+                meta: ButtonMeta::None,
+            },
+        )?;
+        let theme_text = gui.translatable(&mut env, "crema.config.theme")?;
+        register_button(
+            &mut env,
+            gui,
+            screen,
+            &press_proxy,
+            ButtonSpec {
+                text: &theme_text,
+                tooltip_key: Some("crema.config.tooltip.theme"),
+                rect: layout.theme_rect,
+                action: ButtonAction::ToggleTheme,
+                meta: ButtonMeta::None,
+            },
+        )?;
 
         for (i, category) in CATEGORIES.iter().enumerate() {
             let label = gui.translatable(&mut env, category.title_key)?;
@@ -457,7 +616,7 @@ pub fn on_screen_init(
                         NAV_ITEM_HEIGHT,
                     ),
                     action: ButtonAction::SelectCategory { category: i as i32 },
-                    tile_meta: None,
+                    meta: ButtonMeta::Nav { index: i as i32 },
                 },
             )?;
         }
@@ -481,42 +640,18 @@ pub fn on_screen_init(
                             anim_id: item.anim_id,
                             gui_kind,
                         },
-                        tile_meta: Some((item.key, category_idx as i32, content_y)),
+                        meta: ButtonMeta::Card {
+                            key: item.key,
+                            category: category_idx as i32,
+                            content_y,
+                        },
                     },
                 )?;
             }
         }
 
         sync_scrolled_buttons(&mut env, gui, &layout, 0);
-
-        let reset_text = gui.translatable(&mut env, "crema.config.reset")?;
-        register_button(
-            &mut env,
-            gui,
-            screen,
-            &press_proxy,
-            ButtonSpec {
-                text: &reset_text,
-                tooltip_key: Some("crema.config.tooltip.reset"),
-                rect: layout.reset_rect,
-                action: ButtonAction::ResetDefaults { gui_kind },
-                tile_meta: None,
-            },
-        )?;
-        let done_text = gui.translatable(&mut env, "crema.config.done")?;
-        register_button(
-            &mut env,
-            gui,
-            screen,
-            &press_proxy,
-            ButtonSpec {
-                text: &done_text,
-                tooltip_key: None,
-                rect: layout.done_rect,
-                action: ButtonAction::Done { gui_kind },
-                tile_meta: None,
-            },
-        )?;
+        sync_nav_buttons(&mut env, gui, &layout, 0);
 
         Ok::<_, NativeError>(())
     })
@@ -539,6 +674,8 @@ pub fn on_screen_render(
         graphics_obj.with_jobject(|graphics| {
             let (width, height) = gui.screen_dimensions(&mut env, screen)?;
             let layout = compute_layout(width, height);
+            SIDEBAR_WIDTH.store(layout.sidebar.w, Ordering::Relaxed);
+            let sidebar_max = update_sidebar_scroll(&layout);
             let active = active_category();
             let category = &CATEGORIES[active as usize];
             let items = category.items;
@@ -546,9 +683,13 @@ pub fn on_screen_render(
 
             let scroll_target = SCROLL_TARGET.load(Ordering::Relaxed).clamp(0, max_scroll);
             SCROLL_TARGET.store(scroll_target, Ordering::Relaxed);
+            let sidebar_target = SIDEBAR_SCROLL_TARGET
+                .load(Ordering::Relaxed)
+                .clamp(0, sidebar_max);
+            SIDEBAR_SCROLL_TARGET.store(sidebar_target, Ordering::Relaxed);
 
             let mut motion_state = motion::lock();
-            let scroll_px = view::prepare(
+            let (scroll_px, sidebar_scroll_px) = view::prepare(
                 &mut motion_state,
                 &layout,
                 active,
@@ -557,9 +698,13 @@ pub fn on_screen_render(
                 mouse_y,
                 scroll_target as f32,
                 max_scroll,
+                sidebar_target as f32,
+                sidebar_max,
+                CremaConfig::ui_dark_enabled(),
             );
 
             sync_scrolled_buttons(&mut env, gui, &layout, scroll_px);
+            sync_nav_buttons(&mut env, gui, &layout, sidebar_scroll_px);
             gui.call_super_render(&mut env, screen, graphics, mouse_x, mouse_y, delta)?;
 
             let font = gui.screen_font(&mut env, screen)?;
@@ -577,6 +722,7 @@ pub fn on_screen_render(
                 items,
                 category_title_key: category.title_key,
                 max_scroll,
+                sidebar_max_scroll: sidebar_max,
             };
             view::draw(&mut env, font, graphics, &frame, &motion_state)?;
             Ok(())
@@ -595,7 +741,13 @@ pub fn on_screen_close(
     if let Ok(mut list) = toggle_buttons().lock() {
         list.clear();
     }
+    if let Ok(mut list) = nav_buttons().lock() {
+        list.clear();
+    }
     SCROLL_TARGET.store(0, Ordering::Relaxed);
+    SIDEBAR_SCROLL_TARGET.store(0, Ordering::Relaxed);
+    SIDEBAR_MAX_SCROLL.store(0, Ordering::Relaxed);
+    SIDEBAR_WIDTH.store(0, Ordering::Relaxed);
     ACTIVE_CATEGORY.store(0, Ordering::Relaxed);
     let parent = active_parent_slot().lock().ok().and_then(|mut s| s.take());
     gui.close_to_parent(&mut env, parent.as_ref())
@@ -664,6 +816,10 @@ pub fn on_button_proxy_invoke(
                     *s = None;
                 }
             }
+        }
+        Some(ButtonAction::ToggleTheme) => {
+            set_ui_theme_dark(!CremaConfig::ui_dark_enabled());
+            motion::press_theme();
         }
         None => {
             eprintln!("[crema] button click ignored: unknown identityHashCode={hash}");

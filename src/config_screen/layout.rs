@@ -130,12 +130,14 @@ pub(crate) struct Layout {
     pub nav_x: i32,
     pub nav_y: i32,
     pub nav_w: i32,
+    pub nav_bottom: i32,
     pub header_divider_y: i32,
     pub list_top: i32,
     pub list_bottom: i32,
     pub footer_divider_y: i32,
     pub row_x: i32,
     pub row_w: i32,
+    pub theme_rect: UiRect,
     pub reset_rect: UiRect,
     pub done_rect: UiRect,
 }
@@ -161,6 +163,15 @@ pub(crate) fn compute_layout(width: i32, height: i32) -> Layout {
     let btn_y = footer_divider_y + 12;
     let done_rect = UiRect::new(column_x + column_w - btn_w, btn_y, btn_w, 30);
     let reset_rect = UiRect::new(done_rect.x - 10 - btn_w, btn_y, btn_w, 30);
+    let nav_y = 62;
+    let theme_y = (height - 38).max(nav_y);
+    let nav_bottom = (theme_y - 8).max(nav_y);
+    let theme_rect = UiRect::new(
+        sidebar.x + 10,
+        theme_y,
+        (sidebar.w - 20).max(0),
+        26,
+    );
 
     Layout {
         sidebar,
@@ -168,17 +179,25 @@ pub(crate) fn compute_layout(width: i32, height: i32) -> Layout {
         column_x,
         column_w,
         nav_x: sidebar.x + 10,
-        nav_y: 62,
+        nav_y,
         nav_w: (sidebar.w - 20).max(0),
+        nav_bottom,
         header_divider_y,
         list_top,
         list_bottom,
         footer_divider_y,
         row_x: column_x,
         row_w: column_w,
+        theme_rect,
         reset_rect,
         done_rect,
     }
+}
+
+pub(crate) fn sidebar_max_scroll(layout: &Layout) -> i32 {
+    let content_h = CATEGORIES.len() as i32 * NAV_ITEM_STRIDE
+        - (NAV_ITEM_STRIDE - NAV_ITEM_HEIGHT);
+    (content_h - (layout.nav_bottom - layout.nav_y)).max(0)
 }
 
 pub(crate) fn content_height(items: &[ConfigItem]) -> i32 {

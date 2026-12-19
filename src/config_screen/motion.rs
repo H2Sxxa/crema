@@ -12,6 +12,7 @@ use super::layout::{CATEGORIES, item_count};
 const PRESS_NAV_BASE: usize = 0;
 const PRESS_CARD_BASE: usize = 8;
 const PRESS_RESET: usize = 20;
+const PRESS_THEME: usize = 21;
 const PRESS_CAPACITY: usize = 24;
 
 pub(crate) struct Spring {
@@ -66,7 +67,10 @@ pub(crate) struct UiMotion {
     pub(crate) switch_pos: Vec<Spring>,
     pub(crate) reset_hover: Spring,
     pub(crate) done_hover: Spring,
+    pub(crate) theme_pos: Spring,
+    pub(crate) theme_hover: Spring,
     pub(crate) scroll: Spring,
+    pub(crate) sidebar_scroll: Spring,
     pub(crate) last_category: i32,
     pub(crate) category_time: f32,
     pub(crate) reveal: f32,
@@ -84,7 +88,10 @@ impl UiMotion {
             switch_pos: (0..items).map(|_| Spring::new(0.0)).collect(),
             reset_hover: Spring::new(0.0),
             done_hover: Spring::new(0.0),
+            theme_pos: Spring::new(0.0),
+            theme_hover: Spring::new(0.0),
             scroll: Spring::new(0.0),
+            sidebar_scroll: Spring::new(0.0),
             last_category: -1,
             category_time: 0.0,
             reveal: 0.0,
@@ -113,7 +120,9 @@ impl UiMotion {
         }
         self.reset_hover.snap(0.0);
         self.done_hover.snap(0.0);
+        self.theme_hover.snap(0.0);
         self.scroll.snap(0.0);
+        self.sidebar_scroll.snap(0.0);
         self.last_category = -1;
         self.category_time = 0.0;
         self.reveal = 0.0;
@@ -157,6 +166,10 @@ impl UiMotion {
     pub(crate) fn reset_press(&self) -> f32 {
         self.press.get(PRESS_RESET).copied().unwrap_or(0.0)
     }
+
+    pub(crate) fn theme_press(&self) -> f32 {
+        self.press.get(PRESS_THEME).copied().unwrap_or(0.0)
+    }
 }
 
 static MOTION: OnceLock<Mutex<UiMotion>> = OnceLock::new();
@@ -178,6 +191,10 @@ pub(crate) fn press_card(item_id: usize) {
 
 pub(crate) fn press_reset() {
     lock().pulse(PRESS_RESET);
+}
+
+pub(crate) fn press_theme() {
+    lock().pulse(PRESS_THEME);
 }
 
 pub(crate) fn ease_out_cubic(t: f32) -> f32 {

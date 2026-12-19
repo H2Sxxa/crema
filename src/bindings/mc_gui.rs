@@ -121,6 +121,7 @@ pub struct GuiMapping {
     pub widget_set_tooltip: &'static str,
     pub widget_set_tooltip_desc: &'static str,
     pub widget_set_y_method: &'static str,
+    pub widget_set_height_method: &'static str,
     pub widget_visible_field: &'static str,
     pub kind: i32,
 }
@@ -172,6 +173,7 @@ pub const FABRIC_GUI: GuiMapping = GuiMapping {
     widget_set_tooltip: "method_47400",
     widget_set_tooltip_desc: "(Lnet/minecraft/class_7919;)V",
     widget_set_y_method: "method_46419",
+    widget_set_height_method: "method_46421",
     widget_visible_field: "field_22764",
     kind: GUI_FABRIC_121,
 };
@@ -223,6 +225,7 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
     widget_set_tooltip: "setTooltip",
     widget_set_tooltip_desc: "(Lnet/minecraft/client/gui/components/Tooltip;)V",
     widget_set_y_method: "setY",
+    widget_set_height_method: "setHeight",
     widget_visible_field: "visible",
     kind: GUI_MOJMAP_121,
 };
@@ -470,14 +473,24 @@ impl GuiMapping {
         Ok(())
     }
 
-    pub fn set_widget_y_and_visible(
+    pub fn set_widget_bounds_and_visible(
         &self,
         env: &mut JNIEnv<'_>,
         widget: &JObject<'_>,
         y: i32,
+        height: i32,
         visible: bool,
     ) -> Result<(), NativeError> {
         let _ = env.call_method(widget, self.widget_set_y_method, "(I)V", &[JValue::Int(y)]);
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        let _ = env.call_method(
+            widget,
+            self.widget_set_height_method,
+            "(I)V",
+            &[JValue::Int(height.max(1))],
+        );
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
         }

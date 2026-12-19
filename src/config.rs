@@ -34,6 +34,7 @@ pub struct CremaConfig {
     pub scheduler_enabled: bool,
     pub scheduler_boot_enabled: bool,
     pub scheduler_threads: i32,
+    pub ui_dark_enabled: bool,
 }
 
 static SCHEDULER_BOOT_ENABLED: OnceLock<bool> = OnceLock::new();
@@ -122,6 +123,9 @@ scheduler_enabled = false
 
 # Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=64)
 scheduler_threads = 0
+
+# Config screen theme: true = espresso dark, false = warm cream light
+ui_dark_enabled = true
 "#;
 
 pub fn default_config_path() -> PathBuf {
@@ -149,6 +153,7 @@ pub fn apply_defaults() {
     CremaConfig::set_trace_enabled(false);
     CremaConfig::set_scheduler_enabled(false);
     CremaConfig::set_scheduler_threads(0);
+    CremaConfig::set_ui_dark_enabled(true);
     // `scheduler_boot_enabled` is restart-scoped and is restored by
     // `capture_scheduler_boot_state` after every config (re)load.
 }
@@ -254,6 +259,11 @@ fn parse_and_apply(contents: &str) {
                     CremaConfig::set_scheduler_threads(n.max(0));
                 }
             }
+            "ui_dark_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    CremaConfig::set_ui_dark_enabled(b);
+                }
+            }
             _ => {}
         }
     }
@@ -289,7 +299,9 @@ trace_enabled = {}\n\
 # Requires restart: optional worldgen DAG scheduler (default false)\n\
 scheduler_enabled = {}\n\
 # Requires restart: 0 = automatic (half of logical CPU cores, clamped to 2..=64)\n\
-scheduler_threads = {}\n",
+scheduler_threads = {}\n\
+# Config screen theme: true = espresso dark, false = warm cream light\n\
+ui_dark_enabled = {}\n",
         CremaConfig::master_enabled(),
         CremaConfig::noise_enabled(),
         CremaConfig::biome_enabled(),
@@ -303,6 +315,7 @@ scheduler_threads = {}\n",
         CremaConfig::trace_enabled(),
         CremaConfig::scheduler_enabled(),
         CremaConfig::scheduler_threads(),
+        CremaConfig::ui_dark_enabled(),
     )
 }
 
@@ -396,5 +409,11 @@ pub fn set_module_enabled(module_name: String, enabled: bool) -> bool {
 #[mocha_native(class = CORE_NATIVE)]
 pub fn set_worker_threads(threads: i32) {
     CremaConfig::set_worker_threads(threads.max(0));
+    let _ = save_config_to_path(&default_config_path());
+}
+
+/// Switches the config screen between the espresso dark and cream light themes.
+pub fn set_ui_theme_dark(dark: bool) {
+    CremaConfig::set_ui_dark_enabled(dark);
     let _ = save_config_to_path(&default_config_path());
 }

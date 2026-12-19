@@ -35,5 +35,7 @@
   "crema.config.tooltip.occlusion": "Compile-time opaque-brick masks with AVX2 exact-cube-projection Hierarchical-Z (Hi-Z) depth-buffer culling and frame caching to boost FPS at high render distances.",
   "crema.config.reset": "Reset Defaults",
   "crema.config.tooltip.reset": "Restore all options to their defaults and save to config/crema.toml.",
+  "crema.config.theme": "Light / Dark",
+  "crema.config.tooltip.theme": "Switch between Crema's espresso dark and warm cream light themes.",
   "crema.config.done": "Done"
 }
