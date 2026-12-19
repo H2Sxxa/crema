@@ -44,6 +44,6 @@
   "crema.config.reset": "恢复默认",
   "crema.config.tooltip.reset": "将全部选项恢复为默认配置并保存到 config/crema.toml。",
   "crema.config.theme": "亮暗切换",
-  "crema.config.tooltip.theme": "在 Crema 的深棕暗色与暖金浅色主题之间切换。",
+  "crema.config.tooltip.theme": "切换亮色或暗色界面。",
   "crema.config.done": "完成"
 }

@@ -44,6 +44,6 @@
   "crema.config.reset": "Reset Defaults",
   "crema.config.tooltip.reset": "Restore all options to their defaults and save to config/crema.toml.",
   "crema.config.theme": "Light / Dark",
-  "crema.config.tooltip.theme": "Switch between Crema's espresso dark and warm cream light themes.",
+  "crema.config.tooltip.theme": "Switch between light and dark themes.",
   "crema.config.done": "Done"
 }
