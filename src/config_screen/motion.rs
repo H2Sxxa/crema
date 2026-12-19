@@ -7,7 +7,7 @@
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
-use super::layout::{CATEGORIES, item_count};
+use super::layout::{NAV_COUNT, item_count};
 
 const PRESS_NAV_BASE: usize = 0;
 const PRESS_CARD_BASE: usize = 8;
@@ -82,7 +82,7 @@ impl UiMotion {
         let items = item_count();
         Self {
             last_frame: None,
-            nav_hover: (0..CATEGORIES.len()).map(|_| Spring::new(0.0)).collect(),
+            nav_hover: (0..NAV_COUNT).map(|_| Spring::new(0.0)).collect(),
             nav_pill_y: Spring::new(0.0),
             item_hover: (0..items).map(|_| Spring::new(0.0)).collect(),
             switch_pos: (0..items).map(|_| Spring::new(0.0)).collect(),
