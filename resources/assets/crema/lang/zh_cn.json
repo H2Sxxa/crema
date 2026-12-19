@@ -1,7 +1,7 @@
 {
   "crema.config.title": "§6§lCREMA",
   "crema.config.nav.title": "CREMA",
-  "crema.config.nav.subtitle": "v0.1.0-alpha.6",
+  "crema.config.nav.subtitle": "v${version}",
   "crema.config.category.general": "通用",
   "crema.config.category.worldgen": "世界生成",
   "crema.config.category.rendering": "渲染",

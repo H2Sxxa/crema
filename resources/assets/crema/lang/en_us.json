@@ -1,7 +1,7 @@
 {
   "crema.config.title": "§6§lCREMA",
   "crema.config.nav.title": "CREMA",
-  "crema.config.nav.subtitle": "v0.1.0-alpha.6",
+  "crema.config.nav.subtitle": "v${version}",
   "crema.config.category.general": "General",
   "crema.config.category.worldgen": "Worldgen",
   "crema.config.category.rendering": "Rendering",

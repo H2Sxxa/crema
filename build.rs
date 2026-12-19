@@ -13,6 +13,8 @@ const VERSIONED_FILES: &[&str] = &[
     "META-INF/mods.toml",
     "META-INF/neoforge.mods.toml",
     "META-INF/MANIFEST.MF",
+    "assets/crema/lang/en_us.json",
+    "assets/crema/lang/zh_cn.json",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
