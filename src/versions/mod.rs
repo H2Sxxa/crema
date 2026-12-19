@@ -1,10 +1,11 @@
 //! Version-specific dynamic optimization profiles (`src/versions/`).
 //!
-//! Crema targets Minecraft 26.x. At startup it detects the running version
+//! Crema targets explicitly supported Minecraft 26.x versions. At startup it detects the running version
 //! from `/version.json` on the classpath and selects the matching
 //! [`VersionProfile`] for runtime reporting.
 
-pub mod v26_x;
+pub mod v26_3;
+pub mod v26_4;
 
 use std::sync::OnceLock;
 
@@ -56,7 +57,7 @@ impl McVersion {
 
 /// Trait implemented by every version profile under `src/versions/`.
 pub trait VersionProfile: Sync {
-    /// Short identifier (for example `"26.x"`).
+    /// Short identifier (for example `"26.3"`).
     fn id(&self) -> &'static str;
 
     /// Returns `true` if this profile applies to `version`.
@@ -65,7 +66,10 @@ pub trait VersionProfile: Sync {
 
 /// Ordered registry of built-in version profiles.
 /// To add a new Minecraft version, create `src/versions/vX_Y_Z.rs` and add it here.
-static PROFILES: &[&dyn VersionProfile] = &[&v26_x::Profile26X];
+static PROFILES: &[&dyn VersionProfile] = &[
+    &v26_3::Profile26_3,
+    &v26_4::Profile26_4,
+];
 
 /// Snapshot of the active runtime version & profile selected at startup.
 #[derive(Debug, Clone)]
@@ -239,7 +243,7 @@ pub fn detected_mc_version() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// Returns the active version profile ID (for example `"26.x"` or `"generic"`).
+/// Returns the active version profile ID (for example `"26.3"` or `"generic"`).
 #[mocha_native(class = CORE_NATIVE)]
 pub fn active_version_profile() -> String {
     ACTIVE_VERSION

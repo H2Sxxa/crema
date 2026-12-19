@@ -64,6 +64,10 @@ pub struct GuiMapping {
     pub close_method: &'static str,
     pub render_method: &'static str,
     pub render_desc: &'static str,
+    pub render_desc_264: &'static str,
+    pub graphics_mouse_x: &'static str,
+    pub graphics_mouse_y: &'static str,
+    pub graphics_partial_ticks: &'static str,
     pub graphics_fill: &'static str,
     pub graphics_draw_centered: &'static str,
     pub graphics_draw_centered_desc: &'static str,
@@ -118,6 +122,10 @@ pub const MC26_GUI: GuiMapping = GuiMapping {
     close_method: "onClose",
     render_method: "extractRenderState",
     render_desc: "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",
+    render_desc_264: "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",
+    graphics_mouse_x: "mouseX",
+    graphics_mouse_y: "mouseY",
+    graphics_partial_ticks: "partialTicks",
     graphics_fill: "fill",
     graphics_draw_centered: "centeredText",
     graphics_draw_centered_desc: "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V",
@@ -159,6 +167,7 @@ struct SuperCallIds {
     class: CachedClass,
     init: CachedMethodId,
     render: CachedMethodId,
+    render_264: CachedMethodId,
 }
 
 impl SuperCallIds {
@@ -167,6 +176,7 @@ impl SuperCallIds {
             class: CachedClass::new(),
             init: CachedMethodId::new(),
             render: CachedMethodId::new(),
+            render_264: CachedMethodId::new(),
         }
     }
 }
@@ -562,6 +572,38 @@ impl GuiMapping {
         ];
         let raw_env = env.get_raw();
         // SAFETY: `args` matches `(Graphics, I, I, F)V` on `super_cls`.
+        unsafe {
+            let f = (**raw_env)
+                .CallNonvirtualVoidMethodA
+                .ok_or_else(|| NativeError::runtime("CallNonvirtualVoidMethodA unavailable"))?;
+            f(
+                raw_env,
+                screen.as_raw(),
+                super_cls.as_raw(),
+                mid.into_raw(),
+                args.as_ptr(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn call_super_render_264(
+        &self,
+        env: &mut JNIEnv<'_>,
+        screen: &JObject<'_>,
+        graphics: &JObject<'_>,
+    ) -> Result<(), NativeError> {
+        let ids = self.super_call_ids();
+        let class = ids.class.get(env, self.screen_class)?;
+        let super_cls: &JClass<'_> = class.as_obj().into();
+        let mid = ids
+            .render_264
+            .get_instance(env, super_cls, self.render_method, self.render_desc_264)?;
+        let args = [mocha_jvm::jni::sys::jvalue {
+            l: graphics.as_raw(),
+        }];
+        let raw_env = env.get_raw();
+        // SAFETY: `args` matches `(GuiGraphicsExtractor)V` on `super_cls`.
         unsafe {
             let f = (**raw_env)
                 .CallNonvirtualVoidMethodA

@@ -69,6 +69,11 @@ impl Mc26ConfigScreen {
         crate::config_screen::on_screen_render(self, graphics, mouse_x, mouse_y, delta);
     }
 
+    #[rename("extractRenderState")]
+    pub fn extract_render_state_264(&self, graphics: Mc26GuiGraphicsExtractor) {
+        crate::config_screen::on_screen_render_264(self, graphics);
+    }
+
     #[rename("mouseScrolled")]
     pub fn mouse_scrolled(
         &self,
@@ -619,6 +624,12 @@ pub fn on_screen_init(ctx: &mut NativeContext, screen_obj: JvmObject) -> Result<
     })
 }
 
+#[derive(Clone, Copy)]
+enum SuperRenderMode {
+    Mc263,
+    Mc264,
+}
+
 #[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
 pub fn on_screen_render(
     ctx: &mut NativeContext,
@@ -627,6 +638,59 @@ pub fn on_screen_render(
     mouse_x: i32,
     mouse_y: i32,
     delta: f32,
+) -> Result<(), NativeError> {
+    render_screen(
+        ctx,
+        screen_obj,
+        graphics_obj,
+        mouse_x,
+        mouse_y,
+        delta,
+        SuperRenderMode::Mc263,
+    )
+}
+
+#[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
+pub fn on_screen_render_264(
+    ctx: &mut NativeContext,
+    screen_obj: JvmObject,
+    graphics_obj: JvmObject,
+) -> Result<(), NativeError> {
+    let gui = &MC26_GUI;
+    let (mouse_x, mouse_y, delta) = {
+        let mut env = ctx.env()?;
+        graphics_obj.with_jobject(|graphics| -> Result<(i32, i32, f32), NativeError> {
+            let mouse_x = env
+                .call_method(graphics, gui.graphics_mouse_x, "()I", &[])?
+                .i()?;
+            let mouse_y = env
+                .call_method(graphics, gui.graphics_mouse_y, "()I", &[])?
+                .i()?;
+            let delta = env
+                .call_method(graphics, gui.graphics_partial_ticks, "()F", &[])?
+                .f()?;
+            Ok((mouse_x, mouse_y, delta))
+        })?
+    };
+    render_screen(
+        ctx,
+        screen_obj,
+        graphics_obj,
+        mouse_x,
+        mouse_y,
+        delta,
+        SuperRenderMode::Mc264,
+    )
+}
+
+fn render_screen(
+    ctx: &mut NativeContext,
+    screen_obj: JvmObject,
+    graphics_obj: JvmObject,
+    mouse_x: i32,
+    mouse_y: i32,
+    delta: f32,
+    super_mode: SuperRenderMode,
 ) -> Result<(), NativeError> {
     let gui = &MC26_GUI;
     let mut env = ctx.env()?;
@@ -677,7 +741,14 @@ pub fn on_screen_render(
             sync_scrolled_buttons(&mut env, gui, &layout, scroll_px);
             sync_nav_buttons(&mut env, gui, &layout, sidebar_scroll_px);
             sync_reset_button(&mut env, gui, &layout, !diagnostics);
-            gui.call_super_render(&mut env, screen, graphics, mouse_x, mouse_y, delta)?;
+            match super_mode {
+                SuperRenderMode::Mc263 => {
+                    gui.call_super_render(&mut env, screen, graphics, mouse_x, mouse_y, delta)?;
+                }
+                SuperRenderMode::Mc264 => {
+                    gui.call_super_render_264(&mut env, screen, graphics)?;
+                }
+            }
 
             let font = gui.screen_font(&mut env, screen)?;
             if font.is_null() {

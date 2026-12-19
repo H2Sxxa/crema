@@ -1,7 +1,7 @@
 //! Version-aware `IMixinConfigPlugin` and runtime bytecode transformer bridge.
 //!
 //! `io.github.h2sxxa.crema.core.CremaMixinPlugin` gates every Mixin by both:
-//! 1. **Version namespace** (detected via `ClassLoader.getResource`, never
+//! 1. **Version flavor** (detected via `ClassLoader.getResource`, never
 //!    loading Minecraft classes prematurely during Mixin preparation).
 //! 2. **Module toggle** in [`CremaConfig`] (loads `config/crema.toml` early so
 //!    disabled modules are never woven into target classes).
@@ -21,23 +21,25 @@ use crate::versions;
 
 const CORE_TRANSFORMER: &str = pkg!("core/CremaTransformer");
 
-/// Runtime Mixin namespace selected without loading any Minecraft classes.
+/// Runtime Minecraft flavor selected without loading any Minecraft classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MixinNamespace {
-    Mc26,
+pub enum MixinFlavor {
+    Mc263,
+    Mc264,
     Unknown,
 }
 
-impl MixinNamespace {
+impl MixinFlavor {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Mc26 => "mc26",
+            Self::Mc263 => "26.3",
+            Self::Mc264 => "26.4",
             Self::Unknown => "unknown",
         }
     }
 }
 
-static MIXIN_NAMESPACE: OnceLock<MixinNamespace> = OnceLock::new();
+static MIXIN_FLAVOR: OnceLock<MixinFlavor> = OnceLock::new();
 static EARLY_CONFIG_LOADED: OnceLock<()> = OnceLock::new();
 
 fn ensure_early_config() {
@@ -95,30 +97,63 @@ fn classpath_resource_exists(ctx: &mut NativeContext, resource_path: &str) -> bo
     }
 }
 
-fn detect_mixin_namespace(ctx: &mut NativeContext) -> MixinNamespace {
-    *MIXIN_NAMESPACE.get_or_init(|| {
+fn detect_mixin_flavor(ctx: &mut NativeContext) -> MixinFlavor {
+    *MIXIN_FLAVOR.get_or_init(|| {
         // Allow explicit env override for testing (`CREMA_MC_VERSION=26.3`).
         if let Ok(env_ver) = std::env::var("CREMA_MC_VERSION") {
             if let Some(parsed) = versions::McVersion::parse(&env_ver) {
-                if parsed.major >= 26 {
-                    return MixinNamespace::Mc26;
+                if parsed.major == 26 && parsed.minor == 3 {
+                    return MixinFlavor::Mc263;
                 }
-                return MixinNamespace::Unknown;
+                if parsed.major == 26 && parsed.minor == 4 {
+                    return MixinFlavor::Mc264;
+                }
+                return MixinFlavor::Unknown;
             }
         }
-        if classpath_resource_exists(ctx, "net/minecraft/client/gui/GuiGraphicsExtractor.class") {
-            MixinNamespace::Mc26
+        if classpath_resource_exists(
+            ctx,
+            "net/minecraft/world/level/levelgen/densityfunction/op/upscale/Upscaler.class",
+        ) {
+            MixinFlavor::Mc264
+        } else if classpath_resource_exists(
+            ctx,
+            "net/minecraft/world/level/levelgen/densityfunction/op/InterpolatedFunction$Sampler.class",
+        ) {
+            MixinFlavor::Mc263
         } else {
-            MixinNamespace::Unknown
+            MixinFlavor::Unknown
         }
     })
 }
 
-fn namespace_for_mixin_class(mixin_class: &str) -> Option<MixinNamespace> {
-    if mixin_class.contains(".mc26.") {
-        Some(MixinNamespace::Mc26)
-    } else {
-        None
+/// Mixins whose 26.3 targets were removed or replaced in 26.4. They stay in the
+/// shared `mc26` namespace so 26.3 keeps its full weave, but are skipped on
+/// 26.4 until a dedicated replacement is available.
+const MC264_DISABLED_MC26_MIXINS: &[&str] = &[
+    ".AquiferFillMixin",
+    ".BiomeManagerMixin",
+    ".CarverMixin",
+    ".InterpolatedSamplerMixin",
+    ".MaterialSystemColumnMixin",
+    ".MaterialSystemMixin",
+    ".MultiNoiseBiomeSourceMixin",
+    ".WorldGenRegionMixin",
+];
+
+fn mixin_allowed_on_flavor(mixin_class: &str, flavor: MixinFlavor) -> bool {
+    let shared = mixin_class.contains(".mc26.");
+    let mc264 = mixin_class.contains(".mc264.");
+    match flavor {
+        MixinFlavor::Mc263 => shared,
+        MixinFlavor::Mc264 => {
+            mc264
+                || (shared
+                    && !MC264_DISABLED_MC26_MIXINS
+                        .iter()
+                        .any(|suffix| mixin_class.ends_with(suffix)))
+        }
+        MixinFlavor::Unknown => false,
     }
 }
 
@@ -192,16 +227,16 @@ pub fn null_list() -> crate::bindings::jdk::JavaUtilList {
 #[mocha_native(class = CORE_TRANSFORMER)]
 pub fn on_mixin_plugin_load(ctx: &mut NativeContext, mixin_package: String) {
     ensure_early_config();
-    let ns = detect_mixin_namespace(ctx);
+    let flavor = detect_mixin_flavor(ctx);
     eprintln!(
-        "[crema] MixinPlugin loaded package={mixin_package} active_namespace={}",
-        ns.as_str()
+        "[crema] MixinPlugin loaded package={mixin_package} active_version={}",
+        flavor.as_str()
     );
 }
 
 /// Dynamic Mixin gate for `IMixinConfigPlugin.shouldApplyMixin(target, mixin)`.
 ///
-/// Enforces the `mc26` namespace gate and the `dynamic_mixin_enabled` master
+/// Enforces the supported Minecraft flavor gate and the `dynamic_mixin_enabled` master
 /// weaving toggle. Individual module toggles
 /// (including `master_enabled`) are NOT gated at classload time because every woven
 /// Mixin checks `CremaConfig::master_enabled() && CremaConfig::<mod>_enabled()` in
@@ -216,11 +251,9 @@ pub fn should_apply_mixin(
     if !CremaConfig::dynamic_mixin_enabled() {
         return false;
     }
-    if let Some(required_ns) = namespace_for_mixin_class(&mixin_class) {
-        let active_ns = detect_mixin_namespace(ctx);
-        if active_ns != required_ns {
-            return false;
-        }
+    let flavor = detect_mixin_flavor(ctx);
+    if !mixin_allowed_on_flavor(&mixin_class, flavor) {
+        return false;
     }
     if mixin_class.contains(".Scheduler") && !scheduler_boot_enabled() {
         return false;
