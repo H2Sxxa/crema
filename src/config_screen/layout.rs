@@ -174,13 +174,13 @@ pub(crate) fn compute_layout(width: i32, height: i32) -> Layout {
     let done_rect = UiRect::new(column_x + column_w - btn_w, btn_y, btn_w, 30);
     let reset_rect = UiRect::new(done_rect.x - 10 - btn_w, btn_y, btn_w, 30);
     let nav_y = 62;
-    let theme_y = (height - 38).max(nav_y);
-    let nav_bottom = (theme_y - 8).max(nav_y);
+    let nav_bottom = (height - 8).max(nav_y);
+    let theme_size = 24;
     let theme_rect = UiRect::new(
-        sidebar.x + 10,
-        theme_y,
-        (sidebar.w - 20).max(0),
-        26,
+        (column_x + column_w - theme_size).max(column_x),
+        (header_divider_y - theme_size) / 2,
+        theme_size,
+        theme_size,
     );
 
     Layout {

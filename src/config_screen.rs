@@ -377,7 +377,6 @@ enum ButtonMeta {
 
 struct ButtonSpec<'a> {
     text: &'a JObject<'a>,
-    tooltip_key: Option<&'static str>,
     rect: UiRect,
     action: ButtonAction,
     meta: ButtonMeta,
@@ -395,7 +394,7 @@ fn register_button(
         screen,
         press_proxy,
         spec.text,
-        spec.tooltip_key,
+        None,
         spec.rect,
     )?;
     let hash = jdk::identity_hash_code(env, &button)?;
@@ -627,7 +626,6 @@ pub fn on_screen_init(
             &press_proxy,
             ButtonSpec {
                 text: &reset_text,
-                tooltip_key: Some("crema.config.tooltip.reset"),
                 rect: layout.reset_rect,
                 action: ButtonAction::ResetDefaults { gui_kind },
                 meta: ButtonMeta::Reset,
@@ -641,7 +639,6 @@ pub fn on_screen_init(
             &press_proxy,
             ButtonSpec {
                 text: &done_text,
-                tooltip_key: None,
                 rect: layout.done_rect,
                 action: ButtonAction::Done { gui_kind },
                 meta: ButtonMeta::None,
@@ -655,7 +652,6 @@ pub fn on_screen_init(
             &press_proxy,
             ButtonSpec {
                 text: &theme_text,
-                tooltip_key: Some("crema.config.tooltip.theme"),
                 rect: layout.theme_rect,
                 action: ButtonAction::ToggleTheme,
                 meta: ButtonMeta::None,
@@ -671,7 +667,6 @@ pub fn on_screen_init(
                 &press_proxy,
                 ButtonSpec {
                     text: &label,
-                    tooltip_key: None,
                     rect: UiRect::new(
                         layout.nav_x,
                         layout.nav_y + (i as i32) * NAV_ITEM_STRIDE,
@@ -696,7 +691,6 @@ pub fn on_screen_init(
                     &press_proxy,
                     ButtonSpec {
                         text: &text,
-                        tooltip_key: Some(item.tooltip_key),
                         rect: UiRect::new(layout.row_x, row_y, layout.row_w, ROW_CARD_HEIGHT),
                         action: ButtonAction::ToggleModule {
                             key: item.key,
@@ -743,7 +737,7 @@ pub fn on_screen_render(
             let active = active_page();
             let diagnostics = active == DIAGNOSTICS_PAGE;
             let (items, category_title_key) = if diagnostics {
-                (&[][..], "crema.config.diagnostics.title")
+                (&[][..], "crema.config.category.diagnostics")
             } else {
                 let category = &CATEGORIES[active as usize];
                 (category.items, category.title_key)
@@ -763,7 +757,7 @@ pub fn on_screen_render(
             SIDEBAR_SCROLL_TARGET.store(sidebar_target, Ordering::Relaxed);
 
             let mut motion_state = motion::lock();
-            let (scroll_px, sidebar_scroll_px) = view::prepare(
+            let (scroll_px, sidebar_scroll_px, tooltip_key) = view::prepare(
                 &mut motion_state,
                 &layout,
                 active,
@@ -800,6 +794,9 @@ pub fn on_screen_render(
                 sidebar_max_scroll: sidebar_max,
                 diagnostics,
                 content_height: content_h,
+                tooltip_key,
+                mouse_x,
+                mouse_y,
             };
             view::draw(&mut env, font, graphics, &frame, &motion_state)?;
             Ok(())

@@ -1,5 +1,8 @@
 //! Animated split-pane rendering for the native config screen.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::JObject;
@@ -13,7 +16,7 @@ use super::m3;
 use super::motion::{self, UiMotion};
 use super::{diagnostics_sections, state_badge_text};
 use crate::bindings::mc_gui::{GuiMapping, UiRect};
-use crate::config::get_module_enabled;
+use crate::config::{CremaConfig, get_module_enabled};
 
 const SCROLL_SPRING_STIFFNESS: f32 = 220.0;
 const SCROLL_SPRING_DAMPING: f32 = 28.0;
@@ -23,6 +26,99 @@ const DIAG_ROW_STRIDE: i32 = 30;
 const DIAG_SECTION_GAP: i32 = 8;
 const DIAG_ENV_ROWS: i32 = 3;
 const DIAG_CALL_ROWS: i32 = 6;
+const TOOLTIP_MAX_TEXT_W: i32 = 220;
+const TOOLTIP_PAD_X: i32 = 8;
+const TOOLTIP_PAD_Y: i32 = 6;
+const TOOLTIP_LINE_H: i32 = 10;
+
+struct CachedTooltip {
+    source: String,
+    lines: Vec<(String, i32)>,
+}
+
+static TOOLTIP_CACHE: OnceLock<Mutex<HashMap<(&'static str, i32), CachedTooltip>>> =
+    OnceLock::new();
+
+fn wrap_tooltip(
+    env: &mut JNIEnv<'_>,
+    gui: &GuiMapping,
+    font: &JObject<'_>,
+    source: &str,
+    max_width: i32,
+) -> Result<Vec<(String, i32)>, NativeError> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut current_w = 0;
+    for word in source.split_whitespace() {
+        let candidate = if current.is_empty() {
+            word.to_string()
+        } else {
+            format!("{current} {word}")
+        };
+        let candidate_w = gui.string_width(env, font, &candidate)?;
+        if candidate_w <= max_width {
+            current = candidate;
+            current_w = candidate_w;
+            continue;
+        }
+        if !current.is_empty() {
+            lines.push((current, current_w));
+        }
+        let mut chunk = String::new();
+        let mut chunk_w = 0;
+        for ch in word.chars() {
+            let mut test = chunk.clone();
+            test.push(ch);
+            let w = gui.string_width(env, font, &test)?;
+            if w > max_width && !chunk.is_empty() {
+                lines.push((chunk, chunk_w));
+                chunk = ch.to_string();
+                chunk_w = gui.string_width(env, font, &chunk)?;
+            } else {
+                chunk = test;
+                chunk_w = w;
+            }
+        }
+        current = chunk;
+        current_w = chunk_w;
+    }
+    if !current.is_empty() {
+        lines.push((current, current_w));
+    }
+    if lines.is_empty() {
+        lines.push((String::new(), 0));
+    }
+    Ok(lines)
+}
+
+fn tooltip_lines(
+    env: &mut JNIEnv<'_>,
+    gui: &GuiMapping,
+    font: &JObject<'_>,
+    key: &'static str,
+    text: &JObject<'_>,
+    max_width: i32,
+) -> Result<Vec<(String, i32)>, NativeError> {
+    let source = gui.text_string(env, text)?;
+    let cache = TOOLTIP_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock()
+        && let Some(cached) = map.get(&(key, max_width))
+        && cached.source == source
+    {
+        return Ok(cached.lines.clone());
+    }
+    let lines = wrap_tooltip(env, gui, font, &source, max_width)?;
+    if let Ok(mut map) = cache.lock() {
+        map.insert(
+            (key, max_width),
+            CachedTooltip {
+                source,
+                lines: lines.clone(),
+            },
+        );
+    }
+    Ok(lines)
+}
 
 pub(crate) fn diagnostics_content_height() -> i32 {
     (DIAG_SECTION_HEADER_H + DIAG_ENV_ROWS * DIAG_ROW_STRIDE - (DIAG_ROW_STRIDE - DIAG_ROW_HEIGHT))
@@ -45,6 +141,9 @@ pub(crate) struct ViewFrame<'a> {
     pub sidebar_max_scroll: i32,
     pub diagnostics: bool,
     pub content_height: i32,
+    pub tooltip_key: Option<&'static str>,
+    pub mouse_x: i32,
+    pub mouse_y: i32,
 }
 
 pub(crate) fn prepare(
@@ -59,7 +158,7 @@ pub(crate) fn prepare(
     sidebar_scroll_target: f32,
     sidebar_max_scroll: i32,
     dark: bool,
-) -> (i32, i32) {
+) -> (i32, i32, Option<&'static str>) {
     let dt = motion_state.tick();
     if motion_state.last_category != active {
         motion_state.last_category = active;
@@ -132,13 +231,19 @@ pub(crate) fn prepare(
             motion_state.switch_pos[item.anim_id].set_target(target);
         }
     }
+    let mut tooltip_key = None;
     for (i, item) in items.iter().enumerate() {
         let slide = motion::slide_offset(motion_state.category_time, i as f32 * 0.035, 0.22, 14.0);
         let row_y = layout.list_top + (i as i32) * ROW_STRIDE - scroll_px;
-        if row_y >= layout.list_top && row_y + ROW_CARD_HEIGHT <= layout.list_bottom {
+        if row_y + ROW_CARD_HEIGHT > layout.list_top
+            && row_y < layout.list_bottom
+            && mouse_y >= layout.list_top
+            && mouse_y < layout.list_bottom
+        {
             let rect = UiRect::new(layout.row_x + slide, row_y, layout.row_w, ROW_CARD_HEIGHT);
             if m3::contains(rect, mouse_x, mouse_y) {
                 motion_state.item_hover[item.anim_id].set_target(1.0);
+                tooltip_key = Some(item.tooltip_key);
             }
         }
     }
@@ -149,11 +254,14 @@ pub(crate) fn prepare(
         spring.update(dt, 420.0, 30.0);
     }
 
-    let reset_target = if m3::contains(layout.reset_rect, mouse_x, mouse_y) {
+    let reset_target = if !items.is_empty() && m3::contains(layout.reset_rect, mouse_x, mouse_y) {
         1.0
     } else {
         0.0
     };
+    if reset_target > 0.5 {
+        tooltip_key = Some("crema.config.tooltip.reset");
+    }
     motion_state.reset_hover.set_target(reset_target);
     motion_state.reset_hover.update(dt, 320.0, 34.0);
     let done_target = if m3::contains(layout.done_rect, mouse_x, mouse_y) {
@@ -170,12 +278,15 @@ pub(crate) fn prepare(
     };
     motion_state.theme_hover.set_target(theme_target);
     motion_state.theme_hover.update(dt, 320.0, 34.0);
+    if theme_target > 0.5 {
+        tooltip_key = Some("crema.config.tooltip.theme");
+    }
     motion_state
         .theme_pos
         .set_target(if dark { 0.0 } else { 1.0 });
     motion_state.theme_pos.update(dt, 260.0, 30.0);
 
-    (scroll_px, sidebar_scroll_px)
+    (scroll_px, sidebar_scroll_px, tooltip_key)
 }
 
 pub(crate) fn draw<'local>(
@@ -575,50 +686,78 @@ pub(crate) fn draw<'local>(
         palette.primary,
     );
 
-    // Sidebar theme toggle: label on the left, animated switch on the right.
-    let theme_press = motion_state.theme_press();
+    // Top-right theme icon button: sun in light mode, moon in dark mode.
+    let rect = layout.theme_rect;
     let theme_hover = motion_state.theme_hover.value.clamp(0.0, 1.0);
-    if theme_hover > 0.01 {
-        m3::fill_rounded(
-            &mut batch,
-            layout.theme_rect.x,
-            layout.theme_rect.y,
-            layout.theme_rect.w,
-            layout.theme_rect.h,
-            m3::RADIUS,
-            m3::mix_color(
-                palette.surface_container_low,
-                palette.surface_container,
-                theme_hover,
-            ),
-        );
-    }
+    let theme_press = motion_state.theme_press();
+    let fill = m3::mix_color(
+        palette.surface_container,
+        palette.surface_container_high,
+        theme_hover,
+    );
+    m3::fill_bordered(
+        &mut batch,
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        m3::RADIUS,
+        fill,
+        palette.border,
+    );
     if theme_press > 0.01 {
         m3::fill_rounded(
             &mut batch,
-            layout.theme_rect.x,
-            layout.theme_rect.y,
-            layout.theme_rect.w,
-            layout.theme_rect.h,
-            m3::RADIUS,
+            rect.x + m3::BORDER_WIDTH,
+            rect.y + m3::BORDER_WIDTH,
+            rect.w - m3::BORDER_WIDTH * 2,
+            rect.h - m3::BORDER_WIDTH * 2,
+            (m3::RADIUS - m3::BORDER_WIDTH).max(0),
             m3::with_alpha(palette.primary, theme_press * 0.14),
         );
     }
-    let theme_label = gui.translatable(env, "crema.config.theme")?;
-    batch.text_left(
-        &theme_label,
-        layout.theme_rect.x + 14,
-        layout.theme_rect.y + (layout.theme_rect.h - 8) / 2,
+    m3::draw_theme_icon(
+        &mut batch,
+        rect.x + (rect.w - 8) / 2,
+        rect.y + (rect.h - 8) / 2,
+        CremaConfig::ui_dark_enabled(),
         m3::mix_color(palette.on_surface_variant, palette.on_surface, theme_hover),
     );
-    m3::draw_switch(
-        &mut batch,
-        layout.theme_rect.x + layout.theme_rect.w - 10 - m3::SWITCH_W,
-        layout.theme_rect.y + (layout.theme_rect.h - m3::SWITCH_H) / 2,
-        motion_state.theme_pos.value,
-        theme_hover,
-        &palette,
-    );
+
+    if let Some(key) = frame.tooltip_key {
+        let text = gui.translatable(env, key)?;
+        let max_text_w = TOOLTIP_MAX_TEXT_W.min((frame.width - TOOLTIP_PAD_X * 2 - 12).max(80));
+        let lines = tooltip_lines(env, gui, batch.font(), key, &text, max_text_w)?;
+        let content_w = lines.iter().map(|(_, width)| *width).max().unwrap_or(0);
+        let box_w = content_w + TOOLTIP_PAD_X * 2;
+        let box_h =
+            lines.len() as i32 * TOOLTIP_LINE_H + TOOLTIP_PAD_Y * 2 - (TOOLTIP_LINE_H - 8);
+        let x = (frame.mouse_x + 10)
+            .min(frame.width - box_w - 4)
+            .max(4);
+        let y = (frame.mouse_y + 12)
+            .min(frame.height - box_h - 4)
+            .max(4);
+        m3::fill_bordered(
+            &mut batch,
+            x,
+            y,
+            box_w,
+            box_h,
+            m3::RADIUS,
+            palette.surface_container_high,
+            palette.border,
+        );
+        for (i, (line, _)) in lines.iter().enumerate() {
+            let line_text = gui.literal(env, line)?;
+            batch.text_left(
+                &line_text,
+                x + TOOLTIP_PAD_X,
+                y + TOOLTIP_PAD_Y + i as i32 * TOOLTIP_LINE_H,
+                palette.on_surface,
+            );
+        }
+    }
 
     batch.flush(env, graphics)?;
     Ok(())

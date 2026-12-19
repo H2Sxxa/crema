@@ -2,7 +2,7 @@
 //! (Fabric Intermediary 1.21.1 vs NeoForge / MC 26.x Mojmap).
 
 use mocha_jvm::jni::JNIEnv;
-use mocha_jvm::jni::objects::{GlobalRef, JClass, JObject, JValue};
+use mocha_jvm::jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use mocha_jvm::{CachedClass, CachedMethodId, NativeError, mocha_bind};
 
 use super::jdk::{self, JavaObject};
@@ -83,6 +83,8 @@ pub struct GuiMapping {
     pub text_desc: &'static str,
     pub mutable_text_desc: &'static str,
     pub text_literal: &'static str,
+    pub text_get_string: &'static str,
+    pub font_width_string: &'static str,
     pub translatable_no_args: &'static str,
     pub translatable_args: &'static str,
     pub init_method: &'static str,
@@ -136,6 +138,8 @@ pub const FABRIC_GUI: GuiMapping = GuiMapping {
     text_desc: "Lnet/minecraft/class_2561;",
     mutable_text_desc: "Lnet/minecraft/class_5250;",
     text_literal: "method_43470",
+    text_get_string: "method_10851",
+    font_width_string: "method_1727",
     translatable_no_args: "method_43471",
     translatable_args: "method_43469",
     init_method: "method_25426",
@@ -189,6 +193,8 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
     text_desc: "Lnet/minecraft/network/chat/Component;",
     mutable_text_desc: "Lnet/minecraft/network/chat/MutableComponent;",
     text_literal: "literal",
+    text_get_string: "getString",
+    font_width_string: "width",
     translatable_no_args: "translatable",
     translatable_args: "translatable",
     init_method: "init",
@@ -307,6 +313,35 @@ impl GuiMapping {
                 &[JValue::Object(&jvalue)],
             )?
             .l()?)
+    }
+
+    pub fn text_string(
+        &self,
+        env: &mut JNIEnv<'_>,
+        text: &JObject<'_>,
+    ) -> Result<String, NativeError> {
+        let jstr = env
+            .call_method(text, self.text_get_string, "()Ljava/lang/String;", &[])?
+            .l()?;
+        let jstr = JString::from(jstr);
+        Ok(env.get_string(&jstr)?.into())
+    }
+
+    pub fn string_width(
+        &self,
+        env: &mut JNIEnv<'_>,
+        font: &JObject<'_>,
+        text: &str,
+    ) -> Result<i32, NativeError> {
+        let jstr = env.new_string(text)?;
+        Ok(env
+            .call_method(
+                font,
+                self.font_width_string,
+                "(Ljava/lang/String;)I",
+                &[JValue::Object(&jstr)],
+            )?
+            .i()?)
     }
 
     pub fn translatable_args<'local>(

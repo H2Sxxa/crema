@@ -361,3 +361,22 @@ pub(crate) fn draw_nav_icon(batch: &mut GuiBatch, kind: usize, x: i32, y: i32, c
         }
     }
 }
+
+/// Crisp 8x8 sun/moon glyph for the top-right theme button.
+pub(crate) fn draw_theme_icon(batch: &mut GuiBatch, x: i32, y: i32, dark: bool, color: u32) {
+    if dark {
+        batch.fill(x + 3, y, x + 5, y + 1, color);
+        batch.fill(x + 1, y + 1, x + 4, y + 2, color);
+        batch.fill(x, y + 2, x + 3, y + 3, color);
+        batch.fill(x, y + 3, x + 2, y + 5, color);
+        batch.fill(x, y + 5, x + 3, y + 6, color);
+        batch.fill(x + 1, y + 6, x + 4, y + 7, color);
+        batch.fill(x + 3, y + 7, x + 5, y + 8, color);
+    } else {
+        batch.fill(x + 2, y + 2, x + 6, y + 6, color);
+        batch.fill(x + 3, y, x + 5, y + 1, color);
+        batch.fill(x + 3, y + 7, x + 5, y + 8, color);
+        batch.fill(x, y + 3, x + 1, y + 5, color);
+        batch.fill(x + 7, y + 3, x + 8, y + 5, color);
+    }
+}
