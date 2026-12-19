@@ -6,17 +6,31 @@ use mocha_jvm::jni::objects::JObject;
 
 use super::batch::GuiBatch;
 use super::layout::{
-    CATEGORIES, ConfigItem, Layout, NAV_ITEM_HEIGHT, NAV_ITEM_STRIDE, ROW_CARD_HEIGHT, ROW_STRIDE,
-    content_height,
+    CATEGORIES, ConfigItem, Layout, NAV_COUNT, NAV_ITEM_HEIGHT, NAV_ITEM_STRIDE, ROW_CARD_HEIGHT,
+    ROW_STRIDE, nav_title_key,
 };
 use super::m3;
 use super::motion::{self, UiMotion};
-use super::{env_text, state_badge_text, stats_text};
+use super::{diagnostics_sections, state_badge_text};
 use crate::bindings::mc_gui::{GuiMapping, UiRect};
 use crate::config::get_module_enabled;
 
 const SCROLL_SPRING_STIFFNESS: f32 = 220.0;
 const SCROLL_SPRING_DAMPING: f32 = 28.0;
+const DIAG_SECTION_HEADER_H: i32 = 20;
+const DIAG_ROW_HEIGHT: i32 = 26;
+const DIAG_ROW_STRIDE: i32 = 30;
+const DIAG_SECTION_GAP: i32 = 8;
+const DIAG_ENV_ROWS: i32 = 3;
+const DIAG_CALL_ROWS: i32 = 6;
+
+pub(crate) fn diagnostics_content_height() -> i32 {
+    (DIAG_SECTION_HEADER_H + DIAG_ENV_ROWS * DIAG_ROW_STRIDE - (DIAG_ROW_STRIDE - DIAG_ROW_HEIGHT))
+        + DIAG_SECTION_GAP
+        + (DIAG_SECTION_HEADER_H
+            + DIAG_CALL_ROWS * DIAG_ROW_STRIDE
+            - (DIAG_ROW_STRIDE - DIAG_ROW_HEIGHT))
+}
 
 pub(crate) struct ViewFrame<'a> {
     pub gui: &'a GuiMapping,
@@ -29,6 +43,8 @@ pub(crate) struct ViewFrame<'a> {
     pub category_title_key: &'a str,
     pub max_scroll: i32,
     pub sidebar_max_scroll: i32,
+    pub diagnostics: bool,
+    pub content_height: i32,
 }
 
 pub(crate) fn prepare(
@@ -85,7 +101,7 @@ pub(crate) fn prepare(
     motion_state.nav_pill_y.set_target(nav_pill_target);
     motion_state.nav_pill_y.update(dt, 300.0, 28.0);
 
-    for (i, _) in CATEGORIES.iter().enumerate() {
+    for i in 0..NAV_COUNT {
         let item_y = layout.nav_y + (i as i32) * NAV_ITEM_STRIDE - sidebar_scroll_px;
         let visible = item_y + NAV_ITEM_HEIGHT > layout.nav_y && item_y < layout.nav_bottom;
         let rect = UiRect::new(
@@ -193,7 +209,7 @@ pub(crate) fn draw<'local>(
         ((1.0 - motion::ease_out_cubic(local)) * -12.0).round() as i32
     };
 
-    for (i, _) in CATEGORIES.iter().enumerate() {
+    for i in 0..NAV_COUNT {
         if i as i32 == frame.active {
             continue;
         }
@@ -235,10 +251,9 @@ pub(crate) fn draw<'local>(
         m3::RADIUS,
         pill_fill,
         palette.border,
-        m3::CONTROL_BORDER,
     );
 
-    for (i, nav_category) in CATEGORIES.iter().enumerate() {
+    for i in 0..NAV_COUNT {
         let slide = nav_slide(i);
         let x = layout.nav_x + slide;
         let y = layout.nav_y + (i as i32) * NAV_ITEM_STRIDE - sidebar_scroll_px;
@@ -269,7 +284,7 @@ pub(crate) fn draw<'local>(
             y + (NAV_ITEM_HEIGHT - 8) / 2,
             icon_color,
         );
-        let label = gui.translatable(env, nav_category.title_key)?;
+        let label = gui.translatable(env, nav_title_key(i))?;
         let text_color = if is_active {
             palette.on_secondary_container
         } else {
@@ -333,8 +348,7 @@ pub(crate) fn draw<'local>(
             1,
             palette.outline_variant,
         );
-        let content_h = CATEGORIES.len() as i32 * NAV_ITEM_STRIDE
-            - (NAV_ITEM_STRIDE - NAV_ITEM_HEIGHT);
+        let content_h = NAV_COUNT as i32 * NAV_ITEM_STRIDE - (NAV_ITEM_STRIDE - NAV_ITEM_HEIGHT);
         let thumb_h = ((sidebar_view_h * sidebar_view_h) / content_h.max(1))
             .clamp(18, sidebar_view_h);
         let ratio = (motion_state.sidebar_scroll.value / frame.sidebar_max_scroll as f32)
@@ -378,16 +392,15 @@ pub(crate) fn draw<'local>(
             m3::RADIUS,
             fill,
             palette.border,
-            m3::CARD_BORDER,
         );
         if press > 0.01 {
             m3::fill_rounded(
                 &mut batch,
-                rect.x + m3::CARD_BORDER,
-                rect.y + m3::CARD_BORDER,
-                rect.w - m3::CARD_BORDER * 2,
-                rect.h - m3::CARD_BORDER * 2,
-                (m3::RADIUS - m3::CARD_BORDER).max(0),
+                rect.x + m3::BORDER_WIDTH,
+                rect.y + m3::BORDER_WIDTH,
+                rect.w - m3::BORDER_WIDTH * 2,
+                rect.h - m3::BORDER_WIDTH * 2,
+                (m3::RADIUS - m3::BORDER_WIDTH).max(0),
                 m3::with_alpha(palette.primary, press * 0.12),
             );
         }
@@ -420,6 +433,48 @@ pub(crate) fn draw<'local>(
         );
     }
 
+    if frame.diagnostics {
+        let sections = diagnostics_sections(env, gui)?;
+        let mut y = layout.list_top - scroll_px;
+        let value_offset = (layout.row_w * 38 / 100).clamp(96, 180);
+        for (section_idx, (title_key, rows)) in sections.iter().enumerate() {
+            if section_idx > 0 {
+                y += DIAG_SECTION_GAP;
+            }
+            let section_title = gui.translatable(env, *title_key)?;
+            batch.text_left(
+                &section_title,
+                layout.row_x + 4,
+                y + 4,
+                palette.primary,
+            );
+            y += DIAG_SECTION_HEADER_H;
+            for (label, value) in rows {
+                let rect = UiRect::new(layout.row_x, y, layout.row_w, DIAG_ROW_HEIGHT);
+                m3::fill_bordered(
+                    &mut batch,
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    m3::RADIUS,
+                    palette.surface_container,
+                    palette.border,
+                );
+                let text_y = y + (DIAG_ROW_HEIGHT - 8) / 2;
+                batch.text_left(label, rect.x + 14, text_y, palette.on_surface);
+                batch.text_left(
+                    value,
+                    rect.x + value_offset,
+                    text_y,
+                    palette.primary,
+                );
+                y += DIAG_ROW_STRIDE;
+            }
+            y -= DIAG_ROW_STRIDE - DIAG_ROW_HEIGHT;
+        }
+    }
+
     // Clip partially scrolled cards with opaque chrome bands; `fill` has no
     // cross-version scissor primitive, so repainting the header/footer edges
     // over them gives exact clipping without any mapping-specific binding.
@@ -439,28 +494,12 @@ pub(crate) fn draw<'local>(
     );
 
     let title_slide = motion::slide_offset(motion_state.category_time, 0.0, 0.18, 10.0);
-    let env_slide = motion::slide_offset(motion_state.category_time, 0.025, 0.18, 10.0);
-    let stats_slide = motion::slide_offset(motion_state.category_time, 0.05, 0.18, 10.0);
     let title = gui.translatable(env, frame.category_title_key)?;
     batch.text_left(
         &title,
         layout.column_x + title_slide,
-        14,
+        (layout.header_divider_y - 8) / 2,
         palette.on_surface,
-    );
-    let env_line = env_text(env, gui)?;
-    batch.text_left(
-        &env_line,
-        layout.column_x + env_slide,
-        31,
-        palette.on_surface_variant,
-    );
-    let stats_line = stats_text(env, gui)?;
-    batch.text_left(
-        &stats_line,
-        layout.column_x + stats_slide,
-        46,
-        palette.primary,
     );
     batch.fill(
         layout.column_x,
@@ -471,7 +510,7 @@ pub(crate) fn draw<'local>(
     );
 
     let view_h = layout.list_bottom - layout.list_top;
-    let total_h = content_height(frame.items);
+    let total_h = frame.content_height;
     if frame.max_scroll > 0 && view_h > 16 {
         let scrollbar_x = layout.column_x + layout.column_w + 6;
         m3::fill_rounded(
@@ -504,16 +543,18 @@ pub(crate) fn draw<'local>(
         layout.footer_divider_y + 1,
         palette.outline_variant,
     );
-    let reset_text = gui.translatable(env, "crema.config.reset")?;
-    m3::draw_button(
-        &mut batch,
-        layout.reset_rect,
-        &reset_text,
-        false,
-        motion_state.reset_hover.value,
-        motion_state.reset_press(),
-        &palette,
-    );
+    if !frame.diagnostics {
+        let reset_text = gui.translatable(env, "crema.config.reset")?;
+        m3::draw_button(
+            &mut batch,
+            layout.reset_rect,
+            &reset_text,
+            false,
+            motion_state.reset_hover.value,
+            motion_state.reset_press(),
+            &palette,
+        );
+    }
     let done_text = gui.translatable(env, "crema.config.done")?;
     m3::draw_button(
         &mut batch,

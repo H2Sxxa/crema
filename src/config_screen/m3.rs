@@ -113,8 +113,7 @@ impl Palette {
 pub(crate) const SWITCH_W: i32 = 44;
 pub(crate) const SWITCH_H: i32 = 24;
 pub(crate) const RADIUS: i32 = 0;
-pub(crate) const CARD_BORDER: i32 = 2;
-pub(crate) const CONTROL_BORDER: i32 = 1;
+pub(crate) const BORDER_WIDTH: i32 = 1;
 
 pub(crate) fn contains(rect: UiRect, x: i32, y: i32) -> bool {
     x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h
@@ -176,7 +175,7 @@ pub(crate) fn fill_rounded(
     batch.fill(x, y + r, x + w, y + h - r, argb);
 }
 
-/// Rasterizes a pixel border around a rounded fill without changing bounds.
+/// Rasterizes a 1px pixel border around a rounded fill without changing bounds.
 pub(crate) fn fill_bordered(
     batch: &mut GuiBatch,
     x: i32,
@@ -186,20 +185,19 @@ pub(crate) fn fill_bordered(
     radius: i32,
     fill: u32,
     border: u32,
-    border_width: i32,
 ) {
-    if border_width <= 0 || w <= border_width * 2 || h <= border_width * 2 {
+    if w <= 2 || h <= 2 {
         fill_rounded(batch, x, y, w, h, radius, fill);
         return;
     }
     fill_rounded(batch, x, y, w, h, radius, border);
     fill_rounded(
         batch,
-        x + border_width,
-        y + border_width,
-        w - border_width * 2,
-        h - border_width * 2,
-        (radius - border_width).max(0),
+        x + 1,
+        y + 1,
+        w - 2,
+        h - 2,
+        (radius - 1).max(0),
         fill,
     );
 }
@@ -230,7 +228,6 @@ pub(crate) fn draw_switch(
         0,
         track,
         palette.border,
-        CONTROL_BORDER,
     );
 
     let thumb_size = 18;
@@ -278,16 +275,15 @@ pub(crate) fn draw_button(
             radius,
             fill,
             palette.border,
-            CARD_BORDER,
         );
         if press > 0.01 {
             fill_rounded(
                 batch,
-                rect.x + CARD_BORDER,
-                rect.y + CARD_BORDER,
-                rect.w - CARD_BORDER * 2,
-                rect.h - CARD_BORDER * 2,
-                (radius - CARD_BORDER).max(0),
+                rect.x + BORDER_WIDTH,
+                rect.y + BORDER_WIDTH,
+                rect.w - BORDER_WIDTH * 2,
+                rect.h - BORDER_WIDTH * 2,
+                (radius - BORDER_WIDTH).max(0),
                 with_alpha(palette.on_primary, press * 0.16),
             );
         }
@@ -312,16 +308,15 @@ pub(crate) fn draw_button(
             radius,
             fill,
             palette.border,
-            CARD_BORDER,
         );
         if press > 0.01 {
             fill_rounded(
                 batch,
-                rect.x + CARD_BORDER,
-                rect.y + CARD_BORDER,
-                rect.w - CARD_BORDER * 2,
-                rect.h - CARD_BORDER * 2,
-                (radius - CARD_BORDER).max(0),
+                rect.x + BORDER_WIDTH,
+                rect.y + BORDER_WIDTH,
+                rect.w - BORDER_WIDTH * 2,
+                rect.h - BORDER_WIDTH * 2,
+                (radius - BORDER_WIDTH).max(0),
                 with_alpha(palette.primary, press * 0.14),
             );
         }
@@ -336,7 +331,7 @@ pub(crate) fn draw_button(
 
 /// Small crisp 8x8 navigation glyphs, drawn as solid pixel blocks.
 pub(crate) fn draw_nav_icon(batch: &mut GuiBatch, kind: usize, x: i32, y: i32, color: u32) {
-    match kind % 4 {
+    match kind % 5 {
         0 => {
             batch.fill(x, y, x + 3, y + 3, color);
             batch.fill(x + 5, y, x + 8, y + 3, color);
@@ -355,10 +350,14 @@ pub(crate) fn draw_nav_icon(batch: &mut GuiBatch, kind: usize, x: i32, y: i32, c
             batch.fill(x, y + 3, x + 2, y + 5, color);
             batch.fill(x + 6, y + 3, x + 8, y + 5, color);
         }
-        _ => {
+        3 => {
             batch.fill(x, y, x + 8, y + 2, color);
             batch.fill(x, y + 3, x + 8, y + 5, color);
             batch.fill(x, y + 6, x + 6, y + 8, color);
+        }
+        _ => {
+            batch.fill(x + 3, y, x + 5, y + 2, color);
+            batch.fill(x + 3, y + 3, x + 5, y + 8, color);
         }
     }
 }

@@ -34,8 +34,8 @@ mod motion;
 mod view;
 
 use layout::{
-    CATEGORIES, ConfigItem, Layout, NAV_ITEM_HEIGHT, NAV_ITEM_STRIDE, ROW_CARD_HEIGHT, ROW_STRIDE,
-    compute_layout, content_height, sidebar_max_scroll,
+    CATEGORIES, DIAGNOSTICS_PAGE, Layout, NAV_COUNT, NAV_ITEM_HEIGHT, NAV_ITEM_STRIDE,
+    ROW_CARD_HEIGHT, ROW_STRIDE, compute_layout, content_height, nav_title_key, sidebar_max_scroll,
 };
 
 const BUTTON_PROXY_HANDLER: &str = pkg!("config/CremaButtonPressHandler");
@@ -188,8 +188,8 @@ enum ButtonAction {
         anim_id: usize,
         gui_kind: i32,
     },
-    SelectCategory {
-        category: i32,
+    SelectPage {
+        page: i32,
     },
     ResetDefaults {
         gui_kind: i32,
@@ -216,12 +216,13 @@ static ACTIVE_PARENT: OnceLock<Mutex<Option<GlobalRef>>> = OnceLock::new();
 static BUTTON_ACTIONS: OnceLock<Mutex<HashMap<i32, ButtonAction>>> = OnceLock::new();
 static TOGGLE_BUTTONS: OnceLock<Mutex<Vec<ToggleButtonRef>>> = OnceLock::new();
 static NAV_BUTTONS: OnceLock<Mutex<Vec<NavButtonRef>>> = OnceLock::new();
+static RESET_BUTTON: OnceLock<Mutex<Option<GlobalRef>>> = OnceLock::new();
 static SCROLL_TARGET: AtomicI32 = AtomicI32::new(0);
 static MAX_SCROLL: AtomicI32 = AtomicI32::new(0);
 static SIDEBAR_SCROLL_TARGET: AtomicI32 = AtomicI32::new(0);
 static SIDEBAR_MAX_SCROLL: AtomicI32 = AtomicI32::new(0);
 static SIDEBAR_WIDTH: AtomicI32 = AtomicI32::new(0);
-static ACTIVE_CATEGORY: AtomicI32 = AtomicI32::new(0);
+static ACTIVE_PAGE: AtomicI32 = AtomicI32::new(0);
 
 fn active_parent_slot() -> &'static Mutex<Option<GlobalRef>> {
     ACTIVE_PARENT.get_or_init(|| Mutex::new(None))
@@ -239,15 +240,19 @@ fn nav_buttons() -> &'static Mutex<Vec<NavButtonRef>> {
     NAV_BUTTONS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn active_category() -> i32 {
-    ACTIVE_CATEGORY
-        .load(Ordering::Relaxed)
-        .clamp(0, CATEGORIES.len() as i32 - 1)
+fn reset_button_slot() -> &'static Mutex<Option<GlobalRef>> {
+    RESET_BUTTON.get_or_init(|| Mutex::new(None))
 }
 
-fn update_max_scroll(layout: &Layout, items: &[ConfigItem]) -> i32 {
+fn active_page() -> i32 {
+    ACTIVE_PAGE
+        .load(Ordering::Relaxed)
+        .clamp(0, DIAGNOSTICS_PAGE)
+}
+
+fn update_max_scroll(layout: &Layout, content_h: i32) -> i32 {
     let view_h = layout.list_bottom - layout.list_top;
-    let max_scroll = (content_height(items) - view_h).max(0);
+    let max_scroll = (content_h - view_h).max(0);
     MAX_SCROLL.store(max_scroll, Ordering::Relaxed);
     let target = SCROLL_TARGET.load(Ordering::Relaxed);
     if target > max_scroll {
@@ -281,39 +286,14 @@ fn state_badge_text<'local>(
     )
 }
 
-fn stats_text<'local>(
-    env: &mut JNIEnv<'local>,
-    gui: &GuiMapping,
-) -> Result<JObject<'local>, NativeError> {
-    let total: JObject<'_> = env
-        .new_string(stats::format_compact(stats::total_native_calls()))?
-        .into();
-    let noise: JObject<'_> = env
-        .new_string(stats::format_compact(stats::noise_calls()))?
-        .into();
-    let light: JObject<'_> = env
-        .new_string(stats::format_compact(stats::lighting_calls()))?
-        .into();
-    let comp: JObject<'_> = env
-        .new_string(stats::format_compact(stats::compression_calls()))?
-        .into();
-    let bits: JObject<'_> = env
-        .new_string(stats::format_compact(stats::bitstorage_calls()))?
-        .into();
-    let mesh: JObject<'_> = env
-        .new_string(stats::format_compact(stats::meshing_calls()))?
-        .into();
-    gui.translatable_args(
-        env,
-        "crema.config.stats",
-        &[&total, &noise, &light, &comp, &bits, &mesh],
-    )
+fn text_obj<'local>(env: &mut JNIEnv<'local>, value: &str) -> Result<JObject<'local>, NativeError> {
+    Ok(env.new_string(value)?.into())
 }
 
-fn env_text<'local>(
+pub(crate) fn diagnostics_sections<'local>(
     env: &mut JNIEnv<'local>,
     gui: &GuiMapping,
-) -> Result<JObject<'local>, NativeError> {
+) -> Result<Vec<(&'static str, Vec<(JObject<'local>, JObject<'local>)>)>, NativeError> {
     let (mc_ver, profile, mapping) = match versions::active_version() {
         Some(info) => (
             info.version.raw.as_str(),
@@ -322,14 +302,65 @@ fn env_text<'local>(
         ),
         None => ("unknown", "generic", "auto"),
     };
-    let v: JObject<'_> = env.new_string(mc_ver)?.into();
-    let p: JObject<'_> = env.new_string(profile)?.into();
-    let m: JObject<'_> = env.new_string(mapping)?.into();
-    gui.translatable_args(env, "crema.config.env", &[&v, &p, &m])
+
+    let environment = vec![
+        (
+            gui.translatable(env, "crema.config.diagnostics.mc_version")?,
+            text_obj(env, mc_ver)?,
+        ),
+        (
+            gui.translatable(env, "crema.config.diagnostics.profile")?,
+            text_obj(env, profile)?,
+        ),
+        (
+            gui.translatable(env, "crema.config.diagnostics.mapping")?,
+            text_obj(env, mapping)?,
+        ),
+    ];
+
+    let counters = [
+        (
+            "crema.config.diagnostics.total",
+            stats::format_compact(stats::total_native_calls()),
+        ),
+        (
+            "crema.config.diagnostics.noise",
+            stats::format_compact(stats::noise_calls()),
+        ),
+        (
+            "crema.config.diagnostics.lighting",
+            stats::format_compact(stats::lighting_calls()),
+        ),
+        (
+            "crema.config.diagnostics.compression",
+            stats::format_compact(stats::compression_calls()),
+        ),
+        (
+            "crema.config.diagnostics.bitstorage",
+            stats::format_compact(stats::bitstorage_calls()),
+        ),
+        (
+            "crema.config.diagnostics.meshing",
+            stats::format_compact(stats::meshing_calls()),
+        ),
+    ];
+    let mut calls = Vec::with_capacity(counters.len());
+    for (label_key, value) in counters {
+        calls.push((
+            gui.translatable(env, label_key)?,
+            text_obj(env, &value)?,
+        ));
+    }
+
+    Ok(vec![
+        ("crema.config.diagnostics.environment", environment),
+        ("crema.config.diagnostics.calls", calls),
+    ])
 }
 
 enum ButtonMeta {
     None,
+    Reset,
     Nav {
         index: i32,
     },
@@ -369,6 +400,12 @@ fn register_button(
     }
     match spec.meta {
         ButtonMeta::None => {}
+        ButtonMeta::Reset => {
+            let global = env.new_global_ref(&button)?;
+            if let Ok(mut slot) = reset_button_slot().lock() {
+                *slot = Some(global);
+            }
+        }
         ButtonMeta::Nav { index } => {
             let global = env.new_global_ref(&button)?;
             if let Ok(mut list) = nav_buttons().lock() {
@@ -404,7 +441,7 @@ fn visible_span(y: i32, height: i32, top: i32, bottom: i32) -> Option<(i32, i32)
 }
 
 fn sync_scrolled_buttons(env: &mut JNIEnv<'_>, gui: &GuiMapping, layout: &Layout, scroll: i32) {
-    let active = active_category();
+    let active = active_page();
     if let Ok(list) = toggle_buttons().lock() {
         for entry in list.iter() {
             let row_y = layout.list_top + entry.content_y - scroll;
@@ -423,6 +460,25 @@ fn sync_scrolled_buttons(env: &mut JNIEnv<'_>, gui: &GuiMapping, layout: &Layout
                 visible,
             );
         }
+    }
+}
+
+fn sync_reset_button(
+    env: &mut JNIEnv<'_>,
+    gui: &GuiMapping,
+    layout: &Layout,
+    visible: bool,
+) {
+    if let Ok(slot) = reset_button_slot().lock()
+        && let Some(button) = slot.as_ref()
+    {
+        let _ = gui.set_widget_bounds_and_visible(
+            env,
+            button.as_obj(),
+            layout.reset_rect.y,
+            layout.reset_rect.h,
+            visible,
+        );
     }
 }
 
@@ -519,10 +575,13 @@ pub fn on_screen_init(
     if let Ok(mut list) = nav_buttons().lock() {
         list.clear();
     }
+    if let Ok(mut slot) = reset_button_slot().lock() {
+        *slot = None;
+    }
     SCROLL_TARGET.store(0, Ordering::Relaxed);
     SIDEBAR_SCROLL_TARGET.store(0, Ordering::Relaxed);
     SIDEBAR_MAX_SCROLL.store(0, Ordering::Relaxed);
-    ACTIVE_CATEGORY.store(0, Ordering::Relaxed);
+    ACTIVE_PAGE.store(0, Ordering::Relaxed);
 
     screen_obj.with_jobject(|screen| {
         gui.call_super_init(&mut env, screen)?;
@@ -531,7 +590,7 @@ pub fn on_screen_init(
         let layout = compute_layout(width, height);
         SIDEBAR_WIDTH.store(layout.sidebar.w, Ordering::Relaxed);
         update_sidebar_scroll(&layout);
-        update_max_scroll(&layout, CATEGORIES[0].items);
+        update_max_scroll(&layout, content_height(CATEGORIES[0].items));
 
         {
             let mut motion_state = motion::lock();
@@ -567,7 +626,7 @@ pub fn on_screen_init(
                 tooltip_key: Some("crema.config.tooltip.reset"),
                 rect: layout.reset_rect,
                 action: ButtonAction::ResetDefaults { gui_kind },
-                meta: ButtonMeta::None,
+                meta: ButtonMeta::Reset,
             },
         )?;
         let done_text = gui.translatable(&mut env, "crema.config.done")?;
@@ -599,8 +658,8 @@ pub fn on_screen_init(
             },
         )?;
 
-        for (i, category) in CATEGORIES.iter().enumerate() {
-            let label = gui.translatable(&mut env, category.title_key)?;
+        for i in 0..NAV_COUNT {
+            let label = gui.translatable(&mut env, nav_title_key(i))?;
             register_button(
                 &mut env,
                 gui,
@@ -615,7 +674,7 @@ pub fn on_screen_init(
                         layout.nav_w,
                         NAV_ITEM_HEIGHT,
                     ),
-                    action: ButtonAction::SelectCategory { category: i as i32 },
+                    action: ButtonAction::SelectPage { page: i as i32 },
                     meta: ButtonMeta::Nav { index: i as i32 },
                 },
             )?;
@@ -652,6 +711,7 @@ pub fn on_screen_init(
 
         sync_scrolled_buttons(&mut env, gui, &layout, 0);
         sync_nav_buttons(&mut env, gui, &layout, 0);
+        sync_reset_button(&mut env, gui, &layout, true);
 
         Ok::<_, NativeError>(())
     })
@@ -676,10 +736,20 @@ pub fn on_screen_render(
             let layout = compute_layout(width, height);
             SIDEBAR_WIDTH.store(layout.sidebar.w, Ordering::Relaxed);
             let sidebar_max = update_sidebar_scroll(&layout);
-            let active = active_category();
-            let category = &CATEGORIES[active as usize];
-            let items = category.items;
-            let max_scroll = update_max_scroll(&layout, items);
+            let active = active_page();
+            let diagnostics = active == DIAGNOSTICS_PAGE;
+            let (items, category_title_key) = if diagnostics {
+                (&[][..], "crema.config.diagnostics.title")
+            } else {
+                let category = &CATEGORIES[active as usize];
+                (category.items, category.title_key)
+            };
+            let content_h = if diagnostics {
+                view::diagnostics_content_height()
+            } else {
+                content_height(items)
+            };
+            let max_scroll = update_max_scroll(&layout, content_h);
 
             let scroll_target = SCROLL_TARGET.load(Ordering::Relaxed).clamp(0, max_scroll);
             SCROLL_TARGET.store(scroll_target, Ordering::Relaxed);
@@ -705,6 +775,7 @@ pub fn on_screen_render(
 
             sync_scrolled_buttons(&mut env, gui, &layout, scroll_px);
             sync_nav_buttons(&mut env, gui, &layout, sidebar_scroll_px);
+            sync_reset_button(&mut env, gui, &layout, !diagnostics);
             gui.call_super_render(&mut env, screen, graphics, mouse_x, mouse_y, delta)?;
 
             let font = gui.screen_font(&mut env, screen)?;
@@ -720,9 +791,11 @@ pub fn on_screen_render(
                 layout: &layout,
                 active,
                 items,
-                category_title_key: category.title_key,
+                category_title_key,
                 max_scroll,
                 sidebar_max_scroll: sidebar_max,
+                diagnostics,
+                content_height: content_h,
             };
             view::draw(&mut env, font, graphics, &frame, &motion_state)?;
             Ok(())
@@ -744,11 +817,14 @@ pub fn on_screen_close(
     if let Ok(mut list) = nav_buttons().lock() {
         list.clear();
     }
+    if let Ok(mut slot) = reset_button_slot().lock() {
+        *slot = None;
+    }
     SCROLL_TARGET.store(0, Ordering::Relaxed);
     SIDEBAR_SCROLL_TARGET.store(0, Ordering::Relaxed);
     SIDEBAR_MAX_SCROLL.store(0, Ordering::Relaxed);
     SIDEBAR_WIDTH.store(0, Ordering::Relaxed);
-    ACTIVE_CATEGORY.store(0, Ordering::Relaxed);
+    ACTIVE_PAGE.store(0, Ordering::Relaxed);
     let parent = active_parent_slot().lock().ok().and_then(|mut s| s.take());
     gui.close_to_parent(&mut env, parent.as_ref())
 }
@@ -787,10 +863,10 @@ pub fn on_button_proxy_invoke(
             gui.set_button_message(&mut env, &button, &text)?;
             motion::press_card(anim_id);
         }
-        Some(ButtonAction::SelectCategory { category }) => {
-            ACTIVE_CATEGORY.store(category, Ordering::Relaxed);
+        Some(ButtonAction::SelectPage { page }) => {
+            ACTIVE_PAGE.store(page, Ordering::Relaxed);
             SCROLL_TARGET.store(0, Ordering::Relaxed);
-            motion::press_nav(category);
+            motion::press_nav(page);
         }
         Some(ButtonAction::ResetDefaults { gui_kind }) => {
             let gui = GuiMapping::by_kind(gui_kind);

@@ -117,6 +117,16 @@ pub(crate) const CATEGORIES: &[CategoryDef] = &[
     },
 ];
 
+pub(crate) const DIAGNOSTICS_PAGE: i32 = CATEGORIES.len() as i32;
+pub(crate) const NAV_COUNT: usize = CATEGORIES.len() + 1;
+
+pub(crate) fn nav_title_key(index: usize) -> &'static str {
+    CATEGORIES
+        .get(index)
+        .map(|category| category.title_key)
+        .unwrap_or("crema.config.category.diagnostics")
+}
+
 pub(crate) fn item_count() -> usize {
     CATEGORIES.iter().map(|c| c.items.len()).sum()
 }
@@ -154,7 +164,7 @@ pub(crate) fn compute_layout(width: i32, height: i32) -> Layout {
         .min(content_w);
     let column_x = sidebar_w + (content_w - column_w) / 2;
 
-    let header_divider_y = 60;
+    let header_divider_y = 32;
     let list_top = header_divider_y + 8;
     let footer_divider_y = height - 54;
     let list_bottom = (footer_divider_y - 10).max(list_top + ROW_CARD_HEIGHT);
@@ -195,8 +205,7 @@ pub(crate) fn compute_layout(width: i32, height: i32) -> Layout {
 }
 
 pub(crate) fn sidebar_max_scroll(layout: &Layout) -> i32 {
-    let content_h = CATEGORIES.len() as i32 * NAV_ITEM_STRIDE
-        - (NAV_ITEM_STRIDE - NAV_ITEM_HEIGHT);
+    let content_h = NAV_COUNT as i32 * NAV_ITEM_STRIDE - (NAV_ITEM_STRIDE - NAV_ITEM_HEIGHT);
     (content_h - (layout.nav_bottom - layout.nav_y)).max(0)
 }
 
