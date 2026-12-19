@@ -6,7 +6,7 @@
 
 English | [简体中文](README.zh.md)
 
-**Alpha / Preview** · Universal cross-loader, cross-version Minecraft performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
+**Alpha / Preview** · Cross-loader Minecraft 26.x performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
 
 Crema focuses on **compute-heavy scenarios where native Rust clearly outperforms the JVM**—leveraging **SIMD / AVX2 vectorization, zero-GC off-heap memory, tiered Panama FFM, and native micro-JIT** to accelerate numerical and spatial hotspots that HotSpot C2 cannot fully optimize (density evaluation, 6D biome BVH, bit-parallel and branchless lighting relaxation, software Hi-Z culling, and zero-copy Zlib), complementing pure-Java rendering and logic mods such as Sodium and Lithium.
 
@@ -37,15 +37,15 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 
 > `scheduler_enabled` and `scheduler_threads` are restart-scoped. `scheduler_threads = 0` selects half the logical cores, clamped to `2..=64`.
 
-## Universal Loader Support
+## Loader Support
 
 Single Java 8 bytecode JAR with isolated entrypoints (tested on Windows x86_64 + NeoForge MC 26.3; Fabric / Forge / Linux / macOS / ARM64 / Dedicated Server testing welcome):
 
 | Loader | Metadata | Entrypoint |
 |---|---|---|
-| Fabric / Quilt (1.20.x–26.x) | `fabric.mod.json` | `io.github.h2sxxa.crema.fabric.CremaFabricMod` + `CremaModMenu` |
-| NeoForge (1.20.4+ / 1.21.x / 26.x) | `META-INF/neoforge.mods.toml` | `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod` |
-| Forge (1.21.x / 26.x) | `META-INF/mods.toml` | `io.github.h2sxxa.crema.forge.CremaForgeMod` |
+| Fabric / Quilt (26.x) | `fabric.mod.json` | `io.github.h2sxxa.crema.fabric.CremaFabricMod` + `CremaModMenu` |
+| NeoForge (26.x) | `META-INF/neoforge.mods.toml` | `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod` |
+| Forge (26.x) | `META-INF/mods.toml` | `io.github.h2sxxa.crema.forge.CremaForgeMod` |
 
 > Package names are centralized in [`src/package.rs`](src/package.rs) (`root!()`).
 

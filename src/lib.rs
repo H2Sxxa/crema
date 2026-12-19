@@ -1,10 +1,9 @@
-//! Universal cross-loader, cross-version Minecraft performance mod authored in
-//! Rust with Mocha.
+//! Cross-loader Minecraft 26.x performance mod authored in Rust with Mocha.
 //!
 //! One `.jar` works across:
 //! - **Fabric / Quilt** (`fabric.mod.json` → `io.github.h2sxxa.crema.fabric.CremaFabricMod`)
 //! - **NeoForge** (`META-INF/neoforge.mods.toml` → `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod`)
-//! - **Forge 1.21+** (`META-INF/mods.toml` → `io.github.h2sxxa.crema.forge.CremaForgeMod`)
+//! - **Forge 26.x** (`META-INF/mods.toml` → `io.github.h2sxxa.crema.forge.CremaForgeMod`)
 //!
 //! Every acceleration subsystem (`noise`, `lighting`, `compression`,
 //! `bitstorage`, `meshing`, `dynamic_mixin`) is modular and independently
@@ -75,19 +74,18 @@ pub fn on_loader_init(ctx: &mut NativeContext, loader: String) {
     CremaState::set_loader_kind(kind);
     CremaState::set_initialized(true);
 
-    // Detect running Minecraft version & mapping, then activate the matching
+    // Detect the running Minecraft version and activate the matching
     // version-specific optimization profile under `src/versions/`.
-    let ver_info = versions::init_version_profile(ctx, &loader);
+    let ver_info = versions::init_version_profile(ctx);
 
     // Best-effort universal Mod Config screen registration (NeoForge / Forge).
     // Fabric / Quilt uses the isolated `io.github.h2sxxa.crema.fabric.CremaModMenu` entrypoint.
     config_ui::try_register_loader_config_screen(ctx, &loader);
 
     eprintln!(
-        "[crema] initialized loader={loader} mc={} profile={} mapping={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} worker_threads={} trace={} scheduler={} scheduler_threads={}",
+        "[crema] initialized loader={loader} mc={} profile={} master={} noise={} biome={} lighting={} compression={} bitstorage={} meshing={} occlusion={} dynamic_mixin={} worker_threads={} trace={} scheduler={} scheduler_threads={}",
         ver_info.version.raw,
         ver_info.profile_id,
-        ver_info.mapping.as_str(),
         CremaConfig::master_enabled(),
         CremaModule::Noise.is_enabled(),
         CremaModule::Biome.is_enabled(),

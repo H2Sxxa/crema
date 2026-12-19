@@ -1,11 +1,8 @@
 //! Version-aware `IMixinConfigPlugin` and runtime bytecode transformer bridge.
 //!
 //! `io.github.h2sxxa.crema.core.CremaMixinPlugin` gates every Mixin by both:
-//! 1. **Version / mapping namespace** (detected via `ClassLoader.getResource`,
-//!    never loading Minecraft classes prematurely during Mixin preparation):
-//!    - `io.github.h2sxxa.crema.mixin.mc26.*`         → MC 26.x (`GuiGraphicsExtractor.class` present)
-//!    - `io.github.h2sxxa.crema.mixin.intermediary.*` → Fabric 1.20.x–1.21.x (`class_3508.class` present)
-//!    - `io.github.h2sxxa.crema.mixin.mojmap121.*`    → NeoForge 1.21.x (`GuiGraphics.class` present)
+//! 1. **Version namespace** (detected via `ClassLoader.getResource`, never
+//!    loading Minecraft classes prematurely during Mixin preparation).
 //! 2. **Module toggle** in [`CremaConfig`] (loads `config/crema.toml` early so
 //!    disabled modules are never woven into target classes).
 
@@ -28,8 +25,6 @@ const CORE_TRANSFORMER: &str = pkg!("core/CremaTransformer");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MixinNamespace {
     Mc26,
-    Intermediary,
-    Mojmap121,
     Unknown,
 }
 
@@ -37,8 +32,6 @@ impl MixinNamespace {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mc26 => "mc26",
-            Self::Intermediary => "intermediary",
-            Self::Mojmap121 => "mojmap121",
             Self::Unknown => "unknown",
         }
     }
@@ -104,22 +97,17 @@ fn classpath_resource_exists(ctx: &mut NativeContext, resource_path: &str) -> bo
 
 fn detect_mixin_namespace(ctx: &mut NativeContext) -> MixinNamespace {
     *MIXIN_NAMESPACE.get_or_init(|| {
-        // Allow explicit env override for testing (`CREMA_MC_VERSION=26.3`, `1.21.1`, etc.).
+        // Allow explicit env override for testing (`CREMA_MC_VERSION=26.3`).
         if let Ok(env_ver) = std::env::var("CREMA_MC_VERSION") {
             if let Some(parsed) = versions::McVersion::parse(&env_ver) {
                 if parsed.major >= 26 {
                     return MixinNamespace::Mc26;
                 }
+                return MixinNamespace::Unknown;
             }
         }
         if classpath_resource_exists(ctx, "net/minecraft/client/gui/GuiGraphicsExtractor.class") {
             MixinNamespace::Mc26
-        } else if classpath_resource_exists(ctx, "net/minecraft/class_3508.class") {
-            MixinNamespace::Intermediary
-        } else if classpath_resource_exists(ctx, "net/minecraft/client/gui/GuiGraphics.class")
-            || classpath_resource_exists(ctx, "net/minecraft/util/SimpleBitStorage.class")
-        {
-            MixinNamespace::Mojmap121
         } else {
             MixinNamespace::Unknown
         }
@@ -129,10 +117,6 @@ fn detect_mixin_namespace(ctx: &mut NativeContext) -> MixinNamespace {
 fn namespace_for_mixin_class(mixin_class: &str) -> Option<MixinNamespace> {
     if mixin_class.contains(".mc26.") {
         Some(MixinNamespace::Mc26)
-    } else if mixin_class.contains(".intermediary.") {
-        Some(MixinNamespace::Intermediary)
-    } else if mixin_class.contains(".mojmap121.") {
-        Some(MixinNamespace::Mojmap121)
     } else {
         None
     }
@@ -217,8 +201,8 @@ pub fn on_mixin_plugin_load(ctx: &mut NativeContext, mixin_package: String) {
 
 /// Dynamic Mixin gate for `IMixinConfigPlugin.shouldApplyMixin(target, mixin)`.
 ///
-/// Enforces version-namespace isolation (`mc26` vs `intermediary` vs `mojmap121`)
-/// and the `dynamic_mixin_enabled` master weaving toggle. Individual module toggles
+/// Enforces the `mc26` namespace gate and the `dynamic_mixin_enabled` master
+/// weaving toggle. Individual module toggles
 /// (including `master_enabled`) are NOT gated at classload time because every woven
 /// Mixin checks `CremaConfig::master_enabled() && CremaConfig::<mod>_enabled()` in
 /// ~1 ns zero-JNI off-heap bytecode, allowing live OFF → ON toggling without restart.

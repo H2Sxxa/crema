@@ -8,8 +8,6 @@
 //!
 //! If you rename the root package, also update:
 //! - `resources/fabric.mod.json`
-//! - `resources/crema.intermediary.mixins.json`
-//! - `resources/crema.mojmap121.mixins.json`
 //! - `resources/crema.mc26.mixins.json`
 //! - hard-coded `mocha_bind` class names and `bench/*.java` imports
 

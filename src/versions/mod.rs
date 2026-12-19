@@ -1,13 +1,9 @@
 //! Version-specific dynamic optimization profiles (`src/versions/`).
 //!
-//! Crema ships as a single universal JAR. At startup it detects the running
-//! Minecraft version (from `/version.json` on the classpath, which exists across
-//! MC 1.14–26.x without obfuscated symbols) and mapping namespace (Mojmap,
-//! Intermediary, or SRG), then selects the matching [`VersionProfile`] for
-//! runtime reporting.
+//! Crema targets Minecraft 26.x. At startup it detects the running version
+//! from `/version.json` on the classpath and selects the matching
+//! [`VersionProfile`] for runtime reporting.
 
-pub mod v1_20_1;
-pub mod v1_21_1;
 pub mod v26_x;
 
 use std::sync::OnceLock;
@@ -19,7 +15,7 @@ use crate::package::*;
 
 const CORE_NATIVE: &str = pkg!("core/CremaNative");
 
-/// Parsed Minecraft semantic version (supports classic `1.21.1` and calendar `26.1`).
+/// Parsed Minecraft semantic version (for example `26.1` or `26.3`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McVersion {
     pub major: u32,
@@ -34,7 +30,7 @@ impl McVersion {
         if trimmed.is_empty() {
             return None;
         }
-        // Strip snapshot / pre-release suffix like "26.1-snapshot-1" or "1.21.1-rc1".
+        // Strip snapshot / pre-release suffix like "26.1-snapshot-1".
         let core = trimmed.split(['-', ' ', '_']).next().unwrap_or(trimmed);
         let mut nums = core.split('.').filter_map(|p| p.parse::<u32>().ok());
         let major = nums.next()?;
@@ -58,30 +54,9 @@ impl McVersion {
     }
 }
 
-/// Runtime symbol mapping environment detected inside the JVM.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MappingKind {
-    /// Official Mojang mappings (NeoForge 1.20.4+, MC 26.x unobfuscated, dev envs).
-    Mojmap,
-    /// Fabric / Quilt Intermediary mappings (`net/minecraft/class_*`).
-    Intermediary,
-    /// Legacy Forge SRG mappings (`f_*` / `m_*` with Mojang class names).
-    Srg,
-}
-
-impl MappingKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Mojmap => "mojmap",
-            Self::Intermediary => "intermediary",
-            Self::Srg => "srg",
-        }
-    }
-}
-
 /// Trait implemented by every version profile under `src/versions/`.
 pub trait VersionProfile: Sync {
-    /// Short identifier (e.g. `"1.20.1"`, `"1.21.1"`, `"26.x"`).
+    /// Short identifier (for example `"26.x"`).
     fn id(&self) -> &'static str;
 
     /// Returns `true` if this profile applies to `version`.
@@ -90,39 +65,31 @@ pub trait VersionProfile: Sync {
 
 /// Ordered registry of built-in version profiles.
 /// To add a new Minecraft version, create `src/versions/vX_Y_Z.rs` and add it here.
-static PROFILES: &[&dyn VersionProfile] = &[
-    &v26_x::Profile26X,
-    &v1_21_1::Profile1_21_1,
-    &v1_20_1::Profile1_20_1,
-];
+static PROFILES: &[&dyn VersionProfile] = &[&v26_x::Profile26X];
 
 /// Snapshot of the active runtime version & profile selected at startup.
 #[derive(Debug, Clone)]
 pub struct ActiveVersionInfo {
     pub version: McVersion,
-    pub mapping: MappingKind,
     pub profile_id: &'static str,
 }
 
 static ACTIVE_VERSION: OnceLock<ActiveVersionInfo> = OnceLock::new();
 
-/// Detects the running Minecraft version and mapping, selects the matching
+/// Detects the running Minecraft version, selects the matching
 /// [`VersionProfile`], and caches it for [`crate::mixin`] and [`crate::config_ui`].
-pub fn init_version_profile(ctx: &mut NativeContext, loader: &str) -> &'static ActiveVersionInfo {
+pub fn init_version_profile(ctx: &mut NativeContext) -> &'static ActiveVersionInfo {
     ACTIVE_VERSION.get_or_init(|| {
         let version = detect_mc_version(ctx);
-        let mapping = detect_mapping(ctx, loader, &version);
         let matched = PROFILES.iter().copied().find(|p| p.matches(&version));
 
         match matched {
             Some(profile) => ActiveVersionInfo {
                 version,
-                mapping,
                 profile_id: profile.id(),
             },
             None => ActiveVersionInfo {
                 version,
-                mapping,
                 profile_id: "generic",
             },
         }
@@ -149,7 +116,7 @@ fn detect_mc_version(ctx: &mut NativeContext) -> McVersion {
         return parsed;
     }
 
-    // 3. Read `/version.json` from the JVM classpath (present in MC 1.14–26.x).
+    // 3. Read `/version.json` from the JVM classpath.
     if let Some(json) = read_classpath_version_json(ctx)
         && let Some(id) = extract_json_string_field(&json, "id")
         && let Some(parsed) = McVersion::parse(&id)
@@ -178,8 +145,8 @@ fn read_shared_constants_version(ctx: &mut NativeContext) -> Option<String> {
     if ver_obj.is_null() {
         return None;
     }
-    // MC 26.x uses record-style `id()` / `name()`; older MC uses `getId()` / `getName()`.
-    for method in ["id", "getId", "name", "getName"] {
+    // MC 26.x uses record-style `id()` / `name()`.
+    for method in ["id", "name"] {
         if let Ok(val) = env.call_method(&ver_obj, method, "()Ljava/lang/String;", &[])
             && let Ok(s_obj) = val.l()
             && !s_obj.is_null()
@@ -251,7 +218,7 @@ fn read_classpath_version_json(ctx: &mut NativeContext) -> Option<String> {
     String::from_utf8(raw).ok()
 }
 
-/// Minimal zero-dependency extractor for `"id": "1.21.1"` inside `version.json`.
+/// Minimal zero-dependency extractor for `"id": "26.3"` inside `version.json`.
 fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\"");
     let idx = json.find(&needle)?;
@@ -263,28 +230,7 @@ fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
     Some(after_quote[..end].to_string())
 }
 
-fn detect_mapping(ctx: &mut NativeContext, loader: &str, version: &McVersion) -> MappingKind {
-    // MC 26.x+ ships unobfuscated Mojang mappings across loaders.
-    if version.major >= 26 {
-        return MappingKind::Mojmap;
-    }
-    if let Ok(mut env) = ctx.env() {
-        // Check if Intermediary `ImprovedNoise` (`net/minecraft/class_3756`) exists.
-        if env.find_class("net/minecraft/class_3756").is_ok() {
-            return MappingKind::Intermediary;
-        }
-        if env.exception_check().unwrap_or(false) {
-            let _ = env.exception_clear();
-        }
-    }
-    match loader {
-        "fabric" => MappingKind::Intermediary,
-        "forge" if version.major == 1 && version.minor <= 20 => MappingKind::Srg,
-        _ => MappingKind::Mojmap,
-    }
-}
-
-/// Returns the detected Minecraft version string (e.g. `"1.21.1"`, `"26.1"`, or `"unknown"`).
+/// Returns the detected Minecraft version string (for example `"26.3"` or `"unknown"`).
 #[mocha_native(class = CORE_NATIVE)]
 pub fn detected_mc_version() -> String {
     ACTIVE_VERSION
@@ -293,7 +239,7 @@ pub fn detected_mc_version() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// Returns the active version profile ID (e.g. `"1.20.1"`, `"1.21.1"`, `"26.x"`, or `"generic"`).
+/// Returns the active version profile ID (for example `"26.x"` or `"generic"`).
 #[mocha_native(class = CORE_NATIVE)]
 pub fn active_version_profile() -> String {
     ACTIVE_VERSION

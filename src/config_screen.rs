@@ -1,5 +1,4 @@
-//! Declarative native in-game Minecraft Config Screens (Fabric Intermediary &
-//! NeoForge / MC 26.x Mojmap).
+//! Declarative native in-game Minecraft 26.x Config Screen.
 //!
 //! Zero hand-written `ClassBuilder` / `CodeBuilder` / `RegistryNode`: all
 //! `Screen` subclasses are authored purely with `#[mocha_class]` and
@@ -17,9 +16,7 @@ use mocha_jvm::{
 
 use crate::bindings::jdk::{self, JInvocationHandler, JMethod};
 use crate::bindings::mc_gui::{
-    FABRIC_GUI, FabricDrawContext, FabricScreen, FabricText, GUI_FABRIC_121, GUI_MC26,
-    GUI_MOJMAP_121, GuiMapping, MC26_GUI, MOJMAP_GUI, Mc26GuiGraphicsExtractor, MojmapComponent,
-    MojmapGuiGraphics, MojmapScreen, UiRect,
+    GuiMapping, MC26_GUI, Mc26GuiGraphicsExtractor, MojmapComponent, MojmapScreen, UiRect,
 };
 use crate::config::{
     CremaConfig, get_module_enabled, reset_config, set_module_enabled, set_ui_theme_dark,
@@ -46,80 +43,6 @@ const SCROLL_STEP_PX: i32 = 28;
 // Declarative `Screen` subclasses (`#[mocha_class]`)
 // ---------------------------------------------------------------------------
 
-#[mocha_class(pkg!("fabric/CremaFabricConfigScreen"), extends = FabricScreen)]
-pub struct FabricConfigScreen;
-
-#[mocha_class_impl]
-impl FabricConfigScreen {
-    #[super_args(1)]
-    pub fn new(_title: FabricText, parent: FabricScreen) -> Self {
-        crate::config_screen::register_screen_parent(parent);
-        Self
-    }
-
-    #[rename("method_25426")]
-    pub fn init(&self) {
-        crate::config_screen::on_screen_init(self, 0);
-    }
-
-    #[rename("method_25394")]
-    pub fn render(&self, graphics: FabricDrawContext, mouse_x: i32, mouse_y: i32, delta: f32) {
-        crate::config_screen::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 0);
-    }
-
-    #[rename("method_25401")]
-    pub fn mouse_scrolled(
-        &self,
-        mouse_x: f64,
-        mouse_y: f64,
-        _scroll_x: f64,
-        scroll_y: f64,
-    ) -> bool {
-        crate::config_screen::on_screen_scroll(mouse_x, mouse_y, scroll_y)
-    }
-
-    #[rename("method_25419")]
-    pub fn on_close(&self) {
-        crate::config_screen::on_screen_close(self, 0);
-    }
-}
-
-#[mocha_class(pkg!("neoforge/CremaMojmapConfigScreen"), extends = MojmapScreen)]
-pub struct MojmapConfigScreen;
-
-#[mocha_class_impl]
-impl MojmapConfigScreen {
-    #[super_args(1)]
-    pub fn new(_title: MojmapComponent, parent: MojmapScreen) -> Self {
-        crate::config_screen::register_screen_parent(parent);
-        Self
-    }
-
-    pub fn init(&self) {
-        crate::config_screen::on_screen_init(self, 1);
-    }
-
-    pub fn render(&self, graphics: MojmapGuiGraphics, mouse_x: i32, mouse_y: i32, delta: f32) {
-        crate::config_screen::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 1);
-    }
-
-    #[rename("mouseScrolled")]
-    pub fn mouse_scrolled(
-        &self,
-        mouse_x: f64,
-        mouse_y: f64,
-        _scroll_x: f64,
-        scroll_y: f64,
-    ) -> bool {
-        crate::config_screen::on_screen_scroll(mouse_x, mouse_y, scroll_y)
-    }
-
-    #[rename("onClose")]
-    pub fn on_close(&self) {
-        crate::config_screen::on_screen_close(self, 1);
-    }
-}
-
 #[mocha_class(pkg!("mc26/CremaMc26ConfigScreen"), extends = MojmapScreen)]
 pub struct Mc26ConfigScreen;
 
@@ -132,7 +55,7 @@ impl Mc26ConfigScreen {
     }
 
     pub fn init(&self) {
-        crate::config_screen::on_screen_init(self, 2);
+        crate::config_screen::on_screen_init(self);
     }
 
     #[rename("extractRenderState")]
@@ -143,7 +66,7 @@ impl Mc26ConfigScreen {
         mouse_y: i32,
         delta: f32,
     ) {
-        crate::config_screen::on_screen_render(self, graphics, mouse_x, mouse_y, delta, 2);
+        crate::config_screen::on_screen_render(self, graphics, mouse_x, mouse_y, delta);
     }
 
     #[rename("mouseScrolled")]
@@ -159,7 +82,7 @@ impl Mc26ConfigScreen {
 
     #[rename("onClose")]
     pub fn on_close(&self) {
-        crate::config_screen::on_screen_close(self, 2);
+        crate::config_screen::on_screen_close(self);
     }
 }
 
@@ -183,20 +106,10 @@ impl ButtonPressHandler {
 
 #[derive(Clone, Copy)]
 enum ButtonAction {
-    ToggleModule {
-        key: &'static str,
-        anim_id: usize,
-        gui_kind: i32,
-    },
-    SelectPage {
-        page: i32,
-    },
-    ResetDefaults {
-        gui_kind: i32,
-    },
-    Done {
-        gui_kind: i32,
-    },
+    ToggleModule { key: &'static str, anim_id: usize },
+    SelectPage { page: i32 },
+    ResetDefaults,
+    Done,
     ToggleTheme,
 }
 
@@ -299,11 +212,7 @@ pub(crate) fn diagnostics_sections<'local>(
     gui: &GuiMapping,
 ) -> Result<Vec<(&'static str, Vec<(JObject<'local>, JObject<'local>)>)>, NativeError> {
     let (mc_ver, profile, mapping) = match versions::active_version() {
-        Some(info) => (
-            info.version.raw.as_str(),
-            info.profile_id,
-            info.mapping.as_str(),
-        ),
+        Some(info) => (info.version.raw.as_str(), info.profile_id, "mojmap"),
         None => ("unknown", "generic", "auto"),
     };
 
@@ -562,12 +471,8 @@ pub fn on_screen_scroll(mouse_x: f64, _mouse_y: f64, scroll_y: f64) -> bool {
 }
 
 #[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
-pub fn on_screen_init(
-    ctx: &mut NativeContext,
-    screen_obj: JvmObject,
-    gui_kind: i32,
-) -> Result<(), NativeError> {
-    let gui = GuiMapping::by_kind(gui_kind);
+pub fn on_screen_init(ctx: &mut NativeContext, screen_obj: JvmObject) -> Result<(), NativeError> {
+    let gui = &MC26_GUI;
     let mut env = ctx.env()?;
     if let Ok(mut map) = action_map().lock() {
         map.clear();
@@ -627,7 +532,7 @@ pub fn on_screen_init(
             ButtonSpec {
                 text: &reset_text,
                 rect: layout.reset_rect,
-                action: ButtonAction::ResetDefaults { gui_kind },
+                action: ButtonAction::ResetDefaults,
                 meta: ButtonMeta::Reset,
             },
         )?;
@@ -640,7 +545,7 @@ pub fn on_screen_init(
             ButtonSpec {
                 text: &done_text,
                 rect: layout.done_rect,
-                action: ButtonAction::Done { gui_kind },
+                action: ButtonAction::Done,
                 meta: ButtonMeta::None,
             },
         )?;
@@ -695,7 +600,6 @@ pub fn on_screen_init(
                         action: ButtonAction::ToggleModule {
                             key: item.key,
                             anim_id: item.anim_id,
-                            gui_kind,
                         },
                         meta: ButtonMeta::Card {
                             key: item.key,
@@ -723,9 +627,8 @@ pub fn on_screen_render(
     mouse_x: i32,
     mouse_y: i32,
     delta: f32,
-    gui_kind: i32,
 ) -> Result<(), NativeError> {
-    let gui = GuiMapping::by_kind(gui_kind);
+    let gui = &MC26_GUI;
     let mut env = ctx.env()?;
 
     screen_obj.with_jobject(|screen| {
@@ -782,8 +685,7 @@ pub fn on_screen_render(
             }
 
             let frame = view::ViewFrame {
-                gui: &gui,
-                gui_kind,
+                gui,
                 width,
                 height,
                 layout: &layout,
@@ -805,12 +707,8 @@ pub fn on_screen_render(
 }
 
 #[mocha_native(class = CONFIG_SCREEN_BRIDGE)]
-pub fn on_screen_close(
-    ctx: &mut NativeContext,
-    _screen_obj: JvmObject,
-    gui_kind: i32,
-) -> Result<(), NativeError> {
-    let gui = GuiMapping::by_kind(gui_kind);
+pub fn on_screen_close(ctx: &mut NativeContext, _screen_obj: JvmObject) -> Result<(), NativeError> {
+    let gui = &MC26_GUI;
     let mut env = ctx.env()?;
     if let Ok(mut list) = toggle_buttons().lock() {
         list.clear();
@@ -837,6 +735,7 @@ pub fn on_button_proxy_invoke(
     args: JvmObject,
 ) -> Result<JvmObject, NativeError> {
     let mut env = ctx.env()?;
+    let gui = &MC26_GUI;
     if let Some(res) =
         jdk::try_handle_object_method(&mut env, &method, "CremaButtonPressAction", 0x4352_4254)?
     {
@@ -852,12 +751,7 @@ pub fn on_button_proxy_invoke(
     let action = action_map().lock().ok().and_then(|m| m.get(&hash).copied());
 
     match action {
-        Some(ButtonAction::ToggleModule {
-            key,
-            anim_id,
-            gui_kind,
-        }) => {
-            let gui = GuiMapping::by_kind(gui_kind);
+        Some(ButtonAction::ToggleModule { key, anim_id }) => {
             let next = !get_module_enabled(key.to_string());
             set_module_enabled(key.to_string(), next);
             let text = state_badge_text(&mut env, gui, key)?;
@@ -869,8 +763,7 @@ pub fn on_button_proxy_invoke(
             SCROLL_TARGET.store(0, Ordering::Relaxed);
             motion::press_nav(page);
         }
-        Some(ButtonAction::ResetDefaults { gui_kind }) => {
-            let gui = GuiMapping::by_kind(gui_kind);
+        Some(ButtonAction::ResetDefaults) => {
             reset_config();
             if let Ok(list) = toggle_buttons().lock() {
                 for entry in list.iter() {
@@ -880,8 +773,7 @@ pub fn on_button_proxy_invoke(
             }
             motion::press_reset();
         }
-        Some(ButtonAction::Done { gui_kind }) => {
-            let gui = GuiMapping::by_kind(gui_kind);
+        Some(ButtonAction::Done) => {
             let parent = active_parent_slot().lock().ok().and_then(|s| s.clone());
             if let Err(err) = gui.close_to_parent(&mut env, parent.as_ref()) {
                 eprintln!("[crema] Done button close failed: {}", err.message());
@@ -903,12 +795,6 @@ pub fn on_button_proxy_invoke(
         }
     }
 
-    let _ = (
-        CremaConfig::master_enabled(),
-        GUI_FABRIC_121,
-        GUI_MOJMAP_121,
-        GUI_MC26,
-    );
     Ok(JvmObject::null())
 }
 
@@ -916,8 +802,5 @@ pub fn try_create_in_game_screen<'local>(
     env: &mut JNIEnv<'local>,
     parent: &JObject<'_>,
 ) -> Option<JObject<'local>> {
-    MC26_GUI
-        .try_instantiate_screen(env, parent)
-        .or_else(|| FABRIC_GUI.try_instantiate_screen(env, parent))
-        .or_else(|| MOJMAP_GUI.try_instantiate_screen(env, parent))
+    MC26_GUI.try_instantiate_screen(env, parent)
 }

@@ -1,5 +1,4 @@
-//! Typed Minecraft GUI bindings parameterized by mapping namespace
-//! (Fabric Intermediary 1.21.1 vs NeoForge / MC 26.x Mojmap).
+//! Typed Minecraft 26.x GUI bindings.
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
@@ -13,32 +12,11 @@ use crate::package::*;
 // Declarative Minecraft GUI class bindings (`#[mocha_bind]`)
 // ---------------------------------------------------------------------------
 
-#[mocha_bind("net/minecraft/class_437")]
-pub trait FabricScreen {}
-
-#[mocha_bind(interface = "net/minecraft/class_2561")]
-pub trait FabricText {}
-
-#[mocha_bind("net/minecraft/class_327")]
-pub trait FabricFont {}
-
-#[mocha_bind("net/minecraft/class_332")]
-pub trait FabricDrawContext {}
-
-#[mocha_bind("net/minecraft/class_9779")]
-pub trait FabricRenderTickCounter {}
-
 #[mocha_bind("net/minecraft/client/gui/screens/Screen")]
 pub trait MojmapScreen {}
 
 #[mocha_bind(interface = "net/minecraft/network/chat/Component")]
 pub trait MojmapComponent {}
-
-#[mocha_bind("net/minecraft/client/gui/GuiGraphics")]
-pub trait MojmapGuiGraphics {}
-
-#[mocha_bind(interface = "net/minecraft/client/DeltaTracker")]
-pub trait MojmapDeltaTracker {}
 
 #[mocha_bind("net/minecraft/client/gui/Font")]
 pub trait MojmapFont {}
@@ -50,11 +28,6 @@ pub trait Mc26GuiGraphicsExtractor {
     #[rename("text")]
     fn draw_text(&self, font: MojmapFont, text: MojmapComponent, x: i32, y: i32, color: i32);
 }
-
-/// Explicit GUI mapping variant (0 = Fabric 1.21.x, 1 = Mojmap 1.21.x, 2 = MC 26.x).
-pub const GUI_FABRIC_121: i32 = 0;
-pub const GUI_MOJMAP_121: i32 = 1;
-pub const GUI_MC26: i32 = 2;
 
 /// Screen-space rectangle for Minecraft GUI widgets.
 #[derive(Clone, Copy, Debug)]
@@ -72,7 +45,7 @@ impl UiRect {
     }
 }
 
-/// Mapping-agnostic symbol table for Minecraft's client GUI classes.
+/// Symbol table for Minecraft 26.x client GUI classes.
 #[derive(Clone, Copy)]
 pub struct GuiMapping {
     pub generated_screen: &'static str,
@@ -126,67 +99,11 @@ pub struct GuiMapping {
     pub widget_set_y_method: &'static str,
     pub widget_set_height_method: &'static str,
     pub widget_visible_field: &'static str,
-    pub kind: i32,
 }
 
-pub const FABRIC_GUI: GuiMapping = GuiMapping {
-    generated_screen: pkg!("fabric/CremaFabricConfigScreen"),
-    probe_class: "net/minecraft/class_4185$class_7840",
-    screen_class: "net/minecraft/class_437",
-    screen_desc: "Lnet/minecraft/class_437;",
-    text_class: "net/minecraft/class_2561",
-    text_desc: "Lnet/minecraft/class_2561;",
-    mutable_text_desc: "Lnet/minecraft/class_5250;",
-    text_literal: "method_43470",
-    text_get_string: "method_10851",
-    font_width_string: "method_1727",
-    translatable_no_args: "method_43471",
-    translatable_args: "method_43469",
-    init_method: "method_25426",
-    close_method: "method_25419",
-    render_method: "method_25394",
-    render_desc: "(Lnet/minecraft/class_332;IIF)V",
-    graphics_fill: "method_25294",
-    graphics_draw_centered: "method_27534",
-    graphics_draw_centered_desc: "(Lnet/minecraft/class_327;Lnet/minecraft/class_2561;III)V",
-    graphics_draw_left: "method_27535",
-    graphics_draw_left_desc: "(Lnet/minecraft/class_327;Lnet/minecraft/class_2561;III)I",
-    font_field: "field_22793",
-    font_desc: "Lnet/minecraft/class_327;",
-    add_widget_method: "method_37063",
-    add_widget_desc: "(Lnet/minecraft/class_364;)Lnet/minecraft/class_364;",
-    width_field: "field_22789",
-    height_field: "field_22790",
-    client_field: "field_22787",
-    client_class: "net/minecraft/class_310",
-    client_desc: "Lnet/minecraft/class_310;",
-    client_get_instance: "method_1551",
-    client_set_screen: "method_1507",
-    client_screen_field: "field_1755",
-    client_font_field: "field_1772",
-    button_class: "net/minecraft/class_4185",
-    button_desc: "Lnet/minecraft/class_4185;",
-    button_builder_method: "method_46430",
-    button_builder_desc: "(Lnet/minecraft/class_2561;Lnet/minecraft/class_4185$class_4241;)Lnet/minecraft/class_4185$class_7840;",
-    button_press_iface: "net.minecraft.class_4185$class_4241",
-    builder_bounds_method: "method_46434",
-    builder_bounds_desc: "(IIII)Lnet/minecraft/class_4185$class_7840;",
-    builder_build_method: "method_46431",
-    button_set_message: "method_25355",
-    tooltip_class: "net/minecraft/class_7919",
-    tooltip_of_method: "method_47407",
-    tooltip_of_desc: "(Lnet/minecraft/class_2561;)Lnet/minecraft/class_7919;",
-    widget_set_tooltip: "method_47400",
-    widget_set_tooltip_desc: "(Lnet/minecraft/class_7919;)V",
-    widget_set_y_method: "method_46419",
-    widget_set_height_method: "method_46421",
-    widget_visible_field: "field_22764",
-    kind: GUI_FABRIC_121,
-};
-
-pub const MOJMAP_GUI: GuiMapping = GuiMapping {
-    generated_screen: pkg!("neoforge/CremaMojmapConfigScreen"),
-    probe_class: "net/minecraft/client/gui/components/Button$Builder",
+pub const MC26_GUI: GuiMapping = GuiMapping {
+    generated_screen: pkg!("mc26/CremaMc26ConfigScreen"),
+    probe_class: "net/minecraft/client/gui/GuiGraphicsExtractor",
     screen_class: "net/minecraft/client/gui/screens/Screen",
     screen_desc: "Lnet/minecraft/client/gui/screens/Screen;",
     text_class: "net/minecraft/network/chat/Component",
@@ -199,13 +116,13 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
     translatable_args: "translatable",
     init_method: "init",
     close_method: "onClose",
-    render_method: "render",
-    render_desc: "(Lnet/minecraft/client/gui/GuiGraphics;IIF)V",
+    render_method: "extractRenderState",
+    render_desc: "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",
     graphics_fill: "fill",
-    graphics_draw_centered: "drawCenteredString",
+    graphics_draw_centered: "centeredText",
     graphics_draw_centered_desc: "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V",
-    graphics_draw_left: "drawString",
-    graphics_draw_left_desc: "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)I",
+    graphics_draw_left: "text",
+    graphics_draw_left_desc: "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V",
     font_field: "font",
     font_desc: "Lnet/minecraft/client/gui/Font;",
     add_widget_method: "addRenderableWidget",
@@ -216,7 +133,7 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
     client_class: "net/minecraft/client/Minecraft",
     client_desc: "Lnet/minecraft/client/Minecraft;",
     client_get_instance: "getInstance",
-    client_set_screen: "setScreen",
+    client_set_screen: "setScreenAndShow",
     client_screen_field: "screen",
     client_font_field: "font",
     button_class: "net/minecraft/client/gui/components/Button",
@@ -236,20 +153,6 @@ pub const MOJMAP_GUI: GuiMapping = GuiMapping {
     widget_set_y_method: "setY",
     widget_set_height_method: "setHeight",
     widget_visible_field: "visible",
-    kind: GUI_MOJMAP_121,
-};
-
-pub const MC26_GUI: GuiMapping = GuiMapping {
-    generated_screen: pkg!("mc26/CremaMc26ConfigScreen"),
-    probe_class: "net/minecraft/client/gui/GuiGraphicsExtractor",
-    render_method: "extractRenderState",
-    render_desc: "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",
-    graphics_draw_centered: "centeredText",
-    graphics_draw_left: "text",
-    graphics_draw_left_desc: "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V",
-    client_set_screen: "setScreenAndShow",
-    kind: GUI_MC26,
-    ..MOJMAP_GUI
 };
 
 struct SuperCallIds {
@@ -268,19 +171,9 @@ impl SuperCallIds {
     }
 }
 
-static FABRIC_SUPER_IDS: SuperCallIds = SuperCallIds::new();
-static MOJMAP_SUPER_IDS: SuperCallIds = SuperCallIds::new();
 static MC26_SUPER_IDS: SuperCallIds = SuperCallIds::new();
 
 impl GuiMapping {
-    pub fn by_kind(kind: i32) -> &'static Self {
-        match kind {
-            GUI_MC26 => &MC26_GUI,
-            GUI_MOJMAP_121 => &MOJMAP_GUI,
-            _ => &FABRIC_GUI,
-        }
-    }
-
     pub fn translatable<'local>(
         &self,
         env: &mut JNIEnv<'local>,
@@ -685,11 +578,7 @@ impl GuiMapping {
     }
 
     fn super_call_ids(&self) -> &'static SuperCallIds {
-        match self.kind {
-            GUI_FABRIC_121 => &FABRIC_SUPER_IDS,
-            GUI_MC26 => &MC26_SUPER_IDS,
-            _ => &MOJMAP_SUPER_IDS,
-        }
+        &MC26_SUPER_IDS
     }
 
     pub fn get_minecraft_client<'local>(

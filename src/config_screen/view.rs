@@ -130,7 +130,6 @@ pub(crate) fn diagnostics_content_height() -> i32 {
 
 pub(crate) struct ViewFrame<'a> {
     pub gui: &'a GuiMapping,
-    pub gui_kind: i32,
     pub width: i32,
     pub height: i32,
     pub layout: &'a Layout,
@@ -298,7 +297,7 @@ pub(crate) fn draw<'local>(
 ) -> Result<(), NativeError> {
     let gui = frame.gui;
     let layout = frame.layout;
-    let mut batch = GuiBatch::new(frame.gui_kind, font);
+    let mut batch = GuiBatch::new(font);
     let palette = m3::Palette::mix(
         m3::Palette::dark(),
         m3::Palette::light(),

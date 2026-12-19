@@ -1,7 +1,7 @@
 //! Zero-JNI off-heap live performance & interception counters.
 //!
 //! Exposed to JVM bytecode via `io.github.h2sxxa.crema.core.CremaStats` and displayed inside
-//! the in-game `CremaFabricConfigScreen` so players can directly verify that
+//! the in-game `CremaMc26ConfigScreen` so players can directly verify that
 //! Rust acceleration is actively intercepting Minecraft calls in real time.
 
 use std::sync::atomic::{AtomicI64, Ordering};

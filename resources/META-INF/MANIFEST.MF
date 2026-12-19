@@ -5,4 +5,4 @@ Specification-Version: 1
 Implementation-Title: crema
 Implementation-Version: ${version}
 Implementation-Vendor: Crema
-MixinConfigs: crema.mojmap121.mixins.json,crema.mc26.mixins.json
+MixinConfigs: crema.mc26.mixins.json
