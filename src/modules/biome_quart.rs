@@ -12,9 +12,9 @@ use mocha_jvm::{
 };
 
 use crate::bindings::jdk::JavaDouble;
-use crate::bindings::mc::{McBiomeResolver, McHolder};
-use crate::modules::biome::ChunkBiomeResolver;
-use crate::modules::biome_point::{PointBiomeResolver, PointLeafState};
+use crate::bindings::mc::McHolder;
+use crate::modules::biome::ChunkBiomeResolverCore;
+use crate::modules::biome_point::{PointBiomeResolverCore, PointLeafState};
 use crate::package::*;
 
 const ENGINE_BIOME_QUART_CACHE: &str = pkg!("engine/BiomeQuartCache");
@@ -31,8 +31,8 @@ const BIOME_ZOOM_LCG_INCREMENT: i64 = 1_442_695_040_888_963_407;
 /// the direct-mapped quart cache and the original `BiomeResolver`.
 #[mocha_class(ENGINE_BIOME_QUART_CACHE)]
 pub struct BiomeQuartCache {
-    resolver: McBiomeResolver,
-    region_owner: McBiomeResolver,
+    resolver: JvmObject,
+    region_owner: JvmObject,
     region_resolver: JvmObject,
     region_min_x: i32,
     region_min_y: i32,
@@ -54,8 +54,8 @@ impl BiomeQuartCache {
 
     pub fn new(keys: Array<i64>, values: Array<McHolder>, fiddles: Array<f64>) -> Self {
         Self {
-            resolver: JvmObject::null().cast::<McBiomeResolver>(),
-            region_owner: JvmObject::null().cast::<McBiomeResolver>(),
+            resolver: JvmObject::null(),
+            region_owner: JvmObject::null(),
             region_resolver: JvmObject::null(),
             region_min_x: 0,
             region_min_y: 0,
@@ -89,15 +89,15 @@ impl BiomeQuartCache {
         let min_x: i32 = ((chunk_x << 4) - 2) >> 2;
         let min_z: i32 = ((chunk_z << 4) - 2) >> 2;
         self.zoom_ready = false;
-        if resolver.is_instance::<PointBiomeResolver>() {
-            let point: PointBiomeResolver = resolver.cast::<PointBiomeResolver>();
-            let leaf_state_obj: JvmObject = PointBiomeResolver::leaf_state_object(point);
+        if resolver.is_instance::<PointBiomeResolverCore>() {
+            let point: PointBiomeResolverCore = resolver.cast::<PointBiomeResolverCore>();
+            let leaf_state_obj: JvmObject = PointBiomeResolverCore::leaf_state_object(point);
             let cells: i32 = size_x * size_y * size_z;
             let mut region: JvmObject = JvmObject::null();
             if leaf_state_obj == JvmObject::null() {
                 region = JvmObject::null();
             } else if cells > 0 && cells <= Self::ZOOM_MAX_CELLS {
-                region = PointBiomeResolver::prepare_region(
+                region = PointBiomeResolverCore::prepare_region(
                     point,
                     min_x,
                     min_y,
@@ -112,14 +112,13 @@ impl BiomeQuartCache {
                     self.zoom_ready = true;
                 }
             } else {
-                region = PointBiomeResolver::create_region_resolver(
+                region = PointBiomeResolverCore::create_region_resolver(
                     point, min_x, min_y, min_z, size_x, size_y, size_z,
                 );
             }
             if region != JvmObject::null() {
-                let resolver_bound: McBiomeResolver = resolver.cast::<McBiomeResolver>();
-                self.resolver = resolver_bound;
-                self.region_owner = resolver_bound;
+                self.resolver = resolver;
+                self.region_owner = resolver;
                 self.region_resolver = region;
                 self.region_min_x = min_x;
                 self.region_min_y = min_y;
@@ -131,7 +130,7 @@ impl BiomeQuartCache {
                 return;
             }
         }
-        self.region_owner = JvmObject::null().cast::<McBiomeResolver>();
+        self.region_owner = JvmObject::null();
         self.region_resolver = JvmObject::null();
         self.region_size_x = 0;
         self.region_size_y = 0;
@@ -247,11 +246,14 @@ impl BiomeQuartCache {
         let chosen_x: i32 = qx + ((best_i >> 2) & 1);
         let chosen_y: i32 = qy + ((best_i >> 1) & 1);
         let chosen_z: i32 = qz + (best_i & 1);
-        let region: ChunkBiomeResolver = self.region_resolver.cast::<ChunkBiomeResolver>();
+        let region: ChunkBiomeResolverCore =
+            self.region_resolver.cast::<ChunkBiomeResolverCore>();
         let leaf: i32 = region.leaf_index(chosen_x, chosen_y, chosen_z);
         if leaf < 0 {
-            return McBiomeResolver::get_noise_biome(
-                self.region_owner,
+            let owner: PointBiomeResolverCore =
+                self.region_owner.cast::<PointBiomeResolverCore>();
+            return PointBiomeResolverCore::get_noise_biome(
+                owner,
                 chosen_x,
                 chosen_y,
                 chosen_z,
@@ -261,7 +263,11 @@ impl BiomeQuartCache {
         region.get_noise_biome(chosen_x, chosen_y, chosen_z)
     }
 
-    pub fn resolve(&self, resolver: McBiomeResolver, qx: i32, qy: i32, qz: i32) -> McHolder {
+    pub fn resolve(&self, resolver: JvmObject, qx: i32, qy: i32, qz: i32) -> McHolder {
+        let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
+        if !resolver.is_instance::<PointBiomeResolverCore>() {
+            return null_holder;
+        }
         if self.region_resolver != JvmObject::null()
             && self.region_owner == resolver
             && qx >= self.region_min_x
@@ -271,19 +277,19 @@ impl BiomeQuartCache {
             && qz >= self.region_min_z
             && qz < self.region_min_z + self.region_size_z
         {
-            let region: ChunkBiomeResolver = self.region_resolver.cast::<ChunkBiomeResolver>();
+            let region: ChunkBiomeResolverCore =
+                self.region_resolver.cast::<ChunkBiomeResolverCore>();
             let leaf: i32 = region.leaf_index(qx, qy, qz);
             if leaf < 0 {
-                return McBiomeResolver::get_noise_biome(resolver, qx, qy, qz);
+                let point: PointBiomeResolverCore = resolver.cast::<PointBiomeResolverCore>();
+                return PointBiomeResolverCore::get_noise_biome(point, qx, qy, qz);
             }
             PointLeafState::set(self.leaf_state, leaf);
             return region.get_noise_biome(qx, qy, qz);
         }
 
         if self.resolver != resolver {
-            let null_resolver: McBiomeResolver = JvmObject::null().cast::<McBiomeResolver>();
-            if self.resolver != null_resolver {
-                let null_holder: McHolder = JvmObject::null().cast::<McHolder>();
+            if self.resolver != JvmObject::null() {
                 let mut index: i32 = 0;
                 while index < Self::CACHE_SIZE {
                     self.values[index] = null_holder;
@@ -305,7 +311,8 @@ impl BiomeQuartCache {
             }
         }
 
-        let value: McHolder = McBiomeResolver::get_noise_biome(resolver, qx, qy, qz);
+        let point: PointBiomeResolverCore = resolver.cast::<PointBiomeResolverCore>();
+        let value: McHolder = PointBiomeResolverCore::get_noise_biome(point, qx, qy, qz);
         self.keys[index] = key;
         self.values[index] = value;
         value

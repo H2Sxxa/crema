@@ -40,7 +40,11 @@
     "mc26.SectionOcclusionGraphMixin",
     "mc26.SchedulerChunkMapMixin",
     "mc26.SchedulerHolderMixin",
-    "mc26.SchedulerTaskMixin"
+    "mc26.SchedulerTaskMixin",
+    "mc264.BiomeManagerMixin",
+    "mc264.MultiNoiseBiomeSourceMixin",
+    "mc264.ChunkTerrainBuilderMixin",
+    "mc264.UpscalerMixin"
   ],
   "injectors": {
     "defaultRequire": 0

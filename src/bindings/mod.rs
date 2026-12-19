@@ -12,3 +12,22 @@ pub mod mc_scheduler;
 pub mod mc_surface;
 pub mod mc_worldgen;
 pub mod mixin;
+
+/// Host-side type-check support for handle casts inside `#[mocha_class_impl]`.
+/// Mocha's bytecode translator recognizes `.cast::<T>()` and `.is_instance::<T>()`
+/// syntactically and emits `checkcast` / `instanceof`; typed Minecraft bindings
+/// need this blanket shim so the generated Rust shadow still compiles.
+pub trait TypedHandleExt {
+    fn cast<T>(self) -> T;
+    fn is_instance<T>(&self) -> bool;
+}
+
+impl<H> TypedHandleExt for H {
+    fn cast<T>(self) -> T {
+        unreachable!("handle casts are translated to JVM bytecode")
+    }
+
+    fn is_instance<T>(&self) -> bool {
+        unreachable!("handle checks are translated to JVM bytecode")
+    }
+}

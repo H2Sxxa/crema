@@ -19,9 +19,10 @@ use mocha_jvm::{
 
 use crate::bindings::jdk::JavaSystem;
 use crate::bindings::mc::{
-    McBiomeResolver, McClimateParameter, McClimateParameterList, McClimateRTree,
-    McClimateRTreeLeaf, McClimateRTreeNode, McClimateRTreeSubTree, McClimateSampler,
-    McDensityBuffer, McDensitySamplerBound, McDensityVolume, McHolder, McMultiNoiseBiomeSource,
+    Mc264BiomeResolver, Mc264NoiseBiomeResolver, McBiomeResolver, McClimateParameter,
+    McClimateParameterList, McClimateRTree, McClimateRTreeLeaf, McClimateRTreeNode,
+    McClimateRTreeSubTree, McClimateSampler, McDensityBuffer, McDensitySamplerBound,
+    McDensityVolume, McHolder, McMultiNoiseBiomeSource,
 };
 use crate::config::CremaModule;
 use crate::package::*;
@@ -29,7 +30,25 @@ use crate::stats;
 
 const ENGINE_BIOME_RESOLVER: &str = pkg!("engine/CremaChunkBiomeResolver");
 static ENGINE_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
+const ENGINE_BIOME_RESOLVER_264: &str = pkg!("engine/CremaChunkBiomeResolver264");
+static ENGINE_BIOME_RESOLVER_264_CLASS: CachedClass = CachedClass::new();
+const ENGINE_BIOME_RESOLVER_CORE: &str = pkg!("engine/CremaChunkBiomeResolverCore");
 const PREPARED_POINT_REGION_CAPACITY: usize = 8;
+
+#[derive(Clone, Copy)]
+enum ChunkBiomeResolverFlavor {
+    Mc263,
+    Mc264,
+}
+
+impl ChunkBiomeResolverFlavor {
+    fn class(self) -> (&'static str, &'static CachedClass) {
+        match self {
+            Self::Mc263 => (ENGINE_BIOME_RESOLVER, &ENGINE_BIOME_RESOLVER_CLASS),
+            Self::Mc264 => (ENGINE_BIOME_RESOLVER_264, &ENGINE_BIOME_RESOLVER_264_CLASS),
+        }
+    }
+}
 
 pub use crate::modules::biome_point::PointBiomeResolver;
 pub use crate::modules::biome_quart::BiomeQuartCache;
@@ -50,11 +69,13 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
-/// Declarative pure-JVM `BiomeResolver` backed by `(palette: Holder[], indices: int[])`
-/// for O(1) zero-JNI, zero-allocation chunk biome lookup.
-#[mocha_class(ENGINE_BIOME_RESOLVER, implements = [McBiomeResolver])]
+/// Version-neutral pure-JVM biome lookup backed by
+/// `(palette: Holder[], indices: int[])`. MC 26.4 split `BiomeResolver` into
+/// `BiomeResolver` and `NoiseBiomeResolver`; the core exposes both descriptors
+/// and the thin subclasses bind the correct interfaces for each game version.
+#[mocha_class(ENGINE_BIOME_RESOLVER_CORE)]
 #[derive(Clone, Copy)]
-pub struct ChunkBiomeResolver {
+pub struct ChunkBiomeResolverCore {
     #[rename("minX")]
     min_x: i32,
     #[rename("minY")]
@@ -71,7 +92,7 @@ pub struct ChunkBiomeResolver {
 }
 
 #[mocha_class_impl]
-impl ChunkBiomeResolver {
+impl ChunkBiomeResolverCore {
     pub fn new(
         min_x: i32,
         min_y: i32,
@@ -101,11 +122,62 @@ impl ChunkBiomeResolver {
         self.palette[self.indices[idx]]
     }
 
+    #[rename("getBiome")]
+    pub fn get_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
+        let idx: i32 =
+            ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y + (y - self.min_y);
+        self.palette[self.indices[idx]]
+    }
+
     #[rename("crema$leafIndex")]
     pub fn leaf_index(&self, x: i32, y: i32, z: i32) -> i32 {
         let idx: i32 =
             ((z - self.min_z) * self.size_x + (x - self.min_x)) * self.size_y + (y - self.min_y);
         self.leaves[idx]
+    }
+}
+
+#[mocha_class(ENGINE_BIOME_RESOLVER, extends = ChunkBiomeResolverCore, implements = [McBiomeResolver])]
+pub struct ChunkBiomeResolver;
+
+#[mocha_class_impl]
+impl ChunkBiomeResolver {
+    #[super_args(8)]
+    pub fn new(
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        size_x: i32,
+        size_y: i32,
+        palette: mocha_jvm::Array<McHolder>,
+        indices: mocha_jvm::Array<i32>,
+        leaves: mocha_jvm::Array<i32>,
+    ) -> Self {
+        Self
+    }
+}
+
+#[mocha_class(
+    ENGINE_BIOME_RESOLVER_264,
+    extends = ChunkBiomeResolverCore,
+    implements = [Mc264BiomeResolver, Mc264NoiseBiomeResolver]
+)]
+pub struct ChunkBiomeResolver264;
+
+#[mocha_class_impl]
+impl ChunkBiomeResolver264 {
+    #[super_args(8)]
+    pub fn new(
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        size_x: i32,
+        size_y: i32,
+        palette: mocha_jvm::Array<McHolder>,
+        indices: mocha_jvm::Array<i32>,
+        leaves: mocha_jvm::Array<i32>,
+    ) -> Self {
+        Self
     }
 }
 
@@ -645,6 +717,7 @@ fn create_chunk_biome_resolver_native<'local>(
     size_x: i32,
     size_y: i32,
     size_z: i32,
+    flavor: ChunkBiomeResolverFlavor,
 ) -> Result<Option<JObject<'local>>, NativeError> {
     let total = (size_x as usize)
         .saturating_mul(size_y as usize)
@@ -747,7 +820,8 @@ fn create_chunk_biome_resolver_native<'local>(
             Ok((arr, leaf_arr))
         })?;
 
-    let resolver_cls = ENGINE_BIOME_RESOLVER_CLASS.get(env, ENGINE_BIOME_RESOLVER)?;
+    let (class_name, class_cache) = flavor.class();
+    let resolver_cls = class_cache.get(env, class_name)?;
     let resolver = env.new_object(
         resolver_cls,
         "(IIIII[Lnet/minecraft/core/Holder;[I[I)V",
@@ -785,6 +859,60 @@ pub fn create_chunk_biome_resolver_object(
     size_y: i32,
     size_z: i32,
 ) -> Result<JvmObject, NativeError> {
+    create_chunk_biome_resolver_object_with_flavor(
+        ctx,
+        source_obj,
+        sampler_obj,
+        min_x,
+        min_y,
+        min_z,
+        size_x,
+        size_y,
+        size_z,
+        ChunkBiomeResolverFlavor::Mc263,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[mocha_native(class = pkg!("engine/BiomeNative"))]
+pub fn create_chunk_biome_resolver_object_264(
+    ctx: &mut NativeContext,
+    source_obj: JvmObject,
+    sampler_obj: JvmObject,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+) -> Result<JvmObject, NativeError> {
+    create_chunk_biome_resolver_object_with_flavor(
+        ctx,
+        source_obj,
+        sampler_obj,
+        min_x,
+        min_y,
+        min_z,
+        size_x,
+        size_y,
+        size_z,
+        ChunkBiomeResolverFlavor::Mc264,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_chunk_biome_resolver_object_with_flavor(
+    ctx: &mut NativeContext,
+    source_obj: JvmObject,
+    sampler_obj: JvmObject,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    flavor: ChunkBiomeResolverFlavor,
+) -> Result<JvmObject, NativeError> {
     if !CremaModule::Biome.is_enabled() || size_x <= 0 || size_y <= 0 || size_z <= 0 {
         return Ok(JvmObject::null());
     }
@@ -802,7 +930,7 @@ pub fn create_chunk_biome_resolver_object(
                 return Ok::<_, NativeError>(None);
             }
             create_chunk_biome_resolver_native(
-                &mut env, source, sampler, min_x, min_y, min_z, size_x, size_y, size_z,
+                &mut env, source, sampler, min_x, min_y, min_z, size_x, size_y, size_z, flavor,
             )
         })
     });
@@ -853,7 +981,16 @@ fn get_prepared_point_region<'local>(
     }
 
     let Some(region) = create_chunk_biome_resolver_native(
-        env, source, sampler, min_x, min_y, min_z, size_x, size_y, size_z,
+        env,
+        source,
+        sampler,
+        min_x,
+        min_y,
+        min_z,
+        size_x,
+        size_y,
+        size_z,
+        ChunkBiomeResolverFlavor::Mc263,
     )?
     else {
         return Ok(None);

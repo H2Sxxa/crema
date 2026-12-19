@@ -3,6 +3,7 @@
 use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
 use crate::bindings::jdk::{JavaInteger, JavaMath, JavaSystem};
+use crate::bindings::TypedHandleExt;
 use crate::bindings::mc::{
     McBiomeManager, McBiomeResolver, McBlockState, McChunkAccess, McClimateSampler,
     McDensityBuffer, McDensitySampler, McDensitySamplerBound, McDensityVolume,
@@ -723,7 +724,7 @@ impl Mc26BiomeManagerMixin {
                 let region: McWorldGenRegion = resolver.cast::<McWorldGenRegion>();
                 resolver = McWorldGenRegion::uncached_biome_resolver(region);
             }
-            if !resolver.is_instance::<biome::PointBiomeResolver>() {
+            if !resolver.is_instance::<biome_point::PointBiomeResolverCore>() {
                 return;
             }
             self.biome_cache = biome::BiomeQuartCache::create();
@@ -754,9 +755,11 @@ impl Mc26BiomeManagerMixin {
         y: i32,
         z: i32,
     ) -> McHolder {
-        if self.biome_cache != JvmObject::null() {
+        if self.biome_cache != JvmObject::null()
+            && resolver.is_instance::<biome_point::PointBiomeResolverCore>()
+        {
             let cache: biome::BiomeQuartCache = self.biome_cache.cast::<biome::BiomeQuartCache>();
-            return cache.resolve(resolver, x, y, z);
+            return cache.resolve(resolver.cast::<JvmObject>(), x, y, z);
         }
         McBiomeResolver::get_noise_biome(resolver, x, y, z)
     }

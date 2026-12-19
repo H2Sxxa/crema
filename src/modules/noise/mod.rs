@@ -10,11 +10,13 @@ pub mod interp;
 pub mod perlin;
 pub mod simplex;
 pub mod stack;
+pub mod upscale;
 
 pub use interp::*;
 pub use perlin::*;
 pub use simplex::*;
 pub use stack::*;
+pub use upscale::*;
 
 /// Generic 3D vector for grid coordinates, sizes, offsets, and scales.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

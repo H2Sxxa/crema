@@ -5,5 +5,7 @@
 //! - [mc26]         — MC 26.x+ (io.github.h2sxxa.crema.mixin.mc26.*), split by subsystem
 
 pub mod mc26;
+pub mod mc264;
 
 pub use mc26::*;
+pub use mc264::*;

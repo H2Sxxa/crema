@@ -19,7 +19,8 @@ use mocha_jvm::{
 
 use crate::bindings::jdk::JavaSystem;
 use crate::bindings::mc::{
-    McBiomeResolver, McClimateSampler, McDensitySamplerBound, McHolder, McMultiNoiseBiomeSource,
+    Mc264BiomeResolver, Mc264NoiseBiomeResolver, McBiomeResolver, McClimateSampler,
+    McDensitySamplerBound, McHolder, McMultiNoiseBiomeSource,
 };
 use crate::config::CremaModule;
 use crate::modules::biome::{FlatBiomeBvh, get_or_compile_biome_bvh, quantize_coord};
@@ -28,8 +29,32 @@ use crate::package::*;
 
 const ENGINE_POINT_BIOME_RESOLVER: &str = pkg!("engine/CremaPointBiomeResolver");
 static ENGINE_POINT_BIOME_RESOLVER_CLASS: CachedClass = CachedClass::new();
+const ENGINE_POINT_BIOME_RESOLVER_264: &str = pkg!("engine/CremaPointBiomeResolver264");
+static ENGINE_POINT_BIOME_RESOLVER_264_CLASS: CachedClass = CachedClass::new();
+const ENGINE_POINT_BIOME_RESOLVER_CORE: &str = pkg!("engine/CremaPointBiomeResolverCore");
 const ENGINE_POINT_LEAF_STATE: &str = pkg!("engine/CremaPointLeafState");
 static ENGINE_POINT_LEAF_STATE_CLASS: CachedClass = CachedClass::new();
+
+#[derive(Clone, Copy)]
+enum PointBiomeResolverFlavor {
+    Mc263,
+    Mc264,
+}
+
+impl PointBiomeResolverFlavor {
+    fn class(self) -> (&'static str, &'static CachedClass) {
+        match self {
+            Self::Mc263 => (
+                ENGINE_POINT_BIOME_RESOLVER,
+                &ENGINE_POINT_BIOME_RESOLVER_CLASS,
+            ),
+            Self::Mc264 => (
+                ENGINE_POINT_BIOME_RESOLVER_264,
+                &ENGINE_POINT_BIOME_RESOLVER_264_CLASS,
+            ),
+        }
+    }
+}
 
 /// Typed JVM view over the single `lastResult` cell shared by a biome source
 /// on one thread. Java callers update it without Object-to-array casts.
@@ -55,22 +80,22 @@ impl PointLeafState {
     }
 }
 
-/// Pure-JVM `BiomeResolver` for carvers and other sparse point queries.
+/// Version-neutral pure-JVM resolver for carvers and other sparse point queries.
 ///
 /// Each query enters native code once. The six climate DAGs and flat BVH are
 /// resolved from a stable plan key, and repeated or overlapping coordinates hit
 /// a bounded thread-local palette-index cache. The Java sampler is used only as
 /// a fallback when the native plan is unavailable.
-#[mocha_class(ENGINE_POINT_BIOME_RESOLVER, implements = [McBiomeResolver])]
+#[mocha_class(ENGINE_POINT_BIOME_RESOLVER_CORE)]
 #[derive(Clone, Copy)]
-pub struct PointBiomeResolver {
+pub struct PointBiomeResolverCore {
     source: McMultiNoiseBiomeSource,
     sampler: McClimateSampler,
     plan_key: i64,
 }
 
 #[mocha_class_impl]
-impl PointBiomeResolver {
+impl PointBiomeResolverCore {
     pub fn new(source: McMultiNoiseBiomeSource, sampler: McClimateSampler) -> Self {
         Self {
             source,
@@ -143,9 +168,51 @@ impl PointBiomeResolver {
         )
     }
 
+    #[rename("getBiome")]
+    pub fn get_biome(&self, x: i32, y: i32, z: i32) -> McHolder {
+        if self.plan_key == 0 {
+            self.plan_key =
+                crate::modules::biome_point::point_biome_plan_key(self.source, self.sampler);
+        }
+        crate::modules::biome_point::resolve_point_biome_object(
+            self.source,
+            self.sampler,
+            self.plan_key,
+            x,
+            y,
+            z,
+        )
+    }
+
     #[rename("crema$leafState")]
     pub fn leaf_state_object(&self) -> JvmObject {
         crate::modules::biome_point::point_biome_leaf_state_object(self.source)
+    }
+}
+
+#[mocha_class(ENGINE_POINT_BIOME_RESOLVER, extends = PointBiomeResolverCore, implements = [McBiomeResolver])]
+pub struct PointBiomeResolver;
+
+#[mocha_class_impl]
+impl PointBiomeResolver {
+    #[super_args(2)]
+    pub fn new(source: McMultiNoiseBiomeSource, sampler: McClimateSampler) -> Self {
+        Self
+    }
+}
+
+#[mocha_class(
+    ENGINE_POINT_BIOME_RESOLVER_264,
+    extends = PointBiomeResolverCore,
+    implements = [Mc264BiomeResolver, Mc264NoiseBiomeResolver]
+)]
+pub struct PointBiomeResolver264;
+
+#[mocha_class_impl]
+impl PointBiomeResolver264 {
+    #[super_args(2)]
+    pub fn new(source: McMultiNoiseBiomeSource, sampler: McClimateSampler) -> Self {
+        Self
     }
 }
 
@@ -700,6 +767,34 @@ pub fn create_point_biome_resolver_object(
     source_obj: JvmObject,
     sampler_obj: JvmObject,
 ) -> Result<JvmObject, NativeError> {
+    create_point_biome_resolver_object_with_flavor(
+        ctx,
+        source_obj,
+        sampler_obj,
+        PointBiomeResolverFlavor::Mc263,
+    )
+}
+
+#[mocha_native(class = pkg!("engine/BiomeNative"))]
+pub fn create_point_biome_resolver_object_264(
+    ctx: &mut NativeContext,
+    source_obj: JvmObject,
+    sampler_obj: JvmObject,
+) -> Result<JvmObject, NativeError> {
+    create_point_biome_resolver_object_with_flavor(
+        ctx,
+        source_obj,
+        sampler_obj,
+        PointBiomeResolverFlavor::Mc264,
+    )
+}
+
+fn create_point_biome_resolver_object_with_flavor(
+    ctx: &mut NativeContext,
+    source_obj: JvmObject,
+    sampler_obj: JvmObject,
+    flavor: PointBiomeResolverFlavor,
+) -> Result<JvmObject, NativeError> {
     if !CremaModule::Biome.is_enabled() {
         return Ok(JvmObject::null());
     }
@@ -712,8 +807,8 @@ pub fn create_point_biome_resolver_object(
             let Some((_, _plan)) = get_or_create_point_plan(&mut env, source, sampler)? else {
                 return Ok(JObject::null());
             };
-            let resolver_cls = ENGINE_POINT_BIOME_RESOLVER_CLASS
-                .get(&mut env, ENGINE_POINT_BIOME_RESOLVER)?;
+            let (class_name, class_cache) = flavor.class();
+            let resolver_cls = class_cache.get(&mut env, class_name)?;
             let resolver = env.new_object(
                 resolver_cls,
                 "(Lnet/minecraft/world/level/biome/MultiNoiseBiomeSource;Lnet/minecraft/world/level/biome/Climate$Sampler;)V",

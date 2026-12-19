@@ -545,6 +545,48 @@ pub trait McInterpolatedSampler {
     fn get_cell_size_y(&self) -> i32;
 }
 
+#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/op/upscale/Upscaler$Cache")]
+pub trait Mc264UpscalerCache {}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/densityfunction/op/upscale/UpscaleFunction$Mode")]
+pub trait Mc264UpscaleMode {
+    #[rename("ordinal")]
+    fn ordinal(&self) -> i32;
+}
+
+#[mocha_bind(
+    "net/minecraft/world/level/levelgen/densityfunction/op/upscale/Upscaler$AxisPlan"
+)]
+pub trait Mc264UpscalerAxisPlan {
+    fn mode(&self) -> Mc264UpscaleMode;
+
+    #[rename("cellOutputCount")]
+    fn cell_output_count(&self) -> i32;
+
+    #[rename("minCellOutput")]
+    fn min_cell_output(&self) -> i32;
+
+    #[rename("cellSize")]
+    fn cell_size(&self) -> i32;
+}
+
+#[mocha_bind(
+    interface = "net/minecraft/world/level/levelgen/densityfunction/op/upscale/Upscaler"
+)]
+pub trait Mc264Upscaler {
+    #[rename("upscale")]
+    fn upscale(
+        cache: Mc264UpscalerCache,
+        plan_x: Mc264UpscalerAxisPlan,
+        plan_y: Mc264UpscalerAxisPlan,
+        plan_z: Mc264UpscalerAxisPlan,
+        output: McDensityBuffer,
+        output_volume: McDensityVolume,
+        input: McDensityBuffer,
+        input_volume: McDensityVolume,
+    );
+}
+
 // ---------------------------------------------------------------------------
 // MC 26.3 LightEngine / DataLayer / SectionPos / BlockPos (Lighting BFS)
 // ---------------------------------------------------------------------------
@@ -856,6 +898,18 @@ pub trait McBiomeResolver {
     fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder;
 }
 
+#[mocha_bind(interface = "net/minecraft/world/level/biome/BiomeResolver")]
+pub trait Mc264BiomeResolver {
+    #[rename("getBiome")]
+    fn get_biome(&self, x: i32, y: i32, z: i32) -> McHolder;
+}
+
+#[mocha_bind(interface = "net/minecraft/world/level/biome/NoiseBiomeResolver")]
+pub trait Mc264NoiseBiomeResolver {
+    #[rename("getNoiseBiome")]
+    fn get_noise_biome(&self, x: i32, y: i32, z: i32) -> McHolder;
+}
+
 #[mocha_bind("net/minecraft/server/level/WorldGenRegion")]
 pub trait McWorldGenRegion {
     #[field(
@@ -878,6 +932,18 @@ pub trait McBiomeManager {
         descriptor = "Lnet/minecraft/world/level/biome/BiomeResolver;"
     )]
     fn noise_biome_source(&self) -> JvmObject;
+
+    #[field("biomeZoomSeed")]
+    fn biome_zoom_seed(&self) -> i64;
+}
+
+#[mocha_bind("net/minecraft/world/level/biome/BiomeManager")]
+pub trait Mc264BiomeManager {
+    #[field(
+        "noiseBiomeSource",
+        descriptor = "Lnet/minecraft/world/level/biome/NoiseBiomeResolver;"
+    )]
+    fn noise_biome_source(&self) -> Mc264NoiseBiomeResolver;
 
     #[field("biomeZoomSeed")]
     fn biome_zoom_seed(&self) -> i64;
