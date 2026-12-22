@@ -44,7 +44,9 @@
     "mc264.BiomeManagerMixin",
     "mc264.MultiNoiseBiomeSourceMixin",
     "mc264.ChunkTerrainBuilderMixin",
-    "mc264.UpscalerMixin"
+    "mc264.UpscalerMixin",
+    "mc264.NoiseChunkMixin",
+    "mc264.NoiseColumnMixin"
   ],
   "injectors": {
     "defaultRequire": 0

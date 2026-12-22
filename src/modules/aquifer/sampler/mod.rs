@@ -242,9 +242,16 @@ impl AquiferSampler {
         env: &mut JNIEnv<'_>,
         aquifer: &JObject<'_>,
     ) -> Result<Option<Self>, NativeError> {
-        if McSharedConstants::debug_aquifers(env)?
-            || McSharedConstants::debug_disable_fluid_generation(env)?
-        {
+        // 26.4 replaced `DEBUG_AQUIFERS` with the inverted
+        // `DEBUG_DISABLE_AQUIFERS` flag. Select the active version once per
+        // sampler setup; the voxel loops never branch on the version.
+        let debug_disabled_aquifers = match crate::versions::worldgen_abi() {
+            crate::versions::WorldgenAbi::Mc264 => {
+                McSharedConstants::debug_disable_aquifers(env)?
+            }
+            crate::versions::WorldgenAbi::Mc263 => McSharedConstants::debug_aquifers(env)?,
+        };
+        if debug_disabled_aquifers || McSharedConstants::debug_disable_fluid_generation(env)? {
             trace_fallback("debug aquifer flags");
             return Ok(None);
         }
@@ -665,37 +672,92 @@ impl AquiferSampler {
         Ok(2.0 * (barrier_value + scaled))
     }
 
-    pub(super) fn compute_substance_column(
+    #[inline(always)]
+    fn classify_block(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        density: f64,
+        cached_gy: &mut i32,
+        candidates: &mut [Candidate; 12],
+    ) -> SamplerResult<i32> {
+        if density > 0.0 {
+            return Ok(CODE_NULL);
+        }
+        if y > self.skip_sampling_above_y {
+            return Ok(self.picker_kind(y).code());
+        }
+        if self.picker_kind(y) == FluidKind::Lava {
+            return Ok(CODE_LAVA);
+        }
+        let gy = grid_y(y + 1);
+        if gy != *cached_gy {
+            self.update_candidates(x, z, gy, *cached_gy, candidates)?;
+            *cached_gy = gy;
+        }
+        self.classify_below_surface(x, y, z, density, candidates)
+    }
+
+    pub(super) fn compute_substance_column_codes(
         &mut self,
         x: i32,
         min_y: i32,
         z: i32,
-        column: &mut [f32],
+        densities: &[f32],
+        codes: &mut [i32],
     ) -> SamplerResult<()> {
+        if densities.len() != codes.len() {
+            return Err(());
+        }
         let mut cached_gy = i32::MIN;
         let mut candidates = [UNSET_CANDIDATE; 12];
-        for (offset, value) in column.iter_mut().enumerate() {
-            let y = min_y + offset as i32;
-            let density = *value as f64;
-            let code = if density > 0.0 {
-                CODE_NULL
-            } else {
-                if y > self.skip_sampling_above_y {
-                    self.picker_kind(y).code()
-                } else if self.picker_kind(y) == FluidKind::Lava {
-                    CODE_LAVA
-                } else {
-                    let gy = grid_y(y + 1);
-                    if gy != cached_gy {
-                        self.update_candidates(x, z, gy, cached_gy, &mut candidates)?;
-                        cached_gy = gy;
-                    }
-                    self.classify_below_surface(x, y, z, density, &candidates)?
-                }
-            };
-            *value = code as f32;
+        for index in 0..densities.len() {
+            let y = min_y + index as i32;
+            let density = densities[index] as f64;
+            codes[index] = self.classify_block(
+                x,
+                y,
+                z,
+                density,
+                &mut cached_gy,
+                &mut candidates,
+            )?;
         }
         Ok(())
+    }
+
+    /// Replays `NoiseChunk#findColumnMaxY`'s top-down scan. The candidate
+    /// cache already supports descending Y updates, so this shares the same
+    /// exact substance classifier as the forward column fill.
+    pub(super) fn find_column_max_y(
+        &mut self,
+        x: i32,
+        min_y: i32,
+        size_y: i32,
+        z: i32,
+        densities: &[f32],
+    ) -> SamplerResult<i32> {
+        if size_y <= 0 || densities.len() < size_y as usize {
+            return Err(());
+        }
+        let mut cached_gy = i32::MIN;
+        let mut candidates = [UNSET_CANDIDATE; 12];
+        for index in (0..size_y as usize).rev() {
+            let y = min_y + index as i32;
+            let code = self.classify_block(
+                x,
+                y,
+                z,
+                densities[index] as f64,
+                &mut cached_gy,
+                &mut candidates,
+            )?;
+            if (code & 3) != CODE_AIR {
+                return Ok(index as i32);
+            }
+        }
+        Ok(-1)
     }
 
     /// Evaluates one sparse `computeSubstance` call while reusing the
@@ -708,20 +770,13 @@ impl AquiferSampler {
         z: i32,
         density: f64,
     ) -> SamplerResult<i32> {
-        if density > 0.0 {
-            return Ok(CODE_NULL);
-        }
-        if y > self.skip_sampling_above_y {
-            return Ok(self.picker_kind(y).code());
-        }
-        if self.picker_kind(y) == FluidKind::Lava {
-            return Ok(CODE_LAVA);
-        }
-        let gy = grid_y(y + 1);
-        if gy != state.cached_gy {
-            self.update_candidates(x, z, gy, state.cached_gy, &mut state.candidates)?;
-            state.cached_gy = gy;
-        }
-        self.classify_below_surface(x, y, z, density, &state.candidates)
+        self.classify_block(
+            x,
+            y,
+            z,
+            density,
+            &mut state.cached_gy,
+            &mut state.candidates,
+        )
     }
 }

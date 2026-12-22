@@ -3,7 +3,7 @@
 
 use mocha_jvm::{Array, JvmObject, mocha_bind};
 
-use super::jdk::{JavaFunction, JavaOptional};
+use super::jdk::{JavaBitSet, JavaFunction, JavaOptional};
 use super::mc::{
     McBlock, McBlockPos, McBlockState, McChunkAccess, McDensityBuffer, McDensitySampler,
     McDensityVolume, McMaterialRule, McSamplerContext, McScopedDensityBuffer,
@@ -272,6 +272,9 @@ pub trait McSharedConstants {
     #[field("DEBUG_AQUIFERS")]
     fn debug_aquifers() -> bool;
 
+    #[field("DEBUG_DISABLE_AQUIFERS")]
+    fn debug_disable_aquifers() -> bool;
+
     #[field("DEBUG_DISABLE_FLUID_GENERATION")]
     fn debug_disable_fluid_generation() -> bool;
 
@@ -289,6 +292,64 @@ pub trait McNoiseChunk {
 
     #[rename("cachingSamplers")]
     fn caching_samplers(&self) -> McDensitySamplerSet;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/NoiseChunk")]
+pub trait Mc264NoiseChunk {
+    #[field("densityBuffer")]
+    fn density_buffer(&self) -> McScopedDensityBuffer;
+
+    #[field("mutableColumn")]
+    fn mutable_column(&self) -> Mc264NoiseColumn;
+
+    #[field("columnMaxYs", descriptor = "[I")]
+    fn column_max_ys(&self) -> Array<i32>;
+}
+
+#[mocha_bind("net/minecraft/world/level/levelgen/NoiseColumn")]
+pub trait Mc264NoiseColumn {
+    #[field(
+        "blocks",
+        descriptor = "[Lnet/minecraft/world/level/block/state/BlockState;"
+    )]
+    fn blocks(&self) -> Array<McBlockState>;
+
+    #[field("fluidUpdates", descriptor = "Ljava/util/BitSet;")]
+    fn fluid_updates(&self) -> JavaBitSet;
+
+    #[field("topIndexY")]
+    #[setter]
+    fn set_top_index_y(&self, value: i32);
+
+    #[field("surfaceGradientX")]
+    #[setter]
+    fn set_surface_gradient_x(&self, value: i32);
+
+    #[field("surfaceGradientZ")]
+    #[setter]
+    fn set_surface_gradient_z(&self, value: i32);
+
+    #[field(
+        "SOLID",
+        descriptor = "Lnet/minecraft/world/level/block/state/BlockState;"
+    )]
+    fn solid() -> McBlockState;
+
+    #[field(
+        "AIR",
+        descriptor = "Lnet/minecraft/world/level/block/state/BlockState;"
+    )]
+    fn air() -> McBlockState;
+
+    #[rename("crema$applyColumn")]
+    fn crema_apply_column(
+        &self,
+        codes: Array<i32>,
+        top_index: i32,
+        gradient_x: i32,
+        gradient_z: i32,
+        size_y: i32,
+    );
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator")]

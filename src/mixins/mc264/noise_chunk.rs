@@ -1,0 +1,126 @@
+//! 26.4 `NoiseChunk` column pipeline hooks.
+//!
+//! `findColumnMaxY` and `prepareColumn` are the two hot loops introduced by
+//! 26.4's `NoiseColumn` pipeline. Both delegate to the same native aquifer
+//! sampler; unsupported states leave the vanilla method untouched.
+
+use mocha_jvm::{Array, mocha_class, mocha_class_impl};
+
+use crate::bindings::jdk::{JavaInteger, JavaMath};
+use crate::bindings::mc::{
+    McAquifer, McDensityVolume, McNoiseChunk, McScopedDensityBuffer,
+};
+use crate::bindings::mc_worldgen::{Mc264NoiseChunk, Mc264NoiseColumn};
+use crate::bindings::mixin::{
+    At, CallbackInfo, CallbackInfoReturnable, Inject, Mixin,
+};
+use crate::config::CremaConfig;
+use crate::modules::aquifer;
+use crate::package::*;
+
+#[mocha_class(pkg!("mixin/mc264/NoiseChunkMixin"))]
+#[annotate(Mixin {
+    targets: &["net.minecraft.world.level.levelgen.NoiseChunk"],
+})]
+pub struct Mc264NoiseChunkMixin;
+
+#[mocha_class_impl]
+impl Mc264NoiseChunkMixin {
+    pub fn new() -> Self {
+        Self
+    }
+
+    #[annotate(Inject {
+        method: &["findColumnMaxY(Lnet/minecraft/world/level/levelgen/densityfunction/DensityVolume;IILnet/minecraft/world/level/levelgen/densityfunction/ScopedDensityBuffer;Lnet/minecraft/world/level/levelgen/Aquifer;)I"],
+        at: vec![At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_find_column_max_y(
+        volume: McDensityVolume,
+        x_index: i32,
+        z_index: i32,
+        density_buffer: McScopedDensityBuffer,
+        aquifer: McAquifer,
+        cir: CallbackInfoReturnable,
+    ) {
+        if CremaConfig::master_enabled() && CremaConfig::noise_enabled() {
+            let result: i32 = aquifer::noise_column::find_column_max_y_264(
+                aquifer,
+                volume,
+                density_buffer,
+                x_index,
+                z_index,
+            );
+            if result != -2147483648 {
+                let boxed: JavaInteger = JavaInteger::value_of(result);
+                CallbackInfoReturnable::set_return_value(cir, boxed);
+            }
+        }
+    }
+
+    #[annotate(Inject {
+        method: &["prepareColumn(II)Lnet/minecraft/world/level/levelgen/NoiseColumn;"],
+        at: vec![At("HEAD")],
+        cancellable: true,
+        require: 0,
+    })]
+    pub fn crema_prepare_column(
+        &self,
+        x_index: i32,
+        z_index: i32,
+        cir: CallbackInfoReturnable,
+    ) {
+        if CremaConfig::master_enabled() && CremaConfig::noise_enabled() {
+            let volume: McDensityVolume = McNoiseChunk::volume(self);
+            let size_x: i32 = McDensityVolume::get_size_x(volume);
+            let size_z: i32 = McDensityVolume::get_size_z(volume);
+            if size_x <= 0 || size_z <= 0 {
+                return;
+            }
+            if x_index < 0 || x_index >= size_x || z_index < 0 || z_index >= size_z {
+                return;
+            }
+
+            let column_max_ys: Array<i32> = Mc264NoiseChunk::column_max_ys(self);
+            let top_index: i32 = column_max_ys[x_index + z_index * size_x];
+            let xp: i32 = JavaMath::min(x_index + 1, size_x - 1);
+            let xm: i32 = JavaMath::max(x_index - 1, 0);
+            let zp: i32 = JavaMath::min(z_index + 1, size_z - 1);
+            let zm: i32 = JavaMath::max(z_index - 1, 0);
+            let gradient_x: i32 =
+                column_max_ys[xp + z_index * size_x] - column_max_ys[xm + z_index * size_x];
+            let gradient_z: i32 =
+                column_max_ys[x_index + zp * size_x] - column_max_ys[x_index + zm * size_x];
+
+            let aquifer: McAquifer = McNoiseChunk::aquifer(self);
+            let density_buffer: McScopedDensityBuffer = Mc264NoiseChunk::density_buffer(self);
+            let column: Mc264NoiseColumn = Mc264NoiseChunk::mutable_column(self);
+            let result: i32 = aquifer::noise_column::prepare_column_264(
+                aquifer,
+                volume,
+                density_buffer,
+                column,
+                x_index,
+                z_index,
+                top_index,
+                gradient_x,
+                gradient_z,
+            );
+            if result == 0 {
+                CallbackInfoReturnable::set_return_value(cir, column);
+            }
+        }
+    }
+
+    #[annotate(Inject {
+        method: &["close()V"],
+        at: vec![At("HEAD")],
+        cancellable: false,
+        require: 0,
+    })]
+    pub fn crema_close_noise_chunk(&self, _ci: CallbackInfo) {
+        let aquifer: McAquifer = McNoiseChunk::aquifer(self);
+        aquifer::noise_column::remove_aquifer_sampler_264(aquifer);
+    }
+}

@@ -181,6 +181,8 @@ pub trait JavaBitSet {
     #[rename("valueOf")]
     fn value_of(words: Array<i64>) -> JavaBitSet;
 
+    fn clear(&self);
+    fn set(&self, bit: i32);
     fn or(&self, other: JavaBitSet);
 }
 
@@ -370,6 +372,7 @@ pub trait JavaMath {
 
     fn abs(x: i32) -> i32;
 
+    fn min(x: i32, y: i32) -> i32;
     fn max(x: i32, y: i32) -> i32;
 }
 

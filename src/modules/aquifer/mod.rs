@@ -13,6 +13,7 @@
 pub mod carver;
 mod fill;
 mod heightmap;
+pub(crate) mod noise_column;
 mod random;
 mod sampler;
 
@@ -45,7 +46,10 @@ pub fn fill_blocks_native(
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::JObject;
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_native, with_array_critical_mut};
+use mocha_jvm::{
+    JvmObject, NativeContext, NativeError, mocha_native, with_array_critical,
+    with_array_critical_mut,
+};
 
 use crate::bindings::mc::McDensitySamplerBound;
 use crate::bindings::mc_worldgen::McNoiseBasedAquifer;
@@ -54,6 +58,7 @@ use crate::modules::density_vm;
 use crate::modules::density_vm::CompiledDag;
 use crate::package::*;
 use sampler::AquiferSampler;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 
@@ -63,6 +68,11 @@ const ENGINE_NOISE: &str = pkg!("engine/NoiseNative");
 const FALLBACK: i32 = i32::MIN;
 const BATCH_FALLBACK: i32 = -1;
 const BATCH_OK: i32 = 0;
+
+thread_local! {
+    static BATCH_DENSITIES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static BATCH_CODES: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+}
 
 fn trace_fallback(reason: &'static str) {
     if !crate::trace::enabled() {
@@ -184,10 +194,10 @@ pub fn aquifer_max_surface_level(
 
 /// Evaluates `computeSubstance` for every sample of one chunk volume.
 ///
-/// `values` is the scoped final-density buffer. Each `f32` is read once and
-/// replaced in place with the substance code consumed by
-/// `engine/JvmAquiferFill`; the buffer is released right afterwards, so no
-/// extra `int[]` is allocated per chunk.
+/// `values` is the scoped final-density buffer (`float[]`). Every sample is
+/// replayed into a thread-local scratch buffer first and only committed back
+/// as substance codes after the whole volume succeeds, so a mid-volume
+/// fallback leaves the caller's densities untouched.
 ///
 /// Returns `0` on success and `-1` when the caller must run the vanilla loop.
 #[mocha_native(class = ENGINE_NOISE)]
@@ -237,34 +247,69 @@ pub fn aquifer_compute_substance_batch(
         if values.is_null() {
             return Ok::<_, NativeError>(false);
         }
-        with_array_critical_mut::<f32, _>(&mut env, values, |slice| {
+        // Keep the JVM array pinned only for the short copies; the expensive
+        // aquifer replay runs against thread-local Rust buffers so GC is never
+        // blocked for the duration of a chunk.
+        let copied = with_array_critical::<f32, _>(&mut env, values, |slice| {
             if slice.len() < count as usize {
                 return false;
             }
-            let (stride_x, stride_z) = crate::versions::density_layout()
-                .column_strides(size_x as usize, size_z as usize);
-            for iz in 0..size_z {
-                let z = min_z + iz;
-                for ix in 0..size_x {
-                    let x = min_x + ix;
-                    let base = (ix as usize * stride_x + iz as usize * stride_z)
-                        * size_y as usize;
-                    let end = base + size_y as usize;
-                    if sampler
-                        .compute_substance_column(
-                            x,
-                            min_y,
-                            z,
-                            &mut slice[base..end],
-                        )
-                        .is_err()
-                    {
-                        return false;
+            BATCH_DENSITIES.with(|densities_cell| {
+                let mut densities = densities_cell.borrow_mut();
+                densities.clear();
+                densities.extend_from_slice(&slice[..count as usize]);
+            });
+            true
+        })?;
+        if !copied {
+            return Ok(false);
+        }
+
+        let computed = BATCH_DENSITIES.with(|densities_cell| {
+            BATCH_CODES.with(|codes_cell| {
+                let densities = densities_cell.borrow();
+                let mut codes = codes_cell.borrow_mut();
+                codes.clear();
+                codes.resize(count as usize, 0);
+                let (stride_x, stride_z) = crate::versions::density_layout()
+                    .column_strides(size_x as usize, size_z as usize);
+                for iz in 0..size_z {
+                    let z = min_z + iz;
+                    for ix in 0..size_x {
+                        let x = min_x + ix;
+                        let base = (ix as usize * stride_x + iz as usize * stride_z)
+                            * size_y as usize;
+                        let end = base + size_y as usize;
+                        if sampler
+                            .compute_substance_column_codes(
+                                x,
+                                min_y,
+                                z,
+                                &densities[base..end],
+                                &mut codes[base..end],
+                            )
+                            .is_err()
+                        {
+                            return false;
+                        }
                     }
                 }
-            }
-            true
-        })
+                true
+            })
+        });
+        if !computed {
+            return Ok(false);
+        }
+
+        with_array_critical_mut::<f32, _>(&mut env, values, |slice| {
+            BATCH_CODES.with(|codes_cell| {
+                let codes = codes_cell.borrow();
+                for (dst, code) in slice[..count as usize].iter_mut().zip(codes.iter()) {
+                    *dst = *code as f32;
+                }
+            });
+        })?;
+        Ok(true)
     });
     match written {
         Ok(true) => {
