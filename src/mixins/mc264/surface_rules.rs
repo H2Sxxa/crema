@@ -99,20 +99,17 @@ impl Mc264ChunkTerrainBuilderMixin {
     ) {
         self.ensure_config();
         let section_index: i32 = McChunkAccess::get_section_index(chunk, y);
+        // fillColumn visits each position once, so checking the old state only
+        // adds a palette lookup before the write that still has to happen.
+        if !self.fast_enabled {
+            let section: McLevelChunkSection =
+                McChunkAccess::get_section(chunk, section_index);
+            McLevelChunkSection::set_block_state(section, x, y & 15, z, state, false);
+            return;
+        }
         if section_index != self.cached_section_index {
             self.cached_section = McChunkAccess::get_section(chunk, section_index);
             self.cached_section_index = section_index;
-        }
-        if self.fast_enabled {
-            let current: McBlockState =
-                McLevelChunkSection::get_block_state(self.cached_section, x, y & 15, z);
-            if current == state {
-                let fluid: McFluidState = McBlockState::get_fluid_state(state);
-                let empty: McFluidState = self.ensure_empty_fluid();
-                if fluid == empty || McFluidState::is_empty(fluid) {
-                    return;
-                }
-            }
         }
         McLevelChunkSection::set_block_state(
             self.cached_section,
