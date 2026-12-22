@@ -1,6 +1,6 @@
 //! Version-specific dynamic optimization profiles (`src/versions/`).
 //!
-//! Crema targets explicitly supported Minecraft 26.x versions. At startup it detects the running version
+//! Crema supports Minecraft 26.3 and 26.4. At startup it detects the running version
 //! from `/version.json` on the classpath and selects the matching
 //! [`VersionProfile`] for runtime reporting.
 

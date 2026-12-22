@@ -6,14 +6,14 @@
 
 English | [简体中文](README.zh.md)
 
-**Alpha / Preview** · Cross-loader Minecraft 26.x performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
+**Alpha / Preview** · Cross-loader Minecraft 26.3–26.4 performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
 
 Crema focuses on **compute-heavy scenarios where native Rust clearly outperforms the JVM**—leveraging **SIMD / AVX2 vectorization, zero-GC off-heap memory, tiered Panama FFM, and native micro-JIT** to accelerate numerical and spatial hotspots that HotSpot C2 cannot fully optimize (density evaluation, 6D biome BVH, bit-parallel and branchless lighting relaxation, software Hi-Z culling, and zero-copy Zlib), complementing pure-Java rendering and logic mods such as Sodium and Lithium.
 
 ## Highlights
 
 - **Zero-Java Toolchain**: Mixins, loader entrypoints, native Config Screens, and static-cached JVM helpers are compiled directly from Rust (`#[mocha_class]`, `#[mocha_bind]`, `#[mocha_native]`, `#[mocha_shared]`) into a single universal JAR.
-- **MC 26.3 Density & Biome Engine**: Two-stage 8-lane packet evaluator with **Hierarchical Y-Slab Interval Subdivision**, register-resident W^X **x86-64 AVX2+FMA micro-JIT**, and an Embree-style **6D Biome Flat SoA SIMD BVH** (`MultiNoiseBiomeSourceMixin`).
+- **MC 26.3–26.4 Density & Biome Engine**: Two-stage 8-lane packet evaluator with **Hierarchical Y-Slab Interval Subdivision**, register-resident W^X **x86-64 AVX2+FMA micro-JIT**, and an Embree-style **6D Biome Flat SoA SIMD BVH** (`MultiNoiseBiomeSourceMixin`).
 - **Adaptive SIMD Lighting**: Unit-attenuation sections use an exact 4096-bit level wavefront with 6-direction AVX2 frontier dilation; mixed-attenuation sections fall back to queue-free AVX2/SSE2 Gauss-Seidel relaxation (`vpmaxub` / `vpsubusb`) on packed `DataLayer` nibbles.
 - **Zero-Copy Netty & Client Hi-Z**: Off-heap direct `ByteBuf` `zlib-rs` SIMD encode/decode (`CompressionMixin`, `CompressionDecoderMixin`), **Exact Opaque-Cube 3-Level AVX2 Hi-Z** software occlusion culling (`SectionOcclusionGraphMixin`), SWAR bitstorage unpack, and adaptive Rayon scheduling (auto-disables nested fan-out when MC's `Worker-Main-*` threads are already active).
 - **Live In-Game Controls**: Off-heap shared-memory toggles (~1 ns) and native Config Screens for NeoForge / Fabric with no Cloth Config or YACL dependency.
@@ -39,13 +39,13 @@ All Rust kernels and JVM bytecode glue are clean-room implementations. Community
 
 ## Loader Support
 
-Single Java 8 bytecode JAR with isolated entrypoints (tested on Windows x86_64 + NeoForge MC 26.3; Fabric / Forge / Linux / macOS / ARM64 / Dedicated Server testing welcome):
+Supported on Minecraft 26.3–26.4 with a single Java 8 bytecode JAR and isolated entrypoints. The current in-game validation baseline is Windows x86_64 + NeoForge MC 26.3; Fabric / Forge / Linux / macOS / ARM64 / Dedicated Server testing is welcome:
 
 | Loader | Metadata | Entrypoint |
 |---|---|---|
-| Fabric / Quilt (26.x) | `fabric.mod.json` | `io.github.h2sxxa.crema.fabric.CremaFabricMod` + `CremaModMenu` |
-| NeoForge (26.x) | `META-INF/neoforge.mods.toml` | `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod` |
-| Forge (26.x) | `META-INF/mods.toml` | `io.github.h2sxxa.crema.forge.CremaForgeMod` |
+| Fabric / Quilt (26.3–26.4) | `fabric.mod.json` | `io.github.h2sxxa.crema.fabric.CremaFabricMod` + `CremaModMenu` |
+| NeoForge (26.3–26.4) | `META-INF/neoforge.mods.toml` | `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod` |
+| Forge (26.3–26.4) | `META-INF/mods.toml` | `io.github.h2sxxa.crema.forge.CremaForgeMod` |
 
 > Package names are centralized in [`src/package.rs`](src/package.rs) (`root!()`).
 

@@ -14,7 +14,7 @@
   "license": "AGPL-3.0-only",
   "environment": "*",
   "depends": {
-    "minecraft": ">=26"
+    "minecraft": ">=26.3 <26.5"
   },
   "entrypoints": {
     "main": [

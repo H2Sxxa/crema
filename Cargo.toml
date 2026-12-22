@@ -3,7 +3,7 @@ name = "crema"
 # Single source for the mod version; build.rs expands ${version} into resources.
 version = "0.1.0-alpha.6"
 edition = "2024"
-description = "Cross-loader Minecraft 26.x mod built in Rust with Mocha."
+description = "Cross-loader Minecraft 26.3-26.4 mod built in Rust with Mocha."
 license = "AGPL-3.0-only"
 
 [lib]

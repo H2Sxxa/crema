@@ -6,14 +6,14 @@
 
 [English](README.md) | 简体中文
 
-**Alpha / 预览版** · 基于 [Mocha](https://github.com/H2Sxxa/mocha) 以 100% 声明式 Rust 编写的 Minecraft 26.x 跨加载器原生性能引擎。
+**Alpha / 预览版** · 基于 [Mocha](https://github.com/H2Sxxa/mocha) 以 100% 声明式 Rust 编写的 Minecraft 26.3–26.4 跨加载器原生性能引擎。
 
 Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**——借助 **SIMD / AVX2 矢量化、零 GC 堆外内存、分级 Panama FFM 与原生微 JIT**，接管 Minecraft 中 HotSpot C2 难以充分优化的重度数值与空间计算热点（密度函数求值、6D 群系 BVH、位并行/无分支光照松弛、软件 Hi-Z 遮挡剔除与零拷贝 Zlib），并与 Sodium、Lithium 等纯 Java 渲染和逻辑优化模组形成互补。
 
 ## 核心特性
 
 - **零 Java 工具链**：Mixin、加载器入口、原生配置界面与静态缓存 JVM 辅助类全部直接从 Rust（`#[mocha_class]`、`#[mocha_bind]`、`#[mocha_native]`、`#[mocha_shared]`）编译为单个通用 JAR。
-- **MC 26.3 密度函数与群系引擎**：两阶段 8-lane 向量包求值器，集成 **层次 Y-Slab 区间细分剪枝**、寄存器驻留 W^X **x86-64 AVX2+FMA 微型 JIT**，以及 Embree 风格的 **6D 群系扁平 SoA SIMD BVH**（`MultiNoiseBiomeSourceMixin`）。
+- **MC 26.3–26.4 密度函数与群系引擎**：两阶段 8-lane 向量包求值器，集成 **层次 Y-Slab 区间细分剪枝**、寄存器驻留 W^X **x86-64 AVX2+FMA 微型 JIT**，以及 Embree 风格的 **6D 群系扁平 SoA SIMD BVH**（`MultiNoiseBiomeSourceMixin`）。
 - **自适应 SIMD 光照**：单位衰减区段使用精确的 4096-bit 分层波前（6 方向 AVX2 前沿膨胀）；混合衰减区段回退到基于打包 `DataLayer` 半字节的队列无关 AVX2/SSE2 Gauss-Seidel 松弛（`vpmaxub` / `vpsubusb`），配合零 JNI FFM 天空光/方块光扫描。
 - **零拷贝 Netty 压缩与客户端 Hi-Z**：基于堆外直连 `ByteBuf` 的 `zlib-rs` SIMD 编解码（`CompressionMixin`、`CompressionDecoderMixin`）、**精确不透明立方体 3 级 AVX2 Hi-Z** 软件遮挡剔除（`SectionOcclusionGraphMixin`）、SWAR 位存储解包，以及自适应 Rayon 调度（当 MC 自身的 `Worker-Main-*` 线程已满载时自动关闭嵌套并行）。
 - **实时游戏内控制**：基于堆外共享内存的 ~1 ns 模块开关与 NeoForge / Fabric 原生配置界面（无需 Cloth Config / YACL）。
@@ -39,13 +39,13 @@ Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**—�
 
 ## 加载器支持
 
-单个 Java 8 字节码 JAR 内含隔离的各加载器入口（当前已在 Windows x86_64 + NeoForge MC 26.3 上验证；欢迎反馈 Fabric / Forge / Linux / macOS / ARM64 / 专用服务器测试结果）：
+支持 Minecraft 26.3–26.4，单个 Java 8 字节码 JAR 内含隔离的各加载器入口。当前游戏内验证基线为 Windows x86_64 + NeoForge MC 26.3；欢迎反馈 Fabric / Forge / Linux / macOS / ARM64 / 专用服务器测试结果：
 
 | 加载器 | 元数据文件 | 入口类 |
 |---|---|---|
-| Fabric / Quilt (26.x) | `fabric.mod.json` | `io.github.h2sxxa.crema.fabric.CremaFabricMod` + `CremaModMenu` |
-| NeoForge (26.x) | `META-INF/neoforge.mods.toml` | `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod` |
-| Forge (26.x) | `META-INF/mods.toml` | `io.github.h2sxxa.crema.forge.CremaForgeMod` |
+| Fabric / Quilt (26.3–26.4) | `fabric.mod.json` | `io.github.h2sxxa.crema.fabric.CremaFabricMod` + `CremaModMenu` |
+| NeoForge (26.3–26.4) | `META-INF/neoforge.mods.toml` | `io.github.h2sxxa.crema.neoforge.CremaNeoForgeMod` |
+| Forge (26.3–26.4) | `META-INF/mods.toml` | `io.github.h2sxxa.crema.forge.CremaForgeMod` |
 
 > 包名集中定义于 [`src/package.rs`](src/package.rs)（`root!()`）。
 
