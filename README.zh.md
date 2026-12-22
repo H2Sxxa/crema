@@ -6,7 +6,7 @@
 
 [English](README.md) | 简体中文
 
-**Alpha / 预览版** · 基于 [Mocha](https://github.com/H2Sxxa/mocha) 以 100% 声明式 Rust 编写的 Minecraft 26.3–26.4 跨加载器原生性能引擎。
+**Beta 测试版** · 基于 [Mocha](https://github.com/H2Sxxa/mocha) 以 100% 声明式 Rust 编写的 Minecraft 26.3–26.4 跨加载器原生性能引擎。
 
 Crema 专注于 **Rust 相对 JVM 具有明显优势的原生计算场景**——借助 **SIMD / AVX2 矢量化、零 GC 堆外内存、分级 Panama FFM 与原生微 JIT**，接管 Minecraft 中 HotSpot C2 难以充分优化的重度数值与空间计算热点（密度函数求值、6D 群系 BVH、位并行/无分支光照松弛、软件 Hi-Z 遮挡剔除与零拷贝 Zlib），并与 Sodium、Lithium 等纯 Java 渲染和逻辑优化模组形成互补。
 

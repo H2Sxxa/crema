@@ -6,7 +6,7 @@
 
 **Native Rust performance engine for Minecraft** — accelerates compute-heavy hotspots with **AVX2/FMA SIMD, zero-GC off-heap memory, tiered Panama FFM, and a native micro-JIT**, complementing Java mods such as Sodium and Lithium.
 
-> **Alpha / Preview** — Supports **Minecraft 26.3–26.4**. The current in-game validation baseline is **Windows x86_64 + NeoForge MC 26.3 (Java 25)**. Ships as a single universal JAR for Fabric / Quilt, NeoForge, and Forge. Feedback and bug reports on other loaders/platforms are welcome.
+> **Beta** — Supports **Minecraft 26.3–26.4**. The current in-game validation baseline is **Windows x86_64 + NeoForge MC 26.3 (Java 25)**. Ships as a single universal JAR for Fabric / Quilt, NeoForge, and Forge. Feedback and bug reports on other loaders/platforms are welcome.
 
 ## Requirements
 

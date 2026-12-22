@@ -6,7 +6,7 @@
 
 English | [简体中文](README.zh.md)
 
-**Alpha / Preview** · Cross-loader Minecraft 26.3–26.4 performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
+**Beta** · Cross-loader Minecraft 26.3–26.4 performance engine written 100% declaratively in Rust with [Mocha](https://github.com/H2Sxxa/mocha).
 
 Crema focuses on **compute-heavy scenarios where native Rust clearly outperforms the JVM**—leveraging **SIMD / AVX2 vectorization, zero-GC off-heap memory, tiered Panama FFM, and native micro-JIT** to accelerate numerical and spatial hotspots that HotSpot C2 cannot fully optimize (density evaluation, 6D biome BVH, bit-parallel and branchless lighting relaxation, software Hi-Z culling, and zero-copy Zlib), complementing pure-Java rendering and logic mods such as Sodium and Lithium.
 
