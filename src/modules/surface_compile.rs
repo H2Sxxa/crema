@@ -388,7 +388,12 @@ fn compile_ore_vein(
     rule: &JObject<'_>,
     context: &JObject<'_>,
 ) -> Result<Option<GlobalRef>, NativeError> {
-    if McSharedConstants::debug_disable_ore_veins(env)? || McSharedConstants::debug_ore_veins(env)?
+    // 26.4 removed both ore-vein debug fields; `DEBUG_DISABLE_SURFACE`
+    // substitutes a plain stone rule before compilation, so no native skip is
+    // needed there.
+    if crate::versions::worldgen_abi() == crate::versions::WorldgenAbi::Mc263
+        && (McSharedConstants::debug_disable_ore_veins(env)?
+            || McSharedConstants::debug_ore_veins(env)?)
     {
         return Ok(None);
     }

@@ -1,6 +1,8 @@
 //! Version profile for Minecraft 26.4.
 
-use super::{BiomeResolverAbi, ClimateDistanceMetric, DensityLayout, McVersion, VersionProfile};
+use super::{
+    BiomeResolverAbi, ClimateDistanceMetric, DensityLayout, McVersion, VersionProfile, WorldgenAbi,
+};
 
 pub struct Profile26_4;
 
@@ -23,5 +25,9 @@ impl VersionProfile for Profile26_4 {
 
     fn biome_resolver_abi(&self) -> BiomeResolverAbi {
         BiomeResolverAbi::Mc264
+    }
+
+    fn worldgen_abi(&self) -> WorldgenAbi {
+        WorldgenAbi::Mc264
     }
 }

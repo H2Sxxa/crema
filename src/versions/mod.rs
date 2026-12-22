@@ -143,6 +143,20 @@ pub enum BiomeResolverAbi {
     Mc264,
 }
 
+/// Worldgen bytecode/flag flavor exposed by the active Minecraft version.
+///
+/// Minecraft 26.4 replaced `NoiseBasedChunkGenerator#doFill` and
+/// `MaterialSystem` with `NoiseChunk#prepareColumn` and `ChunkTerrainBuilder`,
+/// and renamed the worldgen debug flags (`DEBUG_AQUIFERS` became
+/// `DEBUG_DISABLE_AQUIFERS`, the ore-vein debug flags were removed).
+/// Setup paths read this once instead of probing version-specific fields on
+/// every chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldgenAbi {
+    Mc263,
+    Mc264,
+}
+
 impl McVersion {
     pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
@@ -195,6 +209,11 @@ pub trait VersionProfile: Sync {
     fn biome_resolver_abi(&self) -> BiomeResolverAbi {
         BiomeResolverAbi::Mc263
     }
+
+    /// Worldgen pipeline / debug flag flavor used by this version.
+    fn worldgen_abi(&self) -> WorldgenAbi {
+        WorldgenAbi::Mc263
+    }
 }
 
 /// Ordered registry of built-in version profiles.
@@ -212,6 +231,7 @@ pub struct ActiveVersionInfo {
     pub density_layout: DensityLayout,
     pub climate_distance_metric: ClimateDistanceMetric,
     pub biome_resolver_abi: BiomeResolverAbi,
+    pub worldgen_abi: WorldgenAbi,
 }
 
 static ACTIVE_VERSION: OnceLock<ActiveVersionInfo> = OnceLock::new();
@@ -230,6 +250,7 @@ pub fn init_version_profile(ctx: &mut NativeContext) -> &'static ActiveVersionIn
                 density_layout: profile.density_layout(),
                 climate_distance_metric: profile.climate_distance_metric(),
                 biome_resolver_abi: profile.biome_resolver_abi(),
+                worldgen_abi: profile.worldgen_abi(),
             },
             None => ActiveVersionInfo {
                 version,
@@ -237,6 +258,7 @@ pub fn init_version_profile(ctx: &mut NativeContext) -> &'static ActiveVersionIn
                 density_layout: DensityLayout::Zxy,
                 climate_distance_metric: ClimateDistanceMetric::Mc263,
                 biome_resolver_abi: BiomeResolverAbi::Mc263,
+                worldgen_abi: WorldgenAbi::Mc263,
             },
         }
     })
@@ -274,6 +296,15 @@ pub fn biome_resolver_abi() -> BiomeResolverAbi {
     ACTIVE_VERSION
         .get()
         .map_or(BiomeResolverAbi::Mc263, |info| info.biome_resolver_abi)
+}
+
+/// Returns the active worldgen pipeline flavor. Falls back to the 26.3 flavor
+/// before loader initialization so early callers remain conservative.
+#[inline]
+pub fn worldgen_abi() -> WorldgenAbi {
+    ACTIVE_VERSION
+        .get()
+        .map_or(WorldgenAbi::Mc263, |info| info.worldgen_abi)
 }
 
 fn detect_mc_version(ctx: &mut NativeContext) -> McVersion {
