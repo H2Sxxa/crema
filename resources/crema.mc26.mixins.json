@@ -44,6 +44,7 @@
     "mc264.BiomeManagerMixin",
     "mc264.MultiNoiseBiomeSourceMixin",
     "mc264.ChunkTerrainBuilderMixin",
+    "mc264.ChunkTerrainBuilderColumnMixin",
     "mc264.UpscalerMixin",
     "mc264.NoiseChunkMixin",
     "mc264.NoiseColumnMixin"
