@@ -17,14 +17,10 @@ use crate::package::*;
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.NoiseColumn"],
 })]
-pub struct Mc264NoiseColumnMixin;
+pub struct Mc264NoiseColumnMixin {}
 
 #[mocha_class_impl]
 impl Mc264NoiseColumnMixin {
-    pub fn new() -> Self {
-        Self
-    }
-
     #[annotate(Unique)]
     #[rename("crema$applyColumn")]
     pub fn crema_apply_column(
@@ -58,6 +54,56 @@ impl Mc264NoiseColumnMixin {
             i = 0;
             while i <= top_index {
                 let code: i32 = codes[i];
+                let kind: i32 = code & 3;
+                if kind == 0 {
+                    blocks[i] = solid;
+                } else if kind == 2 {
+                    blocks[i] = water;
+                } else if kind == 3 {
+                    blocks[i] = lava;
+                }
+                if kind != 0 && kind != 1 && (code & 4) != 0 {
+                    JavaBitSet::set(fluid_updates, i);
+                }
+                i += 1;
+            }
+        }
+    }
+
+    #[annotate(Unique)]
+    #[rename("crema$applyChunkColumn")]
+    pub fn crema_apply_chunk_column(
+        &self,
+        codes: Array<i8>,
+        offset: i32,
+        top_index: i32,
+        gradient_x: i32,
+        gradient_z: i32,
+        size_y: i32,
+    ) {
+        let blocks: Array<McBlockState> = Mc264NoiseColumn::blocks(self);
+        let fluid_updates: JavaBitSet = Mc264NoiseColumn::fluid_updates(self);
+        let air: McBlockState = Mc264NoiseColumn::air();
+        let solid: McBlockState = Mc264NoiseColumn::solid();
+        let water_block: McBlock = McBlocks::water();
+        let water: McBlockState = McBlock::default_block_state(water_block);
+        let lava_block: McBlock = McBlocks::lava();
+        let lava: McBlockState = McBlock::default_block_state(lava_block);
+
+        let mut i: i32 = 0;
+        while i < size_y {
+            blocks[i] = air;
+            i += 1;
+        }
+        JavaBitSet::clear(fluid_updates);
+        Mc264NoiseColumn::set_top_index_y(self, top_index);
+        Mc264NoiseColumn::set_surface_gradient_x(self, gradient_x);
+        Mc264NoiseColumn::set_surface_gradient_z(self, gradient_z);
+
+        if top_index >= 0 {
+            i = 0;
+            while i <= top_index {
+                let code: i32 = codes[offset + i] as i32;
                 let kind: i32 = code & 3;
                 if kind == 0 {
                     blocks[i] = solid;

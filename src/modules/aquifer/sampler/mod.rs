@@ -727,6 +727,34 @@ impl AquiferSampler {
         Ok(())
     }
 
+    pub(super) fn compute_substance_column_bytes(
+        &mut self,
+        x: i32,
+        min_y: i32,
+        z: i32,
+        densities: &[f32],
+        codes: &mut [i8],
+    ) -> SamplerResult<()> {
+        if densities.len() != codes.len() {
+            return Err(());
+        }
+        let mut cached_gy = i32::MIN;
+        let mut candidates = [UNSET_CANDIDATE; 12];
+        for index in 0..densities.len() {
+            let y = min_y + index as i32;
+            let density = densities[index] as f64;
+            codes[index] = self.classify_block(
+                x,
+                y,
+                z,
+                density,
+                &mut cached_gy,
+                &mut candidates,
+            )? as i8;
+        }
+        Ok(())
+    }
+
     /// Replays `NoiseChunk#findColumnMaxY`'s top-down scan. The candidate
     /// cache already supports descending Y updates, so this shares the same
     /// exact substance classifier as the forward column fill.

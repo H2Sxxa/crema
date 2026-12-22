@@ -42,6 +42,7 @@
     "mc26.SchedulerHolderMixin",
     "mc26.SchedulerTaskMixin",
     "mc264.BiomeManagerMixin",
+    "mc264.ChunkTerrainBuilderChunkPlanMixin",
     "mc264.MultiNoiseBiomeSourceMixin",
     "mc264.ChunkTerrainBuilderMixin",
     "mc264.ChunkTerrainBuilderColumnMixin",

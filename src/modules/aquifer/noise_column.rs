@@ -122,7 +122,7 @@ fn copy_density_column(
     })
 }
 
-fn sampler_cell(
+pub(super) fn sampler_cell(
     env: &mut JNIEnv<'_>,
     aquifer: &JObject<'_>,
 ) -> Result<Arc<Mutex<Option<AquiferSampler>>>, NativeError> {

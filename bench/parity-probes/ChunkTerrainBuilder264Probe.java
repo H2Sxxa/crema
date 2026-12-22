@@ -63,6 +63,7 @@ public final class ChunkTerrainBuilder264Probe {
         int rounds = 1;
         int warmup = 0;
         boolean carve = false;
+        boolean crema = false;
         for (String arg : args) {
             if (arg.startsWith("--seed=")) {
                 seed = Long.parseLong(arg.substring("--seed=".length()));
@@ -74,9 +75,14 @@ public final class ChunkTerrainBuilder264Probe {
                 warmup = Integer.parseInt(arg.substring("--warmup=".length()));
             } else if (arg.equals("--carve")) {
                 carve = true;
+            } else if (arg.equals("--crema")) {
+                crema = true;
             }
         }
         bootstrap();
+        if (crema) {
+            bootstrapCrema();
+        }
 
         HolderLookup.Provider lookup = VanillaRegistries.createWorldLookup();
         Holder<NoiseGeneratorSettings> settingsHolder = lookup
@@ -254,5 +260,15 @@ public final class ChunkTerrainBuilder264Probe {
         Class.forName("net.minecraft.server.Bootstrap", true, loader)
                 .getMethod("bootStrap")
                 .invoke(null);
+    }
+
+    private static void bootstrapCrema() throws Exception {
+        Class<?> nativeClass = Class.forName("io.github.h2sxxa.crema.core.CremaNative");
+        nativeClass.getMethod("on_loader_init", String.class).invoke(null, "neoforge");
+        Class<?> configClass = Class.forName("io.github.h2sxxa.crema.core.CremaConfig");
+        configClass.getMethod("set_master_enabled", boolean.class).invoke(null, true);
+        configClass.getMethod("set_noise_enabled", boolean.class).invoke(null, true);
+        configClass.getMethod("set_trace_enabled", boolean.class)
+                .invoke(null, Boolean.getBoolean("crema.trace"));
     }
 }

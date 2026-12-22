@@ -11,6 +11,7 @@
 //! returns a fallback code so the untouched vanilla loop runs instead.
 
 pub mod carver;
+pub(crate) mod chunk_plan;
 mod fill;
 mod heightmap;
 pub(crate) mod noise_column;

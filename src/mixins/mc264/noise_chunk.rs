@@ -4,16 +4,12 @@
 //! 26.4's `NoiseColumn` pipeline. Both delegate to the same native aquifer
 //! sampler; unsupported states leave the vanilla method untouched.
 
-use mocha_jvm::{Array, mocha_class, mocha_class_impl};
+use mocha_jvm::{Array, JvmObject, mocha_class, mocha_class_impl};
 
 use crate::bindings::jdk::{JavaInteger, JavaMath};
-use crate::bindings::mc::{
-    McAquifer, McDensityVolume, McNoiseChunk, McScopedDensityBuffer,
-};
+use crate::bindings::mc::{McAquifer, McDensityVolume, McNoiseChunk, McScopedDensityBuffer};
 use crate::bindings::mc_worldgen::{Mc264NoiseChunk, Mc264NoiseColumn};
-use crate::bindings::mixin::{
-    At, CallbackInfo, CallbackInfoReturnable, Inject, Mixin,
-};
+use crate::bindings::mixin::{At, CallbackInfo, CallbackInfoReturnable, Inject, Mixin, Unique};
 use crate::config::CremaConfig;
 use crate::modules::aquifer;
 use crate::package::*;
@@ -22,12 +18,18 @@ use crate::package::*;
 #[annotate(Mixin {
     targets: &["net.minecraft.world.level.levelgen.NoiseChunk"],
 })]
-pub struct Mc264NoiseChunkMixin;
+pub struct Mc264NoiseChunkMixin {
+    #[annotate(Unique)]
+    #[rename("crema$columnPlan")]
+    _column_plan: JvmObject,
+}
 
 #[mocha_class_impl]
 impl Mc264NoiseChunkMixin {
     pub fn new() -> Self {
-        Self
+        Self {
+            _column_plan: JvmObject::null(),
+        }
     }
 
     #[annotate(Inject {
@@ -96,6 +98,27 @@ impl Mc264NoiseChunkMixin {
             let aquifer: McAquifer = McNoiseChunk::aquifer(self);
             let density_buffer: McScopedDensityBuffer = Mc264NoiseChunk::density_buffer(self);
             let column: Mc264NoiseColumn = Mc264NoiseChunk::mutable_column(self);
+            let plan_obj: JvmObject = Mc264NoiseChunk::column_plan(self);
+            if plan_obj != JvmObject::null() {
+                let plan = plan_obj.cast::<aquifer::chunk_plan::ChunkColumnPlan>();
+                let terrain_codes: Array<i8> =
+                    aquifer::chunk_plan::ChunkColumnPlan::terrain_codes(plan);
+                let terrain_height: i32 =
+                    aquifer::chunk_plan::ChunkColumnPlan::terrain_height(plan);
+                let size_y: i32 = McDensityVolume::get_size_y(volume);
+                let offset: i32 = (x_index * size_z + z_index) * terrain_height;
+                Mc264NoiseColumn::crema_apply_chunk_column(
+                    column,
+                    terrain_codes,
+                    offset,
+                    top_index,
+                    gradient_x,
+                    gradient_z,
+                    size_y,
+                );
+                CallbackInfoReturnable::set_return_value(cir, column);
+                return;
+            }
             let result: i32 = aquifer::noise_column::prepare_column_264(
                 aquifer,
                 volume,

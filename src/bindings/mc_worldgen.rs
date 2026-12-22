@@ -290,12 +290,22 @@ pub trait McNoiseChunk {
     fn volume(&self) -> McDensityVolume;
     fn aquifer(&self) -> McAquifer;
 
+    #[rename("prepareColumn")]
+    fn prepare_column(&self, x_index: i32, z_index: i32) -> Mc264NoiseColumn;
+
     #[rename("cachingSamplers")]
     fn caching_samplers(&self) -> McDensitySamplerSet;
 }
 
 #[mocha_bind("net/minecraft/world/level/levelgen/NoiseChunk")]
 pub trait Mc264NoiseChunk {
+    #[field("crema$columnPlan")]
+    fn column_plan(&self) -> JvmObject;
+
+    #[field("crema$columnPlan")]
+    #[setter]
+    fn set_column_plan(&self, value: JvmObject);
+
     #[field("densityBuffer")]
     fn density_buffer(&self) -> McScopedDensityBuffer;
 
@@ -345,6 +355,17 @@ pub trait Mc264NoiseColumn {
     fn crema_apply_column(
         &self,
         codes: Array<i32>,
+        top_index: i32,
+        gradient_x: i32,
+        gradient_z: i32,
+        size_y: i32,
+    );
+
+    #[rename("crema$applyChunkColumn")]
+    fn crema_apply_chunk_column(
+        &self,
+        codes: Array<i8>,
+        offset: i32,
         top_index: i32,
         gradient_x: i32,
         gradient_z: i32,
