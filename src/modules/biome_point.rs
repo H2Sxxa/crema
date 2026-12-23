@@ -4,11 +4,13 @@
 //! `DensitySampler`s in a fresh `Climate.Sampler` record on every call. The
 //! native plan is therefore keyed by the stable sampler/context identities,
 //! while a bounded thread-local cache reuses resolved palette entries across
-//! the overlapping chunk neighborhoods queried by `generateCarvers`.
+//! the overlapping chunk neighborhoods queried by `generateCarvers`. JNI
+//! references stay in process-wide owners; TLS only holds weak handles and
+//! plain indices so thread teardown never deletes a `GlobalRef`.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock, Weak};
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JObject, JObjectArray, JValue};
@@ -226,7 +228,7 @@ impl PointBiomeResolver264 {
 
 const POINT_CLIMATE_DIMS: usize = 6;
 const POINT_CLIMATE_PLAN_CAPACITY: usize = 16;
-const POINT_LEAF_STATE_CAPACITY: usize = 16;
+const POINT_LEAF_STATE_CAPACITY: usize = 64;
 const POINT_BIOME_CACHE_SLOTS: usize = 4096;
 
 struct PointClimatePlan {
@@ -239,7 +241,6 @@ struct PointClimatePlan {
     bvh: Arc<FlatBiomeBvh>,
     palette: GlobalRef,
     dims: [Arc<CompiledDag>; POINT_CLIMATE_DIMS],
-    leaf_state: GlobalRef,
 }
 
 struct PointClimateInputs<'local> {
@@ -258,12 +259,6 @@ struct PointClimatePlanSlot {
 struct PointLeafStateSlot {
     source_hash: i32,
     source: GlobalRef,
-    array: GlobalRef,
-    view: GlobalRef,
-}
-
-#[derive(Clone)]
-struct PointLeafStateRefs {
     array: GlobalRef,
     view: GlobalRef,
 }
@@ -287,10 +282,27 @@ impl PointBiomeCacheEntry {
     };
 }
 
+/// Process-wide owners for caches whose entries hold `GlobalRef`s or compiled
+/// DAGs (which can own `GlobalRef` context checks). Dropping those from a TLS
+/// destructor invokes JNI after the thread attach guard has been destroyed,
+/// panicking with `AccessError`.
+static POINT_CLIMATE_PLANS: OnceLock<Mutex<Vec<PointClimatePlanSlot>>> = OnceLock::new();
+static POINT_LEAF_STATES: OnceLock<Mutex<Vec<Arc<PointLeafStateSlot>>>> = OnceLock::new();
+
+fn point_climate_plans() -> &'static Mutex<Vec<PointClimatePlanSlot>> {
+    POINT_CLIMATE_PLANS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn point_leaf_states() -> &'static Mutex<Vec<Arc<PointLeafStateSlot>>> {
+    POINT_LEAF_STATES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 thread_local! {
-    static POINT_CLIMATE_PLANS: RefCell<Vec<PointClimatePlanSlot>> =
+    static POINT_CLIMATE_PLAN_HANDLES: RefCell<Vec<(u64, Weak<PointClimatePlan>)>> =
         const { RefCell::new(Vec::new()) };
-    static POINT_LEAF_STATES: RefCell<Vec<PointLeafStateSlot>> =
+    static POINT_LEAF_STATE_HANDLES: RefCell<Vec<Weak<PointLeafStateSlot>>> =
+        const { RefCell::new(Vec::new()) };
+    static POINT_LEAF_STATES_BY_PLAN: RefCell<Vec<(u64, Weak<PointLeafStateSlot>)>> =
         const { RefCell::new(Vec::new()) };
     static POINT_BIOME_CACHE: RefCell<Vec<PointBiomeCacheEntry>> =
         const { RefCell::new(Vec::new()) };
@@ -349,24 +361,17 @@ fn get_or_create_point_leaf_state(
     env: &mut JNIEnv<'_>,
     source: &JObject<'_>,
     source_hash: i32,
-) -> Result<PointLeafStateRefs, NativeError> {
-    let existing = POINT_LEAF_STATES.with(|cell| {
-        cell.borrow()
-            .iter()
-            .find(|slot| slot.source_hash == source_hash)
-            .map(|slot| {
-                (
-                    slot.source.clone(),
-                    PointLeafStateRefs {
-                        array: slot.array.clone(),
-                        view: slot.view.clone(),
-                    },
-                )
-            })
+) -> Result<Arc<PointLeafStateSlot>, NativeError> {
+    let candidates: Vec<Arc<PointLeafStateSlot>> = POINT_LEAF_STATE_HANDLES.with(|cell| {
+        let mut handles = cell.borrow_mut();
+        handles.retain(|weak| weak.strong_count() > 0);
+        handles.iter().filter_map(Weak::upgrade).collect()
     });
-    if let Some((existing_source, state)) = existing {
-        if env.is_same_object(existing_source.as_obj(), source)? {
-            return Ok(state);
+    for slot in candidates {
+        if slot.source_hash == source_hash
+            && env.is_same_object(slot.source.as_obj(), source)?
+        {
+            return Ok(slot);
         }
     }
 
@@ -377,22 +382,67 @@ fn get_or_create_point_leaf_state(
     let source_ref = env.new_global_ref(source)?;
     let array_ref = env.new_global_ref(&state_array)?;
     let view_ref = env.new_global_ref(&view)?;
-    POINT_LEAF_STATES.with(|cell| {
-        let mut states = cell.borrow_mut();
-        if states.len() >= POINT_LEAF_STATE_CAPACITY {
-            states.remove(0);
-        }
-        states.push(PointLeafStateSlot {
-            source_hash,
-            source: source_ref,
-            array: array_ref.clone(),
-            view: view_ref.clone(),
-        });
+    let slot = Arc::new(PointLeafStateSlot {
+        source_hash,
+        source: source_ref,
+        array: array_ref.clone(),
+        view: view_ref.clone(),
     });
-    Ok(PointLeafStateRefs {
-        array: array_ref,
-        view: view_ref,
+    let evicted = {
+        let mut states = point_leaf_states()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let evicted = if states.len() >= POINT_LEAF_STATE_CAPACITY {
+            Some(states.remove(0))
+        } else {
+            None
+        };
+        states.push(slot.clone());
+        evicted
+    };
+    // Drop evicted `GlobalRef`s outside the lock: `DeleteGlobalRef` can hit a
+    // JVM safepoint while FFM `critical(true)` readers are running.
+    drop(evicted);
+    POINT_LEAF_STATE_HANDLES.with(|cell| {
+        let mut handles = cell.borrow_mut();
+        handles.retain(|weak| weak.strong_count() > 0);
+        handles.push(Arc::downgrade(&slot));
+    });
+    Ok(slot)
+}
+
+fn cached_leaf_state_for_plan(plan_key: u64) -> Option<Arc<PointLeafStateSlot>> {
+    if plan_key == 0 {
+        return None;
+    }
+    POINT_LEAF_STATES_BY_PLAN.with(|cell| {
+        let mut handles = cell.borrow_mut();
+        let mut found = None;
+        handles.retain(|(key, weak)| {
+            if weak.strong_count() == 0 {
+                return false;
+            }
+            if *key == plan_key && found.is_none() {
+                found = weak.upgrade();
+            }
+            true
+        });
+        found
     })
+}
+
+fn remember_leaf_state_for_plan(plan_key: u64, state: &Arc<PointLeafStateSlot>) {
+    if plan_key == 0 {
+        return;
+    }
+    POINT_LEAF_STATES_BY_PLAN.with(|cell| {
+        let mut handles = cell.borrow_mut();
+        handles.retain(|(key, weak)| *key != plan_key && weak.strong_count() > 0);
+        if handles.len() >= POINT_CLIMATE_PLAN_CAPACITY {
+            handles.remove(0);
+        }
+        handles.push((plan_key, Arc::downgrade(state)));
+    });
 }
 
 fn point_plan_matches(
@@ -471,8 +521,6 @@ fn build_point_climate_plan(
         Ok(contexts) => contexts,
         Err(_) => return Ok(None),
     };
-    let leaf_state = get_or_create_point_leaf_state(env, source, inputs.source_hash)?.array;
-
     Ok(Some(PointClimatePlan {
         source_hash: inputs.source_hash,
         sampler_hashes: inputs.sampler_hashes,
@@ -483,8 +531,18 @@ fn build_point_climate_plan(
         bvh,
         palette,
         dims,
-        leaf_state,
     }))
+}
+
+fn remember_point_plan_handle(key: u64, plan: &Arc<PointClimatePlan>) {
+    POINT_CLIMATE_PLAN_HANDLES.with(|cell| {
+        let mut handles = cell.borrow_mut();
+        handles.retain(|(handle_key, weak)| *handle_key != key && weak.strong_count() > 0);
+        if handles.len() >= POINT_CLIMATE_PLAN_CAPACITY {
+            handles.remove(0);
+        }
+        handles.push((key, Arc::downgrade(plan)));
+    });
 }
 
 fn get_or_create_point_plan(
@@ -495,14 +553,18 @@ fn get_or_create_point_plan(
     let Some(inputs) = read_point_climate_inputs(env, source, sampler)? else {
         return Ok(None);
     };
-    let candidates: Vec<(u64, Arc<PointClimatePlan>)> = POINT_CLIMATE_PLANS.with(|cell| {
-        cell.borrow()
+    let candidates: Vec<(u64, Arc<PointClimatePlan>)> = {
+        let plans = point_climate_plans()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        plans
             .iter()
             .map(|slot| (slot.key, slot.plan.clone()))
             .collect()
-    });
+    };
     for (key, plan) in candidates {
         if point_plan_matches(env, &plan, source, &inputs)? {
+            remember_point_plan_handle(key, &plan);
             return Ok(Some((key, plan)));
         }
     }
@@ -515,16 +577,23 @@ fn get_or_create_point_plan(
     };
     let plan = Arc::new(plan);
     let key = NEXT_POINT_PLAN_KEY.fetch_add(1, Ordering::Relaxed);
-    POINT_CLIMATE_PLANS.with(|cell| {
-        let mut plans = cell.borrow_mut();
-        if plans.len() >= POINT_CLIMATE_PLAN_CAPACITY {
-            plans.remove(0);
-        }
+    let evicted = {
+        let mut plans = point_climate_plans()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let evicted = if plans.len() >= POINT_CLIMATE_PLAN_CAPACITY {
+            Some(plans.remove(0))
+        } else {
+            None
+        };
         plans.push(PointClimatePlanSlot {
             key,
             plan: plan.clone(),
         });
-    });
+        evicted
+    };
+    drop(evicted);
+    remember_point_plan_handle(key, &plan);
     Ok(Some((key, plan)))
 }
 
@@ -540,28 +609,67 @@ fn find_point_plan_by_key(key: u64) -> Option<Arc<PointClimatePlan>> {
     if key == 0 {
         return None;
     }
-    POINT_CLIMATE_PLANS.with(|cell| {
-        cell.borrow()
+    let from_thread = POINT_CLIMATE_PLAN_HANDLES.with(|cell| {
+        let mut handles = cell.borrow_mut();
+        let mut found = None;
+        handles.retain(|(handle_key, weak)| {
+            if weak.strong_count() == 0 {
+                return false;
+            }
+            if *handle_key == key && found.is_none() {
+                found = weak.upgrade();
+            }
+            true
+        });
+        found
+    });
+    if from_thread.is_some() {
+        return from_thread;
+    }
+    let plan = {
+        let plans = point_climate_plans()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        plans
             .iter()
             .find(|slot| slot.key == key)
             .map(|slot| slot.plan.clone())
-    })
+    };
+    if let Some(plan) = &plan {
+        remember_point_plan_handle(key, plan);
+    }
+    plan
 }
 
 fn alias_point_plan(key: u64, plan: Arc<PointClimatePlan>) {
     if key == 0 {
         return;
     }
-    POINT_CLIMATE_PLANS.with(|cell| {
-        let mut plans = cell.borrow_mut();
+    let inserted = {
+        let mut plans = point_climate_plans()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if plans.iter().any(|slot| slot.key == key) {
-            return;
+            false
+        } else {
+            let evicted = if plans.len() >= POINT_CLIMATE_PLAN_CAPACITY {
+                Some(plans.remove(0))
+            } else {
+                None
+            };
+            plans.push(PointClimatePlanSlot {
+                key,
+                plan: plan.clone(),
+            });
+            drop(plans);
+            drop(evicted);
+            true
         }
-        if plans.len() >= POINT_CLIMATE_PLAN_CAPACITY {
-            plans.remove(0);
-        }
-        plans.push(PointClimatePlanSlot { key, plan });
-    });
+    };
+    if !inserted {
+        return;
+    }
+    remember_point_plan_handle(key, &plan);
     POINT_BIOME_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         for entry in cache.iter_mut() {
@@ -633,9 +741,9 @@ fn point_biome_holder<'local>(
 
 fn read_point_leaf<'local>(
     env: &mut JNIEnv<'local>,
-    plan: &PointClimatePlan,
+    leaf_state: &JObject<'_>,
 ) -> Result<usize, NativeError> {
-    let state = with_array_critical::<i32, _>(env, plan.leaf_state.as_obj(), |array| {
+    let state = with_array_critical::<i32, _>(env, leaf_state, |array| {
         array.first().copied().unwrap_or(-1)
     })?;
     if state < 0 {
@@ -647,10 +755,10 @@ fn read_point_leaf<'local>(
 
 fn write_point_leaf<'local>(
     env: &mut JNIEnv<'local>,
-    plan: &PointClimatePlan,
+    leaf_state: &JObject<'_>,
     leaf: usize,
 ) -> Result<(), NativeError> {
-    with_array_critical_mut::<i32, _>(env, plan.leaf_state.as_obj(), |array| {
+    with_array_critical_mut::<i32, _>(env, leaf_state, |array| {
         if let Some(slot) = array.first_mut() {
             *slot = leaf as i32;
         }
@@ -661,6 +769,7 @@ fn write_point_leaf<'local>(
 fn resolve_point_biome_with_plan<'local>(
     env: &mut JNIEnv<'local>,
     plan: &PointClimatePlan,
+    leaf_state: &JObject<'_>,
     cache_key: u64,
     x: i32,
     y: i32,
@@ -669,7 +778,7 @@ fn resolve_point_biome_with_plan<'local>(
     if cache_key != 0 {
         if let Some(leaf_idx) = lookup_point_biome(cache_key, x, y, z) {
             let leaf = leaf_idx as usize;
-            write_point_leaf(env, plan, leaf)?;
+            write_point_leaf(env, leaf_state, leaf)?;
             return point_biome_holder(env, plan, plan.bvh.leaves[leaf].palette_idx);
         }
     }
@@ -699,11 +808,11 @@ fn resolve_point_biome_with_plan<'local>(
         quantize_coord(values[5]),
         0,
     ];
-    let mut last_leaf = read_point_leaf(env, plan)?;
+    let mut last_leaf = read_point_leaf(env, leaf_state)?;
     let palette_idx = plan
         .bvh
         .search_point(&target, &mut last_leaf, biome_avx2_enabled());
-    write_point_leaf(env, plan, last_leaf)?;
+    write_point_leaf(env, leaf_state, last_leaf)?;
     if cache_key != 0 {
         store_point_biome(cache_key, x, y, z, last_leaf as i32);
     }
@@ -945,7 +1054,37 @@ pub fn resolve_point_biome_object(
             let Some(plan) = plan else {
                 return fallback_point_biome(&mut env, source, sampler, x, y, z);
             };
-            match resolve_point_biome_with_plan(&mut env, &plan, cache_key, x, y, z) {
+            let leaf_state = match cached_leaf_state_for_plan(cache_key) {
+                Some(state) => state,
+                None => match get_or_create_point_leaf_state(
+                    &mut env,
+                    source,
+                    plan.source_hash,
+                ) {
+                    Ok(state) => {
+                        remember_leaf_state_for_plan(cache_key, &state);
+                        state
+                    }
+                    Err(error) => {
+                        if env.exception_check().unwrap_or(false) {
+                            let _ = env.exception_clear();
+                        }
+                        if crate::trace::enabled() {
+                            eprintln!("[crema] biome point leaf state fallback: {error}");
+                        }
+                        return fallback_point_biome(&mut env, source, sampler, x, y, z);
+                    }
+                },
+            };
+            match resolve_point_biome_with_plan(
+                &mut env,
+                &plan,
+                leaf_state.array.as_obj(),
+                cache_key,
+                x,
+                y,
+                z,
+            ) {
                 Ok(Some(obj)) => Ok(obj),
                 Ok(None) => fallback_point_biome(&mut env, source, sampler, x, y, z),
                 Err(_) => {

@@ -8,7 +8,7 @@
 //! (zero `TargetPoint` allocations, zero `RTree` pointer chasing, zero per-query JNI).
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mocha_jvm::jni::JNIEnv;
 use mocha_jvm::jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JValue};
@@ -72,9 +72,13 @@ struct PreparedPointRegion {
     resolver: GlobalRef,
 }
 
-thread_local! {
-    static PREPARED_POINT_REGIONS: RefCell<Vec<PreparedPointRegion>> =
-        const { RefCell::new(Vec::new()) };
+/// Prepared region resolvers own `GlobalRef`s, so they must live in a
+/// process-wide cache. Dropping a `GlobalRef` from a TLS destructor calls JNI,
+/// which panics once the JNI attach TLS has already been destroyed.
+static PREPARED_POINT_REGIONS: OnceLock<Mutex<Vec<PreparedPointRegion>>> = OnceLock::new();
+
+fn prepared_point_regions() -> &'static Mutex<Vec<PreparedPointRegion>> {
+    PREPARED_POINT_REGIONS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// Version-neutral pure-JVM biome lookup backed by
@@ -987,8 +991,11 @@ fn get_prepared_point_region<'local>(
     else {
         return Ok(None);
     };
-    let cached = PREPARED_POINT_REGIONS.with(|cell| {
-        cell.borrow()
+    let cached = {
+        let regions = prepared_point_regions()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        regions
             .iter()
             .find(|entry| {
                 entry.plan_key == plan_key
@@ -1000,7 +1007,7 @@ fn get_prepared_point_region<'local>(
                     && entry.size_z == size_z
             })
             .map(|entry| entry.resolver.clone())
-    });
+    };
     if let Some(resolver) = cached {
         return Ok(Some(env.new_local_ref(resolver.as_obj())?));
     }
@@ -1021,11 +1028,15 @@ fn get_prepared_point_region<'local>(
         return Ok(None);
     };
     let resolver = env.new_global_ref(&region)?;
-    PREPARED_POINT_REGIONS.with(|cell| {
-        let mut regions = cell.borrow_mut();
-        if regions.len() >= PREPARED_POINT_REGION_CAPACITY {
-            regions.remove(0);
-        }
+    let evicted = {
+        let mut regions = prepared_point_regions()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let evicted = if regions.len() >= PREPARED_POINT_REGION_CAPACITY {
+            Some(regions.remove(0))
+        } else {
+            None
+        };
         regions.push(PreparedPointRegion {
             plan_key,
             min_x,
@@ -1036,7 +1047,11 @@ fn get_prepared_point_region<'local>(
             size_z,
             resolver,
         });
-    });
+        evicted
+    };
+    // Drop evicted `GlobalRef`s outside the lock: `DeleteGlobalRef` can hit a
+    // JVM safepoint while FFM `critical(true)` readers are running.
+    drop(evicted);
     Ok(Some(region))
 }
 

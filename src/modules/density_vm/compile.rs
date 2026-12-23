@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use mocha_jvm::NativeError;
 use mocha_jvm::jni::JNIEnv;
@@ -338,18 +338,64 @@ struct PointDagEntry {
 }
 
 struct PointDagCache {
-    entries: Vec<Option<PointDagEntry>>,
+    entries: Vec<Option<Arc<PointDagEntry>>>,
+}
+
+/// Small direct-mapped cache for the pointwise entrypoint.
+///
+/// Point sampling often interleaves several samplers (the six climate
+/// dimensions are sampled in sequence for every position), so a one-entry
+/// cache misses on every single call. Sixteen identity-checked slots keep
+/// the whole climate set resident.
+///
+/// Entries own `GlobalRef`s and compiled DAGs, so the process-wide cache owns
+/// the strong `Arc`s. Per-thread TLS only stores `Weak` handles: dropping a
+/// `GlobalRef` from a TLS destructor calls JNI after the thread attach guard
+/// has been destroyed and panics with `AccessError`.
+static POINT_DAG_CACHE: OnceLock<Mutex<PointDagCache>> = OnceLock::new();
+
+fn point_dag_cache() -> &'static Mutex<PointDagCache> {
+    POINT_DAG_CACHE.get_or_init(|| {
+        Mutex::new(PointDagCache {
+            entries: (0..POINT_DAG_CACHE_SLOTS).map(|_| None).collect(),
+        })
+    })
 }
 
 thread_local! {
-    /// Small direct-mapped cache for the pointwise entrypoint on this thread.
-    ///
-    /// Point sampling often interleaves several samplers (the six climate
-    /// dimensions are sampled in sequence for every position), so a one-entry
-    /// cache misses on every single call. Sixteen identity-checked slots keep
-    /// the whole climate set resident while remaining bounded per thread.
-    static POINT_DAG_CACHE: RefCell<PointDagCache> = RefCell::new(PointDagCache {
-        entries: (0..POINT_DAG_CACHE_SLOTS).map(|_| None).collect(),
+    static POINT_DAG_HANDLES: RefCell<Vec<(usize, Weak<PointDagEntry>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn lookup_thread_point_dag(slot: usize, id_hash: i32) -> Option<Arc<PointDagEntry>> {
+    POINT_DAG_HANDLES.with(|cell| {
+        let mut handles = cell.borrow_mut();
+        let mut found = None;
+        handles.retain(|(handle_slot, weak)| {
+            if weak.strong_count() == 0 {
+                return false;
+            }
+            if *handle_slot == slot && found.is_none() {
+                if let Some(entry) = weak.upgrade() {
+                    if entry.hash == id_hash {
+                        found = Some(entry);
+                    }
+                }
+            }
+            true
+        });
+        found
+    })
+}
+
+fn remember_thread_point_dag(slot: usize, entry: &Arc<PointDagEntry>) {
+    POINT_DAG_HANDLES.with(|cell| {
+        let mut handles = cell.borrow_mut();
+        handles.retain(|(handle_slot, weak)| *handle_slot != slot && weak.strong_count() > 0);
+        if handles.len() >= POINT_DAG_CACHE_SLOTS {
+            handles.remove(0);
+        }
+        handles.push((slot, Arc::downgrade(entry)));
     });
 }
 
@@ -365,32 +411,49 @@ pub(super) fn get_or_compile_dag_cached(
     let id_hash = JavaSystem::identity_hash_code(env, sampler)?;
     let slot = (id_hash as u32 as usize) & (POINT_DAG_CACHE_SLOTS - 1);
 
-    let cached = POINT_DAG_CACHE.with(|cell| {
-        let cache = cell.borrow();
-        let Some(entry) = cache.entries[slot].as_ref() else {
-            return None;
-        };
-        if entry.hash != id_hash {
-            return None;
+    if let Some(entry) = lookup_thread_point_dag(slot, id_hash) {
+        if env
+            .is_same_object(entry.sampler.as_obj(), sampler)
+            .unwrap_or(false)
+        {
+            return Ok(entry.dag.clone());
         }
-        env.is_same_object(entry.sampler.as_obj(), sampler)
-            .ok()
-            .filter(|same| *same)
-            .map(|_| entry.dag.clone())
-    });
-    if let Some(dag) = cached {
-        return Ok(dag);
+    }
+
+    let cached = {
+        let cache = point_dag_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.entries[slot].clone()
+    };
+    if let Some(entry) = cached {
+        if entry.hash == id_hash
+            && env
+                .is_same_object(entry.sampler.as_obj(), sampler)
+                .unwrap_or(false)
+        {
+            remember_thread_point_dag(slot, &entry);
+            return Ok(entry.dag.clone());
+        }
     }
 
     let dag = get_or_compile_dag(env, sampler)?;
     if let Ok(sampler_ref) = env.new_global_ref(sampler) {
-        POINT_DAG_CACHE.with(|cell| {
-            cell.borrow_mut().entries[slot] = Some(PointDagEntry {
-                hash: id_hash,
-                sampler: sampler_ref,
-                dag: dag.clone(),
-            });
+        let entry = Arc::new(PointDagEntry {
+            hash: id_hash,
+            sampler: sampler_ref,
+            dag: dag.clone(),
         });
+        let evicted = {
+            let mut cache = point_dag_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.entries[slot].replace(entry.clone())
+        };
+        // Drop evicted `GlobalRef`s outside the lock: `DeleteGlobalRef` can
+        // hit a JVM safepoint while FFM `critical(true)` readers are running.
+        drop(evicted);
+        remember_thread_point_dag(slot, &entry);
     }
     Ok(dag)
 }
