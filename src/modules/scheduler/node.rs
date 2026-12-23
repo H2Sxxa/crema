@@ -25,6 +25,13 @@ pub struct SchedulerNode {
     pub sequence: i64,
     pub origin_task: i64,
     pub last_waiter_task: i64,
+    // Radius around this node's position for which every STRUCTURE_STARTS
+    // node in this node's transitive dependency closure is guaranteed to be
+    // completed before this node. -1 means the closure contains no
+    // STRUCTURE_STARTS node. Computed once during dependency expansion so
+    // dependents can prune redundant direct halo edges without assuming that
+    // a generation step's descendants also used generation steps.
+    pub starts_radius: i32,
     // Flat arrays replace per-node ArrayLists. `*_len` is the live prefix and
     // `*_cap` is the allocated length; consumed entries are nulled immediately.
     pub dependents: Array<JvmObject>,
@@ -72,6 +79,7 @@ impl SchedulerNode {
             sequence,
             origin_task,
             last_waiter_task: -1i64,
+            starts_radius: if status_index == 1 { 0 } else { -1 },
             dependents,
             dependents_len: 0,
             dependents_cap: 0,

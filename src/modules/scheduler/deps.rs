@@ -43,11 +43,12 @@ impl SchedulerDeps {
         let pos: McChunkPos = McGenerationChunkHolder::get_pos(holder_value);
         let x: i32 = McChunkPos::x(pos);
         let z: i32 = McChunkPos::z(pos);
-        let dep0_index: i32 = SchedulerStatusMeta::dep_index(dep_plan, 0);
-        let dep0_meta: SchedulerStatusMeta = metas[dep0_index].cast::<SchedulerStatusMeta>();
-        let dep0_generation_step: McChunkStep = dep0_meta.gen_step;
-        let mut dep0_is_generation: bool = false;
         let mut dep0_origin_task: i64 = -1i64;
+        let mut dep0_starts_radius: i32 = -1;
+        let mut starts_radius: i32 = -1;
+        if node_value.status_index == 1 {
+            starts_radius = 0;
+        }
         let mut uniform_dep: i32 = node_meta.load_uniform_dep;
         if node_is_generation {
             uniform_dep = node_meta.gen_uniform_dep;
@@ -88,6 +89,9 @@ impl SchedulerDeps {
                             SchedulerGraph::add_edge_locked(barrier, node_value);
                             dz = dz + 1;
                         }
+                        if uniform_dep == 1 {
+                            node_value.starts_radius = radius;
+                        }
                         return;
                     }
                 }
@@ -107,24 +111,28 @@ impl SchedulerDeps {
                             cache,
                         );
                         SchedulerGraph::add_edge_locked(dep_node, node_value);
-                        dep0_is_generation = dep_node.step == dep0_generation_step;
                         dep0_origin_task = dep_node.origin_task;
+                        dep0_starts_radius = dep_node.starts_radius;
+                        if dep0_starts_radius > starts_radius {
+                            starts_radius = dep0_starts_radius;
+                        }
                     } else {
-                        // Generation steps expand structure-aware layers with a
-                        // structure_starts halo. When the same-position parent
-                        // was also generated, that parent already has the full
-                        // transitive halo (for example, STRUCTURE_REFERENCES
-                        // covers structure_starts radius 8), so adding the
-                        // duplicate direct halo only bloats the graph.
+                        // A generation node's same-position parent often
+                        // already reaches this node's STRUCTURE_STARTS halo
+                        // transitively. When this task materialized that
+                        // parent, its actual graph closure (not the static
+                        // generation radius) proves which halo rings are
+                        // already covered, so duplicate direct edges can be
+                        // skipped even with mixed generation/loading steps.
                         let skip_structure_halo: bool = node_is_generation
-                            && dep0_is_generation
                             && dep0_origin_task == task_value.task_seq
-                            && dep0_index != 1
-                            && dep_index == 1;
+                            && dep_index == 1
+                            && dep0_starts_radius >= distance;
                         if skip_structure_halo {
                             distance = distance + 1;
                             continue;
                         }
+                        let mut ring_min_starts: i32 = i32::MAX;
                         let mut dx: i32 = -distance;
                         let mut top_index: i32 =
                             status_base + (cell_z - distance) * grid_size + (cell_x - distance);
@@ -141,6 +149,9 @@ impl SchedulerDeps {
                                 cache,
                             );
                             SchedulerGraph::add_edge_locked(dep_node, node_value);
+                            if dep_node.starts_radius < ring_min_starts {
+                                ring_min_starts = dep_node.starts_radius;
+                            }
                             let dep_node: SchedulerNode = Self::dependency_node_grid_locked(
                                 runtime_value,
                                 task_value,
@@ -151,6 +162,9 @@ impl SchedulerDeps {
                                 cache,
                             );
                             SchedulerGraph::add_edge_locked(dep_node, node_value);
+                            if dep_node.starts_radius < ring_min_starts {
+                                ring_min_starts = dep_node.starts_radius;
+                            }
                             dx = dx + 1;
                             top_index = top_index + 1;
                             bottom_index = bottom_index + 1;
@@ -172,6 +186,9 @@ impl SchedulerDeps {
                                 cache,
                             );
                             SchedulerGraph::add_edge_locked(dep_node, node_value);
+                            if dep_node.starts_radius < ring_min_starts {
+                                ring_min_starts = dep_node.starts_radius;
+                            }
                             let dep_node: SchedulerNode = Self::dependency_node_grid_locked(
                                 runtime_value,
                                 task_value,
@@ -182,13 +199,19 @@ impl SchedulerDeps {
                                 cache,
                             );
                             SchedulerGraph::add_edge_locked(dep_node, node_value);
+                            if dep_node.starts_radius < ring_min_starts {
+                                ring_min_starts = dep_node.starts_radius;
+                            }
                             dz = dz + 1;
                             left_index = left_index + grid_size;
                             right_index = right_index + grid_size;
                         }
+                        starts_radius =
+                            Self::merge_ring_starts_radius(starts_radius, distance, ring_min_starts);
                     }
                     distance = distance + 1;
                 }
+                node_value.starts_radius = starts_radius;
                 return;
             }
         }
@@ -202,18 +225,21 @@ impl SchedulerDeps {
                 let dep_node: SchedulerNode =
                     Self::dependency_node_locked(runtime_value, task_value, x, z, dep_index, cache);
                 SchedulerGraph::add_edge_locked(dep_node, node_value);
-                dep0_is_generation = dep_node.step == dep0_generation_step;
                 dep0_origin_task = dep_node.origin_task;
+                dep0_starts_radius = dep_node.starts_radius;
+                if dep0_starts_radius > starts_radius {
+                    starts_radius = dep0_starts_radius;
+                }
             } else {
                 let skip_structure_halo: bool = node_is_generation
-                    && dep0_is_generation
                     && dep0_origin_task == task_value.task_seq
-                    && dep0_index != 1
-                    && dep_index == 1;
+                    && dep_index == 1
+                    && dep0_starts_radius >= distance;
                 if skip_structure_halo {
                     distance = distance + 1;
                     continue;
                 }
+                let mut ring_min_starts: i32 = i32::MAX;
                 let mut dx: i32 = -distance;
                 while dx <= distance {
                     let dep_node: SchedulerNode = Self::dependency_node_locked(
@@ -225,6 +251,9 @@ impl SchedulerDeps {
                         cache,
                     );
                     SchedulerGraph::add_edge_locked(dep_node, node_value);
+                    if dep_node.starts_radius < ring_min_starts {
+                        ring_min_starts = dep_node.starts_radius;
+                    }
                     let dep_node: SchedulerNode = Self::dependency_node_locked(
                         runtime_value,
                         task_value,
@@ -234,6 +263,9 @@ impl SchedulerDeps {
                         cache,
                     );
                     SchedulerGraph::add_edge_locked(dep_node, node_value);
+                    if dep_node.starts_radius < ring_min_starts {
+                        ring_min_starts = dep_node.starts_radius;
+                    }
                     dx = dx + 1;
                 }
                 let inner: i32 = distance - 1;
@@ -248,6 +280,9 @@ impl SchedulerDeps {
                         cache,
                     );
                     SchedulerGraph::add_edge_locked(dep_node, node_value);
+                    if dep_node.starts_radius < ring_min_starts {
+                        ring_min_starts = dep_node.starts_radius;
+                    }
                     let dep_node: SchedulerNode = Self::dependency_node_locked(
                         runtime_value,
                         task_value,
@@ -257,10 +292,33 @@ impl SchedulerDeps {
                         cache,
                     );
                     SchedulerGraph::add_edge_locked(dep_node, node_value);
+                    if dep_node.starts_radius < ring_min_starts {
+                        ring_min_starts = dep_node.starts_radius;
+                    }
                     dz = dz + 1;
                 }
+                starts_radius =
+                    Self::merge_ring_starts_radius(starts_radius, distance, ring_min_starts);
             }
             distance = distance + 1;
+        }
+        node_value.starts_radius = starts_radius;
+    }
+
+    // Extend a node's contiguous STRUCTURE_STARTS coverage with one dependency
+    // ring. `ring_min` is the weakest starts radius among nodes in the ring;
+    // the ring covers the annulus [distance - ring_min, distance + ring_min].
+    // The new radius is only accepted when that annulus touches the already
+    // covered square, so the stored radius always describes a gap-free square.
+    pub fn merge_ring_starts_radius(starts_radius: i32, distance: i32, ring_min: i32) -> i32 {
+        if ring_min < 0 || distance - ring_min > starts_radius + 1 {
+            return starts_radius;
+        }
+        let reach: i32 = distance + ring_min;
+        if reach > starts_radius {
+            reach
+        } else {
+            starts_radius
         }
     }
 

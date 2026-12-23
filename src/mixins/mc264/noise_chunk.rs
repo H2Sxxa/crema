@@ -38,7 +38,7 @@ impl Mc264NoiseChunkMixin {
         cancellable: true,
         require: 0,
     })]
-    pub fn crema_find_column_max_y(
+    fn crema_find_column_max_y(
         volume: McDensityVolume,
         x_index: i32,
         z_index: i32,
@@ -59,6 +59,29 @@ impl Mc264NoiseChunkMixin {
                 CallbackInfoReturnable::set_return_value(cir, boxed);
             }
         }
+    }
+
+    // NoiseChunk's densityBuffer/columnMaxYs/columnPlan fields are private, so
+    // ChunkTerrainBuilder calls this method on the merged NoiseChunk instead of
+    // reading those fields across classes.
+    #[annotate(Unique)]
+    #[rename("crema$prepareChunkPlan")]
+    pub fn crema_prepare_chunk_plan(&self) {
+        if !CremaConfig::master_enabled() || !CremaConfig::noise_enabled() {
+            Mc264NoiseChunk::set_column_plan(self, JvmObject::null());
+            return;
+        }
+        let aquifer: JvmObject = McNoiseChunk::aquifer(self).cast::<JvmObject>();
+        let volume: JvmObject = McNoiseChunk::volume(self).cast::<JvmObject>();
+        let density_buffer: JvmObject = Mc264NoiseChunk::density_buffer(self).cast::<JvmObject>();
+        let column_max_ys: JvmObject = Mc264NoiseChunk::column_max_ys(self).cast::<JvmObject>();
+        let plan: JvmObject = aquifer::chunk_plan::prepare_chunk_plan_264(
+            aquifer,
+            volume,
+            density_buffer,
+            column_max_ys,
+        );
+        Mc264NoiseChunk::set_column_plan(self, plan);
     }
 
     #[annotate(Inject {

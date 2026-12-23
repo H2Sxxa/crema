@@ -1,12 +1,10 @@
 //! 26.4 whole-chunk terrain planning hook.
 
-use mocha_jvm::{JvmObject, mocha_class, mocha_class_impl};
+use mocha_jvm::{mocha_class, mocha_class_impl};
 
-use crate::bindings::TypedHandleExt;
-use crate::bindings::mc::{McCarvingMask, McChunkAccess, McNoiseChunk};
+use crate::bindings::mc::{McCarvingMask, McChunkAccess};
 use crate::bindings::mc_worldgen::Mc264NoiseChunk;
 use crate::bindings::mixin::{At, CallbackInfo, Inject, Mixin};
-use crate::config::CremaConfig;
 use crate::package::*;
 
 #[mocha_class(pkg!("mixin/mc264/ChunkTerrainBuilderChunkPlanMixin"))]
@@ -30,23 +28,6 @@ impl Mc264ChunkTerrainBuilderChunkPlanMixin {
         _mask: McCarvingMask,
         _ci: CallbackInfo,
     ) {
-        if !CremaConfig::master_enabled() || !CremaConfig::noise_enabled() {
-            Mc264NoiseChunk::set_column_plan(noise_chunk, JvmObject::null());
-            return;
-        }
-        let core: McNoiseChunk = noise_chunk.cast::<McNoiseChunk>();
-        let aquifer: JvmObject = McNoiseChunk::aquifer(core).cast::<JvmObject>();
-        let volume: JvmObject = McNoiseChunk::volume(core).cast::<JvmObject>();
-        let density_buffer: JvmObject =
-            Mc264NoiseChunk::density_buffer(noise_chunk).cast::<JvmObject>();
-        let column_max_ys: JvmObject =
-            Mc264NoiseChunk::column_max_ys(noise_chunk).cast::<JvmObject>();
-        let plan: JvmObject = crate::modules::aquifer::chunk_plan::prepare_chunk_plan_264(
-            aquifer,
-            volume,
-            density_buffer,
-            column_max_ys,
-        );
-        Mc264NoiseChunk::set_column_plan(noise_chunk, plan);
+        Mc264NoiseChunk::crema_prepare_chunk_plan(noise_chunk);
     }
 }

@@ -236,8 +236,9 @@ impl SchedulerGraph {
             runtime_value.grid_size = 0;
             runtime_value.slot_grid = runtime_value.empty_objects;
             let segment_tables: Array<JvmObject> = runtime_value.segment_tables;
+            let status_count: i32 = runtime_value.status_count;
             let mut table_index: i32 = 0;
-            while table_index < 10 {
+            while table_index < status_count {
                 segment_tables[table_index] = JvmObject::null();
                 table_index = table_index + 1;
             }

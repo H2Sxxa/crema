@@ -299,6 +299,9 @@ pub trait McNoiseChunk {
 
 #[mocha_bind("net/minecraft/world/level/levelgen/NoiseChunk")]
 pub trait Mc264NoiseChunk {
+    #[rename("crema$prepareChunkPlan")]
+    fn crema_prepare_chunk_plan(&self);
+
     #[field("crema$columnPlan")]
     fn column_plan(&self) -> JvmObject;
 

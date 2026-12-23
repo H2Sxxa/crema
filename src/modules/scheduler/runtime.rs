@@ -18,8 +18,8 @@ pub struct SchedulerRuntime {
     pub holder_slots: JavaIdentityHashMap,
     pub tasks: JavaArrayList,
     // Coordinate-indexed fast path for the common working set. Each cell holds
-    // ten direct node slots (`status_index * area + z * size + x`), avoiding
-    // one `SchedulerSlots` object and identity-map entry per in-grid holder.
+    // one direct node slot per chunk status (`status_index * area + z * size + x`),
+    // avoiding one `SchedulerSlots` object and identity-map entry per in-grid holder.
     // Coordinates outside this grid fall back to `holder_slots`, so the grid is
     // only a cache and never changes which holder owns a node.
     pub slot_grid: Array<JvmObject>,
@@ -35,6 +35,7 @@ pub struct SchedulerRuntime {
     pub grid_min_x: i32,
     pub grid_min_z: i32,
     pub grid_size: i32,
+    pub status_count: i32,
 }
 
 #[mocha_class_impl]
@@ -49,11 +50,13 @@ impl SchedulerRuntime {
         let tasks: JavaArrayList = JavaArrayList::new();
         let empty_objects: Array<JvmObject> = JavaUtilList::to_array(JavaCollections::empty_list());
         let slot_grid: Array<JvmObject> = empty_objects;
-        let segment_tables: Array<JvmObject> = JavaArrays::copy_of_objects(empty_objects, 10);
+        let status_count: i32 = JavaUtilList::size(status_list);
+        let segment_tables: Array<JvmObject> =
+            JavaArrays::copy_of_objects(empty_objects, status_count);
         let status_array: Array<JvmObject> = JavaUtilList::to_array(status_list);
-        let metas: Array<JvmObject> = JavaArrays::copy_of_objects(empty_objects, 10);
+        let metas: Array<JvmObject> = JavaArrays::copy_of_objects(empty_objects, status_count);
         let mut meta_index: i32 = 0;
-        while meta_index < 10 {
+        while meta_index < status_count {
             let status_value: McChunkStatus = status_array[meta_index].cast::<McChunkStatus>();
             let gen_step: McChunkStep =
                 McChunkPyramid::get_step_to(generation_pyramid, status_value);
@@ -157,6 +160,7 @@ impl SchedulerRuntime {
             grid_min_x: 0,
             grid_min_z: 0,
             grid_size: 0,
+            status_count,
         }
     }
 }

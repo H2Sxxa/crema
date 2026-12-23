@@ -1,7 +1,7 @@
 //! Fixed status-slot table for one chunk holder.
 //!
-//! Minecraft 26.3 has ten chunk statuses (`EMPTY` through `FULL`), so a holder
-//! only needs ten slots. Keeping them as typed fields avoids one `ArrayList`
+//! Minecraft 26.3 has ten chunk statuses (`EMPTY` through `FULL`), and 26.4
+//! adds `SPAWN` for eleven. Keeping them as typed fields avoids one `ArrayList`
 //! allocation per holder and removes list growth from DAG expansion.
 
 use mocha_jvm::{JvmObject, mocha_class, mocha_class_impl};
@@ -22,6 +22,7 @@ pub struct SchedulerSlots {
     slot7: SchedulerNode,
     slot8: SchedulerNode,
     slot9: SchedulerNode,
+    slot10: SchedulerNode,
 }
 
 #[mocha_class_impl]
@@ -39,12 +40,13 @@ impl SchedulerSlots {
             slot7: empty,
             slot8: empty,
             slot9: empty,
+            slot10: empty,
         }
     }
 
     pub fn get(slots: SchedulerSlots, index: i32) -> SchedulerNode {
-        // `index` is a ChunkStatus index in 0..=9 for the target Minecraft
-        // version. An out-of-range index cannot be stored and reads as empty.
+        // `index` is a ChunkStatus index in 0..=10 for the supported Minecraft
+        // versions. An out-of-range index cannot be stored and reads as empty.
         if index == 0 {
             return slots.slot0;
         }
@@ -75,6 +77,9 @@ impl SchedulerSlots {
         if index == 9 {
             return slots.slot9;
         }
+        if index == 10 {
+            return slots.slot10;
+        }
         JvmObject::null().cast::<SchedulerNode>()
     }
 
@@ -99,6 +104,8 @@ impl SchedulerSlots {
             slots.slot8 = node;
         } else if index == 9 {
             slots.slot9 = node;
+        } else if index == 10 {
+            slots.slot10 = node;
         }
     }
 

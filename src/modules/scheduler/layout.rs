@@ -241,7 +241,7 @@ impl SchedulerLayout {
         // One grid per active batch. Normal chunk batches stay inside this
         // 64x64 window; anything outside is still handled by `holder_slots`.
         let size: i32 = 64;
-        let total: i32 = size * size * 10;
+        let total: i32 = size * size * runtime_value.status_count;
         let grid: Array<JvmObject> =
             JavaArrays::copy_of_objects(runtime_value.empty_objects, total);
         runtime_value.slot_grid = grid;
@@ -257,7 +257,7 @@ impl SchedulerLayout {
         z: i32,
         status_index: i32,
     ) -> i32 {
-        if status_index < 0 || status_index >= 10 {
+        if status_index < 0 || status_index >= runtime_value.status_count {
             return -1;
         }
         let size: i32 = runtime_value.grid_size;
